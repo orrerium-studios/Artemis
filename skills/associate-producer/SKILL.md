@@ -21,15 +21,15 @@ The record carries its own build time in its first lines. A record built earlier
 
 ## 2. How to state where a project stands
 
-Plain words, exact numbers, and these parts in this order, each only when the record holds something for it:
+Plain words, exact numbers, and these parts in this order, each only when the record holds something for it, with the items of a list in the record's own order:
 
 1. **Standing:** "Product Goal" and "open" are active; "parked" is not active.
-2. **In progress:** the issues under "In progress", and the sessions under "Sessions on this PC" with the folder and branch each last worked in; the session asking is named as this session. A session or branch whose subject the record does not hold is stated that way.
-3. **Waiting work:** the counts on the "Waiting defects" and "Waiting new work" lines with the issues listed under each, and the group on the "next:" line.
-4. **Waiting for JP:** the issues under "For kindaginga" that are due now, the count on the "Later" line, and the questions counted under "Waiting for JP".
-5. **Pull requests:** each open one with its branch.
-6. **Not yet on GitHub:** the totals in the 2 headings, then each branch under "Branches with commits not on GitHub" with its commit count, whether it was never pushed and its newest commit, and each worktree under "Worktrees with uncommitted work".
-7. **Latest rulings:** the rows under "Latest rows of" by line number, each with the status word its own log gives it. The record holds the start of each ruling and none of JP's words; before quoting him, read that line of the file the heading names and quote his words whole. Where 2 rows differ, the newer row governs and the answer says so.
+2. **In progress:** the issues under "In progress", and the sessions under "Sessions on this PC" with the title, folder and branch each last worked in; the session asking is named as this session. A session or branch whose subject the record does not hold is stated that way.
+3. **Waiting work:** the counts on the "Waiting defects" and "Waiting new work" lines with the issues listed under each, and the group on the "next:" line, whose issues are the lines after it.
+4. **Waiting for JP:** the issues under "For kindaginga" that are due now, the counts on the "Later" line with their sum, and the questions counted under "Waiting for JP".
+5. **Pull requests:** each open one with its branch and its checks as the record counts them.
+6. **Not yet on GitHub:** the totals in the 2 headings, then each branch under "Branches with commits not on GitHub" with its commit count, whether it was never pushed or is ahead of the branch it tracks, and its newest commit, and each worktree under "Worktrees with uncommitted work".
+7. **Latest rulings:** the rows under "Latest rows of" by line number, each with the status word its own log gives it, repeated as written even when it is not 1 of the 4 below. The rows under "Decision log rows on a branch" are rulings recorded on a branch that the main checkout's log does not hold yet; state them after the main rows, each with its branch. The record holds the start of each ruling and none of JP's words; before quoting him, read that line of the file the heading names and quote his words whole. Where 2 rows differ, the newer row governs and the answer says so.
 8. **Handoff:** the open steps of the newest handoff, with the date it last changed.
 
 A status word is one of COMPLETE, IN PROGRESS, NOT STARTED or BLOCKED: an issue in a claimed group is IN PROGRESS, an issue under "Waiting defects" or "Waiting new work" is NOT STARTED, an issue assigned to `kindaginga` or one `open_steps.py` passed over as blocked is BLOCKED, and a closed issue is COMPLETE.
