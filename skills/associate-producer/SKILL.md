@@ -25,7 +25,7 @@ Plain words, exact numbers, and these parts in this order, each only when the re
 
 1. **Standing:** "Product Goal" and "open" are active; "parked" is not active.
 2. **In progress:** the issues under "In progress", and the sessions under "Sessions on this PC" with the folder and branch each last worked in; the session asking is named as this session. A session or branch whose subject the record does not hold is stated that way.
-3. **Waiting work:** the counts on the "Waiting defects" and "Waiting new work" lines, and the group on the "next:" line.
+3. **Waiting work:** the counts on the "Waiting defects" and "Waiting new work" lines with the issues listed under each, and the group on the "next:" line.
 4. **Waiting for JP:** the issues under "For kindaginga" that are due now, the count on the "Later" line, and the questions counted under "Waiting for JP".
 5. **Pull requests:** each open one with its branch.
 6. **Not yet on GitHub:** the totals in the 2 headings, then each branch under "Branches with commits not on GitHub" with its commit count, whether it was never pushed and its newest commit, and each worktree under "Worktrees with uncommitted work".
