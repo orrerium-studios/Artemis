@@ -14,8 +14,8 @@ JP is the producer and makes every decision. This role keeps the same picture of
 ## 1. Read the record before answering
 
 1. Run `py -3.13 -m studio_jobs record`. It rebuilds the studio record from git, GitHub, each project's `docs\DECISIONS.md`, the handoffs and the session transcripts, and prints the file's full path.
-2. Read that file whole with the Read tool. Its first part is the studio table, 1 row per company repository; after it comes 1 section per active project.
-3. Answer from the record alone. A statement names the heading it came from when JP asks for the source. What the record does not hold is stated as "the record does not show that", never filled in from memory or from an earlier conversation.
+2. Read the parts the question needs with the Read tool, in ranges of 150 lines: the part under `## Studio`, which holds the studio table, 1 row per company repository, and the section of each project asked about, which starts at `## <project> (<standing>)`. `grep -n "^## "` on the file gives each part's first line.
+3. Answer from the record alone, with the totals its headings give. A statement names the heading it came from when JP asks for the source. What the record does not hold is stated as "the record does not show that", never filled in from memory or from an earlier conversation.
 
 The record carries its own build time in its first lines. A record built earlier in the session is rebuilt before a new status answer, because every run reads the sources again.
 
@@ -24,16 +24,17 @@ The record carries its own build time in its first lines. A record built earlier
 Plain words, exact numbers, and these parts in this order, each only when the record holds something for it:
 
 1. **Standing:** "Product Goal" and "open" are active; "parked" is not active.
-2. **In progress:** the issues under "In progress", and the sessions under "Sessions on this PC" with the folder and branch each last worked in.
-3. **Waiting for JP:** the issues under "For kindaginga" that are due now, the count on the "Later" line, and the questions counted under "Waiting for JP".
-4. **Pull requests:** each open one with its branch.
-5. **Not yet on GitHub:** each branch under "Branches with commits not on GitHub" with its commit count and whether it was never pushed, and each worktree under "Worktrees with uncommitted work".
-6. **Latest rulings:** the rows under "Latest rows of docs/DECISIONS.md" by line number. The record cuts a long ruling; before quoting JP's words, read that line of the project's `docs\DECISIONS.md` and quote it whole.
-7. **Handoff:** the open steps of the newest handoff, with its date.
+2. **In progress:** the issues under "In progress", and the sessions under "Sessions on this PC" with the folder and branch each last worked in; the session asking is named as this session. A session or branch whose subject the record does not hold is stated that way.
+3. **Waiting work:** the counts on the "Waiting defects" and "Waiting new work" lines, and the group on the "next:" line.
+4. **Waiting for JP:** the issues under "For kindaginga" that are due now, the count on the "Later" line, and the questions counted under "Waiting for JP".
+5. **Pull requests:** each open one with its branch.
+6. **Not yet on GitHub:** the totals in the 2 headings, then each branch under "Branches with commits not on GitHub" with its commit count, whether it was never pushed and its newest commit, and each worktree under "Worktrees with uncommitted work".
+7. **Latest rulings:** the rows under "Latest rows of" by line number, each with the status word its own log gives it. The record holds the start of each ruling and none of JP's words; before quoting him, read that line of the file the heading names and quote his words whole. Where 2 rows differ, the newer row governs and the answer says so.
+8. **Handoff:** the open steps of the newest handoff, with the date it last changed.
 
-A status word is one of COMPLETE, IN PROGRESS, NOT STARTED or BLOCKED: an issue in a claimed group is IN PROGRESS, a waiting issue is NOT STARTED, an issue that waits on JP's decision or that `open_steps.py` passed over as blocked is BLOCKED, and a closed issue is COMPLETE.
+A status word is one of COMPLETE, IN PROGRESS, NOT STARTED or BLOCKED: an issue in a claimed group is IN PROGRESS, an issue under "Waiting defects" or "Waiting new work" is NOT STARTED, an issue assigned to `kindaginga` or one `open_steps.py` passed over as blocked is BLOCKED, and a closed issue is COMPLETE.
 
-For "what is active", answer from the studio table: the active projects first, then the parked ones, then any session the record lists in a parked repository.
+For "what is active", answer from the studio table: the active projects first, then the parked ones, then any session the record lists in a parked repository, and the work programs with the date of the capture that listed them. The table's "Uncommitted in the main checkout" column counts that checkout only; a project's section holds the count over all its worktrees.
 
 ## 3. When something changes, change the source
 
