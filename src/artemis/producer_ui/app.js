@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const plain = text => { const e = document.createElement("span"); e.textContent = text; return e.innerHTML; };
 const send = (path, fields) => fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields || {}) });
-let seen = "", asking = 0, view = "talk", settingsLoaded = false;
+let seen = "", asking = 0, view = "talk", settingsLoaded = false, reads = 0;
 
 function atEnd() {
   const box = $("scroll");
@@ -36,7 +36,10 @@ function drawQuestion(q) {
 }
 
 async function load() {
+  // Reads of the state can cross: only the newest one asked for is drawn, so a slow earlier read never puts an older state back on the page.
+  const mine = ++reads;
   const s = await (await fetch("/state")).json();
+  if (mine !== reads) return;
   const stay = atEnd();
   $("meta").textContent = s.meta;
   $("opening").innerHTML = s.opening;
@@ -109,7 +112,6 @@ $("settings-form").addEventListener("submit", async event => {
   delete fields.model_other;
   const reply = await send("/settings", fields);
   $("saved").textContent = await reply.text();
-  if (reply.ok) loadSettings();
 });
 load().then(listen);
 $("q").focus();

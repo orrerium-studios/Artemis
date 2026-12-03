@@ -117,6 +117,36 @@ class PageCase(unittest.TestCase):
         self.page.wait_for_function("document.getElementById('log').children.length === 0")
         self.assertEqual(self.errors, [])
 
+    def test_a_slow_earlier_read_of_the_state_never_puts_an_older_state_back(self):
+        self.agent.gate = threading.Event()
+        self.page.fill("#q", "Where is Aimia?")
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_selector("#writing")
+        # 1 read of the state is taken while the answer is still in flight and held back, as a slow one would be.
+        held = []
+
+        def hold(route):
+            if held:
+                return route.continue_()
+            held.append((route, route.fetch()))
+
+        self.page.route("**/state", hold)
+        self.page.evaluate("void load()")
+        for _ in range(100):
+            if held:
+                break
+            self.page.wait_for_timeout(50)
+        self.assertTrue(held)
+        self.assertEqual(json.loads(held[0][1].text())["working"], "Where is Aimia?")
+        self.agent.gate.set()
+        self.page.wait_for_selector("#log .a table")
+        held[0][0].fulfill(response=held[0][1])
+        self.page.wait_for_timeout(400)
+        self.assertIsNone(self.page.query_selector("#writing"))
+        self.assertEqual(self.page.locator("#log .a td").all_inner_texts(), ["Aimia", "2"])
+        self.assertFalse(self.page.is_disabled("#send"))
+        self.assertEqual(self.errors, [])
+
     def test_a_tapped_choice_and_typed_words_become_facts_and_the_next_question_shows(self):
         self.page.click("#choices button:has-text('lane-k')")
         self.page.wait_for_function("document.getElementById('asked').innerText.includes('What have you played?')")
