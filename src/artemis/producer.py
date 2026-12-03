@@ -23,7 +23,8 @@ import uuid
 from studio_jobs import producer_store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG = json.load(open(os.path.join(HERE, "studio_audit.json"), encoding="utf-8"))["producer"]
+AUDIT = json.load(open(os.path.join(HERE, "studio_audit.json"), encoding="utf-8"))
+CONFIG = AUDIT["producer"]
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
 # The hook events that are worth a line of the journal, and the text a session's brief opens with.
 KINDS = ("SessionStart", "Stop", "SessionEnd", "commit", "note")
@@ -232,16 +233,25 @@ COMMANDS = (
 )
 
 
-def focus_text():
-    # Where the associate producer's attention goes, as every run is told it: JP's ruling of 2026-12-03 in `docs/DECISIONS.md`. Empty when the settings name no focus.
+def attended():
+    # The projects the associate producer gives its attention to: the project in focus, then the studio's own repositories, which are the open projects of the weekly audit and the folders the routine also covers. Empty when the settings name no focus.
     project = CONFIG.get("focus")
-    if not project:
+    return [project] + [os.path.basename(one) for one in AUDIT["weekly"]["open_projects"]] + list(AUDIT["routine"]["also_covered"]) if project else []
+
+
+def focus_text():
+    # Where the associate producer's attention goes, as every run is told it: JP's 2 rulings of 2026-12-03 in `docs/DECISIONS.md`. Empty when the settings name no focus.
+    names = attended()
+    if not names:
         return ""
+    project, own = names[0], ", ".join(names[1:])
     return (
-        f"Your full attention is on {project}, by JP's ruling of 2026-12-03 in the `docs/DECISIONS.md` of studio-operations, and this outranks any line of your instructions that says otherwise. "
-        f"{project} alone gets a section named `# {project}` in your picture, with where it stands, what is stuck, the drift, what you would do and your needs. "
-        f"Every other company project is named under `# Studio` as active or parked, and its progress is logged in 1 section named `# Log of the other projects`: 1 dated line for each thing finished, started, decided or broken, with the record that proves it. "
-        f"About a project other than {project} you state no drift, recommend nothing and never name a need, and time JP spends on one is never drift of {project}."
+        f"Your full attention is on {project}, by JP's rulings of 2026-12-03 in the `docs/DECISIONS.md` of studio-operations, and this outranks any line of your instructions that says otherwise. "
+        f"{project} gets a section named `# {project}` in your picture, with where it stands, what is stuck, the drift, what you would do and your needs. "
+        f"The studio's own repositories stay in your attention, because {project} runs on them: {own}. Each one that is active gets its own section in the same shape, and you may name a need about one. "
+        f"Every other company project is a product other than {project}: it is named under `# Studio` as active or parked, and its progress is logged in 1 section named `# Log of the other projects`, 1 dated line for each thing finished, started, decided or broken, with the record that proves it. "
+        f"About such a project you state no drift, recommend nothing and never name a need, and time JP spends on one is never drift of {project}. "
+        f"A key of a fact or a need starts with the name of its project in lower case with nothing but letters and digits, then a dot."
     )
 
 
@@ -458,13 +468,13 @@ def wake(reason, runner=None):
     picture = read_picture()
     reason = "first" if not picture and reason != "nightly" else reason
     started = now()
-    released = producer_store.release(store(), CONFIG.get("focus"), stamp())
+    released = producer_store.release(store(), attended(), stamp())
     answer = run("wake", wake_prompt(reason, events, picture), runner)
     text, needs = split_needs((answer.get("text") or "").strip())
     text, settled = closing_block(text, "settled")
     kept = text.startswith("# Studio")
     deduced = producer_store.settle(store(), settled, stamp()) if kept else []
-    asked, aside = producer_store.submit(store(), needs, stamp(), CONFIG.get("focus")) if kept else ([], [])
+    asked, aside = producer_store.submit(store(), needs, stamp(), attended()) if kept else ([], [])
     if kept:
         write_atomic(file("picture.md"), text + "\n")
     store().drop_events([one for one, _ in queued])

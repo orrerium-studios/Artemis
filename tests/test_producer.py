@@ -730,14 +730,18 @@ class ProducerCase(unittest.TestCase):
         producer.store().ask(old, "2026-12-03T10:00:00")
         costs = {"key": "glassspear.release_date", "question": "When does it release?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: release"], "decisions": ["what I report"]}
         played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
-        runner = Runner(self.needs(costs, played))
+        phone = {"key": "studiooperations.phone_plan", "question": "When is the phone plan due?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: phone"], "decisions": ["what I plan next"]}
+        self.assertEqual(producer.attended(), ["ProjectBeam", "studio-policy", "studio-operations", "studio-issues", "project-template", "frappe-stack", "user-folder"])
+        runner = Runner(self.needs(costs, played, phone))
         done = producer.wake("events", runner)
-        self.assertEqual(done["asked"], 1)
+        # The studio's own repositories stay in its attention beside the project in focus.
+        self.assertEqual(done["asked"], 2)
+        producer.store().close_question([q for q in producer.store().questions("open") if q["fact_key"] == "studiooperations.phone_plan"][0]["id"], "answered", "later", "2026-12-03T10:05:00")
         # The waiting question of the other project is closed before the run, and its new need is set aside.
         self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["projectbeam.played"])
         entry = [one for one in producer.journal_tail(3) if one["kind"] == "wake"][-1]
         self.assertEqual(entry["released"], ["glassspear.cost_view_scope"])
-        self.assertEqual([(one["key"], one["why"]) for one in entry["set_aside"]], [("glassspear.release_date", "it is about a project other than ProjectBeam")])
+        self.assertEqual([(one["key"], one["why"]) for one in entry["set_aside"]], [("glassspear.release_date", "it is about a project outside the focus")])
         self.assertNotIn("Who sees costs?", runner.prompts[0])
         self.assertIn("Your full attention is on ProjectBeam", runner.prompts[0])
         self.assertIn("# Log of the other projects", runner.prompts[0])

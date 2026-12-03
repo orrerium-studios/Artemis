@@ -150,12 +150,13 @@ def settle(store, settled, at):
 
 
 def outside(key, focus):
-    # Whether a fact key belongs to a project other than the one the associate producer's attention is on. With no focus set, no key is outside.
-    return bool(focus) and not norm_key(key).startswith(norm_key(focus) + ".")
+    # Whether a fact key belongs to a project outside the ones the associate producer's attention is on, given as a list of project names. A key's project is its part before the first dot, compared by letters and digits alone. With no list, no key is outside.
+    bare = lambda text: re.sub(r"[^a-z0-9]+", "", str(text).lower())
+    return bool(focus) and bare(norm_key(key).split(".")[0]) not in {bare(one) for one in focus}
 
 
 def release(store, focus, at):
-    # Closes each waiting question about a project other than the focus, so it never reaches JP. Returns the keys released.
+    # Closes each waiting question about a project outside the focus, so it never reaches JP. Returns the keys released.
     done = []
     for question in store.questions("open"):
         if outside(question["fact_key"], focus):
@@ -173,7 +174,7 @@ def submit(store, needs, at, focus=None):
         key = norm_key(need.get("key"))
         decisions = [str(one).strip() for one in need.get("decisions") or [] if str(one).strip()]
         searched = [str(one).strip() for one in need.get("searched") or [] if str(one).strip()]
-        why = f"it is about a project other than {focus}" if outside(key, focus) else "already held or already waiting on JP" if key in seen else "it changes no decision" if not decisions else "it names no record searched for the answer" if not searched else None
+        why = "it is about a project outside the focus" if outside(key, focus) else "already held or already waiting on JP" if key in seen else "it changes no decision" if not decisions else "it names no record searched for the answer" if not searched else None
         if why:
             aside.append({"key": key, "question": need["question"], "why": why})
             continue
