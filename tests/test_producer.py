@@ -14,7 +14,7 @@ import urllib.request
 # Runs the associate producer program in a data folder of its own, with a stand-in for the agent run, so no test starts a model.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from studio_jobs import producer
+from studio_jobs import producer, producer_store
 
 PICTURE = "# Studio\n- ProjectBeam: active (studio record line 11)\n\n# ProjectBeam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n\n# studio-operations\n## Where it stands\n- Version 1.15.0\n\n# Questions for JP\n- Which place is the game?\n"
 
@@ -48,11 +48,11 @@ class ProducerCase(unittest.TestCase):
     def hook(self, kind, session="s1", cwd=r"C:\Users\jp\code-orrery\ProjectBeam"):
         return producer.hook_event(json.dumps({"hook_event_name": kind, "session_id": session, "cwd": cwd, "transcript_path": r"C:\t\s1.jsonl"}))
 
-    def test_a_hook_event_is_queued_as_a_file_of_its_own(self):
-        path = self.hook("Stop")
-        self.assertTrue(os.path.isfile(path))
+    def test_a_hook_event_is_queued_in_the_store(self):
+        one = self.hook("Stop")
+        self.assertTrue(os.path.isfile(producer.file("artemis.db")))
         [(queued, event)] = producer.pending()
-        self.assertEqual((queued, event["kind"], event["session_id"]), (path, "Stop", "s1"))
+        self.assertEqual((queued, event["kind"], event["session_id"]), (one, "Stop", "s1"))
         self.assertTrue(event["at"])
 
     def test_a_session_outside_the_studio_queues_no_event(self):
@@ -139,7 +139,7 @@ class ProducerCase(unittest.TestCase):
     def test_the_nightly_wake_marks_its_day(self):
         producer.wake("events", Runner())
         producer.wake("nightly", Runner())
-        state = producer.read_json("state.json", {})
+        state = producer.load("state", {})
         self.assertEqual(state["last_nightly"], datetime.date.today().isoformat())
         self.assertEqual(producer.due(state, [], producer.now().replace(hour=23)), "")
 
@@ -235,7 +235,7 @@ class ProducerCase(unittest.TestCase):
         producer.chat("And the Moth?", runner)
         self.assertEqual(runner.prompts[1], "JP says: And the Moth?")
         self.assertEqual(runner.resumed, [None, "run-1"])
-        talk = json.load(open(producer.file("chat.json"), encoding="utf-8"))
+        talk = producer.load("chat", {})
         self.assertEqual([turn["q"] for turn in talk["turns"]], ["Where is Aimia?", "And the Moth?"])
         self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "ask"]), 2)
 
@@ -254,7 +254,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.chat("And the Moth?", runner), "Second.")
         self.assertEqual(runner.resumed, ["run-1", None])
         self.assertIn("# ProjectBeam", runner.prompts[0])
-        self.assertEqual(json.load(open(producer.file("chat.json"), encoding="utf-8"))["session"], "run-2")
+        self.assertEqual(producer.load("chat", {})["session"], "run-2")
         self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "chat_resume_failed"]), 1)
 
     def test_the_window_page_takes_a_question_shows_it_in_flight_and_then_the_answer(self):
@@ -301,7 +301,7 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("## ProjectBeam\n- Moth wings locked (`approved/LEDGER.md:30`)", report)
         self.assertIn("# Stuck and waiting\n## ProjectBeam\n- The rig waits on JP since 2026-11-28\n## frappe-stack\n- Issue 1 waits", report)
         self.assertIn("# Drift from the plan\n## ProjectBeam\n- Roadmap says maps first", report)
-        self.assertTrue(report.endswith("# A question for you\n1. Which place is the game?\n   It decides what I measure."))
+        self.assertNotIn("Which place is the game", report)
         self.assertNotIn("7 complete", report)
         self.assertNotIn("lane-k", report)
         self.assertNotIn("What have you played", report)
@@ -405,6 +405,171 @@ class ProducerCase(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "studio_jobs.producer setup"):
             producer.wake("events")
         self.assertEqual(len(producer.pending()), 1)
+
+    def test_the_first_open_of_the_store_brings_in_the_loose_files_of_earlier_versions(self):
+        os.makedirs(producer.file("events"))
+        for name, text in (("events/1-a.json", '{"at": "2026-12-02T10:00:00-08:00", "kind": "Stop", "session_id": "old"}'), ("journal.jsonl", '{"at": "2026-12-02T09:00:00-08:00", "kind": "wake", "cost_usd": 1.5}\n'),
+                           ("state.json", '{"last_wake": "2026-12-02T09:00:00-08:00"}'), ("chat.json", '{"session": "run-0", "turns": [{"q": "Where?", "a": "Here."}]}')):
+            with open(producer.file(name), "w", encoding="utf-8") as out:
+                out.write(text)
+        self.assertEqual([event["session_id"] for _, event in producer.pending()], ["old"])
+        self.assertEqual(producer.journal_tail(5)[0]["cost_usd"], 1.5)
+        self.assertEqual(producer.load("state", {})["last_wake"], "2026-12-02T09:00:00-08:00")
+        self.assertEqual(producer.load("chat", {})["session"], "run-0")
+        for name in ("events/1-a.json", "journal.jsonl", "state.json", "chat.json"):
+            self.assertFalse(os.path.isfile(producer.file(name)), name)
+            self.assertTrue(os.path.isfile(producer.file(name + ".imported")), name)
+        self.hook("Stop")
+        self.assertEqual(len(producer.pending()), 2)
+
+    def test_every_run_keeps_a_folder_with_its_prompt_answer_and_cost(self):
+        self.hook("Stop")
+        producer.wake("events", Runner())
+        [run] = producer.store().runs(10)
+        self.assertEqual((run["kind"], run["cost_usd"], run["turns"], run["usage"], run["error"]), ("wake", 0.5, 3, {"input_tokens": 10}, None))
+        folder = os.path.join(producer.file("runs"), run["id"])
+        with open(os.path.join(folder, "prompt.md"), encoding="utf-8") as f:
+            self.assertIn("You are woken by the associate producer service", f.read())
+        with open(os.path.join(folder, "answer.md"), encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("# Studio"))
+        with open(os.path.join(folder, "run.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["cost_usd"], 0.5)
+        self.assertEqual(producer.journal_tail(1)[0]["run"], run["id"])
+
+    def test_a_run_that_fails_keeps_its_folder_and_its_error(self):
+        with self.assertRaises(RuntimeError):
+            producer.ask("Where is it?", Runner(error=RuntimeError("limit reached")))
+        [run] = producer.store().runs(10)
+        self.assertEqual((run["kind"], run["error"], run["cost_usd"]), ("ask", "RuntimeError: limit reached", None))
+        self.assertTrue(os.path.isfile(os.path.join(producer.file("runs"), run["id"], "prompt.md")))
+
+    def needs(self, *entries):
+        return PICTURE + "\n```needs\n" + json.dumps(list(entries)) + "\n```\n"
+
+    def test_a_wake_puts_what_it_needs_to_the_broker_and_keeps_it_out_of_the_picture(self):
+        place = {"key": "ProjectBeam.game place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build", "another", "a fifth"], "why": "The book measures 2 places.", "decisions": ["what the book measures", "what I call the build"]}
+        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": ["which steps are complete"]}
+        idle = {"key": "projectbeam.idle", "question": "Anything else?", "choices": [], "why": "", "decisions": []}
+        done = producer.wake("events", Runner(self.needs(played, place, idle, dict(place))))
+        self.assertEqual((done["kept"], done["asked"]), (True, 2))
+        with open(producer.file("picture.md"), encoding="utf-8") as f:
+            picture = f.read()
+        self.assertNotIn("needs", picture)
+        self.assertTrue(picture.startswith("# Studio"))
+        first = producer_store.next_question(producer.store())
+        self.assertEqual((first["fact_key"], first["question"], first["choices"], first["score"]), ("projectbeam.game_place", "Which place holds the game?", ["lane-i", "lane-k", "game-build", "another"], 2))
+        aside = producer.journal_tail(1)[0]["set_aside"]
+        self.assertEqual([(one["key"], one["why"]) for one in aside], [("projectbeam.idle", "it changes no decision"), ("projectbeam.game_place", "already held or already waiting on JP")])
+
+    def test_an_answer_becomes_a_fact_with_its_source_and_is_never_asked_again(self):
+        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "decisions": ["what the book measures"]}
+        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": ["which steps are complete"]}
+        producer.wake("events", Runner(self.needs(place, played)))
+        one = producer_store.next_question(producer.store())["id"]
+        self.assertEqual(producer.take_answer(one, " lane-i "), "projectbeam.game_place")
+        self.assertIsNone(producer.take_answer(one, "again"))
+        [fact] = producer.store().facts()
+        self.assertEqual((fact["key"], fact["value"], fact["state"]), ("projectbeam.game_place", "lane-i", "known"))
+        self.assertIn("JP in the Artemis window, 20", fact["source"])
+        other = producer_store.next_question(producer.store())
+        self.assertEqual(other["fact_key"], "projectbeam.played")
+        producer.take_answer(other["id"], "", skip=True)
+        self.assertEqual({fact["key"]: fact["state"] for fact in producer.store().facts()}, {"projectbeam.game_place": "known", "projectbeam.played": "unknown"})
+        self.assertIsNone(producer_store.next_question(producer.store()))
+        runner = Runner(self.needs(place, played))
+        self.assertEqual(producer.wake("events", runner)["asked"], 0)
+        self.assertIn('"value": "lane-i"', runner.prompts[0])
+        self.assertIn("```needs", runner.prompts[0])
+        chatting = Runner("Noted.")
+        producer.chat("Where is the game?", chatting)
+        self.assertIn('"key": "projectbeam.game_place"', chatting.prompts[0])
+
+    def test_an_answer_whose_needs_block_does_not_parse_still_keeps_the_picture(self):
+        done = producer.wake("events", Runner(PICTURE + "\n```needs\nnot json\n```"))
+        self.assertEqual((done["kept"], done["asked"]), (True, 0))
+        self.assertEqual(producer.split_needs("# Studio\nline"), ("# Studio\nline", []))
+
+    def test_the_page_hands_jp_the_brokers_question_and_takes_his_answer(self):
+        producer.wake("events", Runner(self.needs({"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "decisions": ["what the book measures"]})))
+        base, _ = self.served(Runner())
+        asked = self.state(base)["question"]
+        self.assertEqual((asked["question"], asked["choices"], asked["waiting"]), ("Which place holds the game?", ["lane-i", "lane-k"], 1))
+        for body in ({"id": "x", "words": "lane-i"}, {"id": str(asked["id"]), "words": " "}):
+            with self.assertRaises(urllib.error.HTTPError) as bad:
+                urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode(body).encode()), timeout=10)
+            self.assertEqual(bad.exception.code, 400)
+        sent = urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-i"}).encode()), timeout=10)
+        self.assertEqual(sent.read().decode("utf-8"), "Held as projectbeam.game_place.")
+        self.assertIsNone(self.state(base)["question"])
+        with self.assertRaises(urllib.error.HTTPError) as gone:
+            urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-k"}).encode()), timeout=10)
+        self.assertEqual(gone.exception.code, 404)
+
+    def test_the_answer_shows_as_it_is_written_and_the_event_stream_reports_it(self):
+        gate, heard_some = threading.Event(), threading.Event()
+
+        class Writing(Runner):
+            def __call__(self, prompt, resume=None):
+                heard = producer.STREAM.get()
+                heard("Let me read the ledger.")
+                heard(None)
+                heard("It stands ")
+                heard("at **step 3**")
+                heard_some.set()
+                gate.wait(10)
+                return super().__call__(prompt, resume)
+
+        base, _ = self.served(Writing("It stands at **step 3**."))
+        stream = urllib.request.urlopen(base + "/events", timeout=10)
+        self.addCleanup(stream.close)
+        self.assertEqual(stream.headers["Content-Type"].split(";")[0], "text/event-stream")
+        first = json.loads(stream.readline().decode("utf-8")[len("data: "):])
+        self.assertEqual((first["working"], first["turns"]), (None, 0))
+        self.post(base + "/chat", "Where is it?")
+        self.assertTrue(heard_some.wait(10))
+        self.assertEqual(self.state(base)["partial"], "<p>It stands at <strong>step 3</strong></p>")
+        seen = []
+        for _ in range(40):
+            line = stream.readline().decode("utf-8")
+            if line.startswith("data: "):
+                seen.append(json.loads(line[len("data: "):]))
+                if seen[-1]["partial"] == "It stands at **step 3**":
+                    break
+        self.assertEqual((seen[-1]["working"], seen[-1]["partial"]), ("Where is it?", "It stands at **step 3**"))
+        gate.set()
+        for _ in range(100):
+            if not producer.WORKING:
+                break
+            time.sleep(0.05)
+        state = self.state(base)
+        self.assertEqual((state["partial"], state["turns"][0]["a"]), ("", "<p>It stands at <strong>step 3</strong>.</p>"))
+
+    def test_a_real_run_traces_each_message_and_hands_on_the_text_as_it_is_written(self):
+        kit = self.engine({"is_error": False, "result": "It stands.", "total_cost_usd": 0.25, "usage": {"input_tokens": 7}, "num_turns": 1, "session_id": "run-1"})
+        plain = kit.query
+
+        async def query(prompt, options):
+            class StreamEvent:
+                def __init__(self, event, parent=None):
+                    self.event, self.parent_tool_use_id = event, parent
+            yield StreamEvent({"type": "message_start"})
+            yield StreamEvent({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "It "}})
+            yield StreamEvent({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "helper text"}}, parent="tool-1")
+            yield StreamEvent({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "stands."}})
+            async for message in plain(prompt, options):
+                yield message
+
+        kit.query = query
+        heard = []
+        answer = producer.run("ask", "the prompt", heard=heard.append)
+        self.assertEqual(heard, [None, "It ", "stands."])
+        self.assertTrue(kit.runs[0][1]["include_partial_messages"])
+        self.assertEqual(answer["text"], "It stands.")
+        with open(os.path.join(producer.file("runs"), answer["run"], "messages.jsonl"), encoding="utf-8") as f:
+            kinds = [json.loads(line)["type"] for line in f]
+        self.assertEqual(kinds, ["SimpleNamespace", "ResultMessage"])
+        producer.run("ask", "the prompt")
+        self.assertNotIn("include_partial_messages", kit.runs[1][1])
 
     def test_the_status_line_counts_the_queue_and_the_days_spend(self):
         self.hook("Stop")
