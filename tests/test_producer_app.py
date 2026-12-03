@@ -125,6 +125,8 @@ class AppCase(unittest.TestCase):
                 return False
         self.assertTrue(wait_for(ready), "the app did not open its debugging port")
         browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug}")
+        # The port can answer before the window's page is listed.
+        self.assertTrue(wait_for(lambda: bool(browser.contexts and browser.contexts[0].pages)), "the app listed no page")
         self.last = browser.contexts[0].pages[0]
         return self.last
 

@@ -19,8 +19,8 @@ from studio_jobs import producer, producer_store
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 SIZES = ((1100, 860), (520, 480), (320, 568))
 PICTURE = "# Studio\n- ProjectBeam: active (studio record line 13)\n\n# ProjectBeam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n## What changed\n" + "\n".join(f"- Change {n} of the day (`docs/DECISIONS.md:{400 + n}`)" for n in range(60)) + "\n## Stuck and waiting\n- The rig waits on JP since 2026-11-28\n## Drift from the plan\n- The roadmap says maps first and the work is on bugs. I would finish the Moth, then return to maps.\n"
-NEEDS = [{"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build"], "why": "The book measures 2 places.", "decisions": ["what the book measures", "what I call the build"]},
-         {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": ["which steps are complete"]}]
+NEEDS = [{"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md"], "decisions": ["what the book measures", "what I call the build"]},
+         {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md"], "decisions": ["which steps are complete"]}]
 
 
 class Agent:
@@ -166,7 +166,7 @@ class PageCase(unittest.TestCase):
         self.assertIsNone(self.page.get_attribute("nav button:has-text('Conversation')", "aria-current"))
         self.page.click("nav button:has-text('Activity')")
         self.page.wait_for_selector("#runs tbody tr")
-        row = self.page.locator("#runs tbody tr").first.locator("td").all_inner_texts()
+        row = self.page.locator("#runs tbody tr", has=self.page.locator("td", has_text="wake")).first.locator("td").all_inner_texts()
         self.assertEqual((row[1], row[3], row[4], row[5]), ("wake", "4", "1.25", "done"))
         today = self.page.locator("#days tbody tr").first.locator("td").all_inner_texts()
         self.assertEqual(today[1:], ["1", "1.25"])

@@ -223,7 +223,7 @@ def places_text():
 DEDUCE = (
     "Settle what the records can settle before you name a need. A later row of a decision log outranks an earlier row and any older line of any file, your own instructions included. A measurement settles what exists where: git, the book, the places measured above. "
     "When the records and the measurements point to 1 answer, state it in the picture as your reading, with the rows and the numbers it rests on, and work from it; JP corrects a reading he disagrees with. A reading closes the question: never keep or raise a question to have him confirm what you have already read, and never hand him a question whose likeliest answer you can name with its basis. "
-    "A need is only a choice that is JP's to make or something that exists only in his head: a preference, a ruling, what he did away from the PC. Which branch is newest, which holds more, what a later row replaced and what a file says are never needs."
+    "A need is only a choice that is JP's to make or something that exists only in his head: a preference, a ruling, what he did away from the PC. Which branch is newest, which holds more, what a later row replaced and what a file says are never needs. Before you call something unrecorded, search for it with Grep in every decision log and its archive under `docs`, in the design document, the roadmap and the ledger, under more than 1 wording. How the book or your picture is organized is never his question either: when the book's item list lacks what a record names, say so in the picture as a defect of the book for a session to fix."
 )
 COMMANDS = (
     "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. A command that holds `cd`, `&&`, `;`, a pipe, a loop, a redirect or a script is refused, and so is PowerShell for anything but the 2 jobs. "
@@ -248,7 +248,7 @@ def wake_prompt(reason, events, picture):
         *([measured] if measured else []),
         DEDUCE,
         "Answer with your whole picture, rewritten, as markdown and nothing else, in these sections in this order: `# Studio` (every company project as active or parked, 1 line each), then 1 section per active project named `# <project>` holding `## Where it stands`, `## What changed`, `## Stuck and waiting`, `## Drift from the plan` (with what you would do about each point) and `## In flight`, and nothing after them. Every line names the record that proves it, or the fact JP gave as `fact:<key>`. File nothing in this run.",
-        producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, settle each one for which your picture states a reading, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `projectbeam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
+        producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, search the records again for each, settle each one for which your picture states a reading, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `projectbeam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), `searched` (each record you searched for the answer with the words you searched for, and it must cover every decision log with its archive, the design document, the roadmap, the ledger and the files of the lanes; a need that names no search is set aside), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
     ])
 
 
@@ -404,6 +404,38 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     return {**answer, "run": run_id}
 
 
+def review_prompt(questions):
+    # The message of the run that checks the questions waiting for JP against the records, so none reaches him that the records answer.
+    asked = [{"key": question["fact_key"], "question": question["question"], "why": question["why"]} for question in questions]
+    measured = places_text()
+    return "\n\n".join([
+        "You are run by the associate producer service, with no one present, for 1 job: these questions wait for JP, and none may reach him that the records or a look at this PC can answer. Write no picture in this run.",
+        "The questions:\n" + json.dumps(asked, ensure_ascii=False),
+        *([measured] if measured else []),
+        producer_store.facts_text(store()) + DEDUCE,
+        "For each question, look for the answer before you judge it. Search with Grep, under more than 1 wording, in `docs/DECISIONS.md` and every file under `docs/archive` of the project it concerns, in its design document, roadmap and ledger, and in the files of its lanes. A question about what is installed or present on this PC is answered by looking, with Glob and Read. A question that came from how the book lists its items is answered from the record that names the items.",
+        "Answer with 1 block fenced as ```settled and nothing else: a JSON array with 1 entry per question, each holding `key`, `answer` (your reading in a sentence, or empty when only JP can say) and `basis` (the rows, files and numbers the answer rests on, or for an empty answer the records you searched and the words you searched for).",
+    ])
+
+
+def review(runner=None):
+    # Checks each question that waits for JP and was not checked before against the records, in 1 run: one the records answer is closed with the reading, and the rest are marked checked so each is searched for once. Returns the keys settled.
+    state = load("state", {})
+    checked = set(state.get("reviewed") or [])
+    fresh = [question for question in store().questions("open") if question["id"] not in checked]
+    if not fresh:
+        return []
+    answer = run("review", review_prompt(fresh), runner)
+    _, settled = closing_block(chr(10) + (answer.get("text") or "").strip(), "settled")
+    done = producer_store.settle(store(), settled, stamp())
+    state = load("state", {})
+    state["reviewed"] = sorted(checked | {question["id"] for question in fresh})
+    save("state", state)
+    kept = [{"key": one.get("key"), "searched": one.get("basis")} for one in settled if isinstance(one, dict) and not str(one.get("answer") or "").strip()]
+    journal([{"at": stamp(), "kind": "review", "questions": len(fresh), "deduced": done, "kept": kept, "run": answer.get("run"), "cost_usd": answer.get("cost_usd")}])
+    return done
+
+
 def wake(reason, runner=None):
     # Wakes the agent once: hands it the queued events, its last picture and the facts JP gave, keeps the picture it answers with, puts what it needs from JP to the question broker, and moves the events to the journal.
     queued = pending()
@@ -426,6 +458,10 @@ def wake(reason, runner=None):
         state["last_nightly"] = started.date().isoformat()
     save("state", state)
     journal(events + [{"at": stamp(), "kind": "wake", "reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": deduced, "set_aside": aside, "run": answer.get("run"), "seconds": round((now() - started).total_seconds()), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
+    try:
+        deduced = deduced + review(runner)
+    except Exception as problem:  # A failed check of the questions leaves them waiting and the wake done.
+        journal([{"at": stamp(), "kind": "review", "error": f"{type(problem).__name__}: {problem}"}])
     return {"reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": len(deduced), "cost_usd": answer.get("cost_usd")}
 
 
