@@ -11,9 +11,10 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 
-# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup
+# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup | window
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
@@ -218,13 +219,13 @@ def setup():
     done = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", package], capture_output=True, text=True)
     if done.returncode:
         raise RuntimeError(f"the Agent SDK did not install: {(done.stderr or done.stdout)[-300:]}")
-    return f"Agent SDK {sdk().__version__} is installed."
+    return f"Agent SDK {sdk().__version__} is installed. Start menu entry: {shortcut()}"
 
 
-def run_agent(prompt):
-    # Runs the agent once through the SDK and returns its text, its cost in US dollars, its token counts and its turns.
+def run_agent(prompt, resume=None):
+    # Runs the agent once through the SDK and returns its text, its cost in US dollars, its token counts, its turns and the run's id; `resume` continues the run with that id, which is how a conversation keeps what was said.
     kit = sdk()
-    options = getattr(kit, assistant().capitalize() + "AgentOptions")(**agent_options())
+    options = getattr(kit, assistant().capitalize() + "AgentOptions")(**agent_options(), **({"resume": resume} if resume else {}))
 
     async def run():
         result = None
@@ -241,7 +242,7 @@ def run_agent(prompt):
         raise RuntimeError("the agent run ended with no result")
     if result.is_error:
         raise RuntimeError(f"the agent run ended in an error: {str(result.result)[:300]}")
-    return {"text": result.result or "", "cost_usd": result.total_cost_usd, "usage": result.usage, "turns": result.num_turns}
+    return {"text": result.result or "", "cost_usd": result.total_cost_usd, "usage": result.usage, "turns": result.num_turns, "session": result.session_id}
 
 
 def wake(reason, runner=None):
@@ -305,25 +306,61 @@ def brief(cwd):
 
 
 def to_html(markdown):
-    # Renders the picture's markdown as plain HTML: headings, list lines, bold and code spans.
-    out, listing = [], False
+    # Renders the agent's markdown as plain HTML: headings, list lines, tables, bold and code spans.
+    out, block = [], ""
+
+    def close(kind=""):
+        nonlocal block
+        if block and block != kind:
+            out.append(f"</{block}>")
+            block = ""
+
     for line in markdown.splitlines():
         text = html.escape(line)
         text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
         text = re.sub(r"`(.+?)`", r"<code>\1</code>", text)
-        item = re.match(r"\s*[-*] (.*)", text)
-        if listing and not item:
-            out.append("</ul>")
-            listing = False
+        item = re.match(r"\s*(?:[-*]|\d+\.) (.*)", text)
+        row = re.match(r"\s*\|(.+)\|\s*$", text)
         head = re.match(r"(#{1,3}) (.*)", text)
-        if head:
-            out.append(f"<h{len(head.group(1))}>{head.group(2)}</h{len(head.group(1))}>")
+        if row:
+            if re.fullmatch(r"[\s|:-]+", row.group(1)):
+                continue
+            close("table")
+            cell = "td" if block else "th"
+            out.append(("" if block else "<table>") + "<tr>" + "".join(f"<{cell}>{part.strip()}</{cell}>" for part in row.group(1).split("|")) + "</tr>")
+            block = "table"
         elif item:
-            out.append(("" if listing else "<ul>") + f"<li>{item.group(1)}</li>")
-            listing = True
-        elif text.strip():
-            out.append(f"<p>{text}</p>")
-    return "\n".join(out + (["</ul>"] if listing else []))
+            close("ul")
+            out.append(("" if block else "<ul>") + f"<li>{item.group(1)}</li>")
+            block = "ul"
+        else:
+            close()
+            if head:
+                out.append(f"<h{len(head.group(1))}>{head.group(2)}</h{len(head.group(1))}>")
+            elif text.strip():
+                out.append(f"<p>{text}</p>")
+    close()
+    return "\n".join(out)
+
+
+def opening(picture):
+    # The report the window opens with, taken from the picture with no model run: what changed, what is stuck, where the work drifted from the plan, and the first question for JP.
+    if not picture:
+        return "I have not written my picture of the studio yet. My first wake writes it."
+    projects = [title.strip() for title in re.findall(r"^# (.+)$", picture, re.M) if title.strip() not in ("Studio", "Questions for JP")]
+    out = []
+    for theme in ("What changed", "Stuck and waiting", "Drift from the plan"):
+        parts = []
+        for project in projects:
+            found = re.search(rf"^## {re.escape(theme)}[ \t]*\n(.*?)(?=^##? |\Z)", section(picture, project), re.M | re.S)
+            if found and found.group(1).strip():
+                parts.append(f"## {project}\n{found.group(1).strip()}")
+        if parts:
+            out.append(f"# {theme}\n" + "\n".join(parts))
+    asked = re.search(r"^\s*(?:[-*]|\d+\.) .*(?:\n(?!\s*(?:[-*]|\d+\.) ).+)*", section(picture, "Questions for JP"), re.M)
+    if asked:
+        out.append("# A question for you\n" + asked.group(0).strip())
+    return "\n".join(out) or "My picture holds no change, nothing stuck and no drift."
 
 
 def spend_today():
@@ -334,21 +371,110 @@ def spend_today():
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Associate producer</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem;background:#16181c;color:#e6e6e6}}
-h1{{font-size:1.4rem;border-bottom:1px solid #444;padding-bottom:.3rem;margin-top:2rem}}h2{{font-size:1.1rem;color:#9ecbff}}code{{background:#2a2d33;padding:0 .25rem}}
-textarea{{width:100%;min-height:4rem;font:inherit;background:#22252a;color:inherit;border:1px solid #555}}button{{font:inherit;padding:.4rem 1rem;margin-top:.4rem}}
-.meta{{color:#a0a0a0;font-size:.9rem}}.answer{{background:#1f2a1f;border:1px solid #3c5a3c;padding:.5rem 1rem;white-space:pre-wrap}}</style></head><body>
-<p class="meta">Associate producer. Picture written {written}. Today: {runs} runs, {cost} US dollars. Events waiting: {waiting}.</p>
-<form method="post" action="/ask"><label for="q">Ask the associate producer</label><textarea id="q" name="q" required></textarea><button>Ask</button></form>
-{answer}{picture}</body></html>"""
+<title>{name}</title><style>
+html,body{height:100%;margin:0}body{font:16px/1.5 system-ui,sans-serif;background:#16181c;color:#e6e6e6;display:flex;flex-direction:column}
+header{padding:.5rem 1rem;border-bottom:1px solid #333;display:flex;gap:1rem;align-items:center}header strong{font-size:1.05rem}header span{color:#9ecbff;font-size:.85rem}
+.meta{color:#a0a0a0;font-size:.85rem;flex:1}main{flex:1;overflow-y:auto;padding:1rem}main>*{max-width:58rem;margin-left:auto;margin-right:auto}
+h1{font-size:1.2rem;margin:1.2rem 0 .3rem}h2{font-size:1rem;color:#9ecbff;margin:.8rem 0 .2rem}h3{font-size:1rem}code{background:#2a2d33;padding:0 .25rem}
+table{border-collapse:collapse;margin:.5rem 0}td,th{border:1px solid #444;padding:.2rem .6rem;text-align:left}ul{margin:.3rem 0;padding-left:1.3rem}p{margin:.4rem 0}
+.a,.q{border-radius:.5rem;padding:.5rem 1rem;margin-top:.8rem;margin-bottom:.8rem}.a{background:#1f2329;border:1px solid #333}
+.q{background:#243447;border:1px solid #35506e;white-space:pre-wrap}.wait{color:#a0a0a0}
+details{color:#a0a0a0}details[open]{color:inherit}summary{cursor:pointer}
+footer{border-top:1px solid #333;padding:.6rem 1rem}form{max-width:58rem;margin:0 auto;display:flex;gap:.5rem}
+textarea{flex:1;min-height:2.8rem;max-height:12rem;font:inherit;background:#22252a;color:inherit;border:1px solid #555;border-radius:.4rem;padding:.4rem .6rem;resize:vertical}
+button{font:inherit;padding:.4rem 1rem;background:#2d5d9f;color:#fff;border:0;border-radius:.4rem}button.plain{background:#33373e}button:disabled{opacity:.5}
+</style></head><body>
+<header><strong>{name}</strong><span>associate producer</span><span class="meta" id="meta"></span><button class="plain" id="fresh" title="Start a new conversation">New conversation</button></header>
+<main id="main"><div class="a" id="opening"></div><div id="log"></div><details><summary>My whole picture of the studio</summary><div id="picture"></div></details></main>
+<footer><form id="form"><textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line." required></textarea><button id="send">Send</button></form></footer>
+<script>
+const $ = id => document.getElementById(id); let shown = "", timer = 0, first = true;
+async function load() {
+  clearTimeout(timer);
+  try {
+    const s = await (await fetch("/state")).json();
+    $("meta").textContent = s.meta; $("opening").innerHTML = s.opening;
+    if (!$("picture").dataset.at || $("picture").dataset.at !== s.written) { $("picture").innerHTML = s.picture; $("picture").dataset.at = s.written; }
+    const key = s.turns.length + "|" + (s.working || "");
+    if (key !== shown) {
+      shown = key;
+      $("log").innerHTML = s.turns.map(t => '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>").join("") + (s.working ? '<div class="q">' + s.working + '</div><div class="a wait">Reading the records. This takes up to a minute.</div>' : "");
+      if (!first || s.turns.length || s.working) { $("log").lastElementChild && $("log").lastElementChild.scrollIntoView({block: "end"}); }
+    }
+    first = false; $("send").disabled = !!s.working;
+    timer = setTimeout(load, s.working ? 2000 : 15000);
+  } catch (error) { $("meta").textContent = "{name} is not answering: the service is not running."; timer = setTimeout(load, 5000); }
+}
+async function post(path, q) { await fetch(path, {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: "q=" + encodeURIComponent(q || "")}); load(); }
+$("form").addEventListener("submit", event => { event.preventDefault(); const q = $("q").value.trim(); if (q && !$("send").disabled) { $("q").value = ""; post("/chat", q); } });
+$("q").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); } });
+$("fresh").addEventListener("click", () => post("/new"));
+load(); $("q").focus();
+</script></body></html>"""
+# The name JP gave the associate producer (docs/DECISIONS.md, 2026-12-02), shown on its window, its page, its tray entry and its Start menu entry.
+TITLE = CONFIG["name"]
+# The question the agent is answering now, for the page to show; empty when it is idle.
+WORKING = {}
+LOCK = threading.Lock()
 
 
-def page(answer=""):
+def page():
+    return PAGE.replace("{name}", html.escape(TITLE))
+
+
+def view():
+    # What the page shows, as 1 JSON object: the status line, the opening report, the picture, the conversation and the question in flight.
     picture = read_picture()
     runs, cost = spend_today()
-    shown = f'<h1>Answer</h1><div class="answer">{html.escape(answer)}</div>' if answer else ""
-    body = to_html(picture) if picture else "<p>The associate producer has not written its picture yet. Its first wake writes it.</p>"
-    return PAGE.format(written=html.escape(read_json("state.json", {}).get("last_wake", "not yet")), runs=runs, cost=cost, waiting=len(pending()), answer=shown, picture=body)
+    written = read_json("state.json", {}).get("last_wake", "not yet")
+    return {
+        "meta": f"Picture written {written}. Today: {runs} runs, {cost} US dollars. Events waiting: {len(pending())}.",
+        "written": written,
+        "opening": to_html(opening(picture)),
+        "picture": to_html(picture),
+        "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in read_json("chat.json", {}).get("turns", [])],
+        "working": html.escape(WORKING["question"]) if WORKING else None,
+    }
+
+
+def chat(question, runner=None):
+    # 1 turn of JP's conversation with the agent in its window. The first turn hands it its picture; a later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
+    runner = runner or run_agent
+    talk = read_json("chat.json", {})
+    answer = None
+    if talk.get("session"):
+        try:
+            answer = runner(f"JP says: {question}", resume=talk["session"])
+        except Exception as error:  # A conversation the SDK can no longer resume starts again below with the picture in hand.
+            journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
+    if answer is None:
+        answer = runner(f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}\n\nYour picture as you last wrote it, to check against the records before you answer:\n{read_picture() or 'You have not written one yet.'}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.")
+    text = (answer.get("text") or "").strip()
+    talk = {"session": answer.get("session") or talk.get("session"), "turns": (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text}])[-CONFIG["chat_turns"]:]}
+    write_atomic(file("chat.json"), json.dumps(talk, indent=1))
+    journal([{"at": stamp(), "kind": "ask", "question": question, "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
+    return text
+
+
+def start_chat(question, runner=None):
+    # Starts 1 turn on a thread of its own, so the page stays live while the agent reads; returns False while an earlier turn is still running.
+    with LOCK:
+        if WORKING:
+            return False
+        WORKING["question"] = question
+
+    def run():
+        try:
+            chat(question, runner)
+        except Exception as error:  # A failed turn is shown to JP as the answer, with its cause, and the window stays usable.
+            talk = read_json("chat.json", {})
+            talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": f"I could not answer: the run failed. {type(error).__name__}: {error}"[:600]}])[-CONFIG["chat_turns"]:]
+            write_atomic(file("chat.json"), json.dumps(talk, indent=1))
+        finally:
+            WORKING.clear()
+
+    threading.Thread(target=run, daemon=True).start()
+    return True
 
 
 def ask(question, runner=None):
@@ -371,24 +497,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
         if self.path == "/":
             return self.send(200, page())
+        if self.path == "/state":
+            return self.send(200, json.dumps(view()), "application/json; charset=utf-8")
         if self.path == "/picture.md":
             return self.send(200, read_picture(), "text/markdown; charset=utf-8")
         self.send(404, "Not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
-        if self.path != "/ask":
-            return self.send(404, "Not found", "text/plain; charset=utf-8")
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8"))
         question = (form.get("q") or [""])[0].strip()
+        plain = "text/plain; charset=utf-8"
+        if self.path == "/new":
+            if WORKING:
+                return self.send(409, "A turn is still running.", plain)
+            write_atomic(file("chat.json"), "{}")
+            return self.send(200, "A new conversation is started.", plain)
+        if self.path not in ("/chat", "/ask"):
+            return self.send(404, "Not found", plain)
         if not question:
-            return self.send(400, page("No question was given."))
-        self.send(200, page(ask(question, type(self).runner)))
+            return self.send(400, "No question was given.", plain)
+        if self.path == "/ask":
+            return self.send(200, ask(question, type(self).runner), plain)
+        if not start_chat(question, type(self).runner):
+            return self.send(409, "An earlier question is still being answered.", plain)
+        self.send(202, "Started.", plain)
 
 
 def serve(runner=None, port=None):
@@ -428,6 +567,116 @@ def status():
     return f"Last wake: {state.get('last_wake', 'none')}. Last nightly check: {state.get('last_nightly', 'none')}. Events waiting: {len(pending())}. Today: {runs} runs, {cost} US dollars. Picture: {'written' if os.path.isfile(file('picture.md')) else 'not written'}."
 
 
+
+
+def icon_file():
+    # Draws the app's icon, a planet on its orbit, and keeps it beside the program's data as the file the window, the tray and the Start menu entry share.
+    from PIL import Image, ImageDraw
+    path = file("producer.ico")
+    side = 256
+    image = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 0, side - 1, side - 1), radius=56, fill=(22, 24, 28, 255))
+    draw.ellipse((44, 44, 212, 212), outline=(158, 203, 255, 255), width=12)
+    draw.ellipse((104, 104, 152, 152), fill=(255, 196, 87, 255))
+    draw.ellipse((176, 52, 220, 96), fill=(158, 203, 255, 255), outline=(22, 24, 28, 255), width=8)
+    os.makedirs(DATA, exist_ok=True)
+    image.save(path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
+    return path, image
+
+
+def windowless():
+    # The Python that runs with no console window, for the service and the window to start under.
+    folder = os.path.dirname(sys.executable)
+    found = os.path.join(folder, "pythonw.exe")
+    return found if os.path.isfile(found) else sys.executable
+
+
+def ensure_service(wait=15):
+    # Makes sure the service answers on this PC, starting it when it does not, and returns the page's address.
+    url = f"http://127.0.0.1:{CONFIG['port']}/"
+
+    def answers():
+        try:
+            with urllib.request.urlopen(url + "state", timeout=3) as reply:
+                return reply.status == 200
+        except OSError:
+            return False
+
+    if not answers():
+        subprocess.Popen([windowless(), "-m", "studio_jobs.producer", "service"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
+        ends = time.time() + wait
+        while time.time() < ends and not answers():
+            time.sleep(0.5)
+    return url
+
+
+def window():
+    # The associate producer's own window: the page in a desktop window with its icon, and an entry in the tray that brings it back. Closing the window keeps it in the tray; Quit in the tray ends it. The service goes on either way.
+    import ctypes
+    import pystray
+    import webview
+    shell, user = ctypes.windll.shell32, ctypes.windll.user32
+    # 1 window per sign-in: a second start brings the first to the front and ends.
+    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "OrreriumStudios.AssociateProducer.Window")
+    already = ctypes.windll.kernel32.GetLastError() == 183
+    if already:
+        found = user.FindWindowW(None, TITLE)
+        if found:
+            user.ShowWindow(found, 5)
+            user.ShowWindow(found, 9)
+            user.SetForegroundWindow(found)
+        return
+    # The taskbar groups the window under its own name and icon, not under Python's.
+    shell.SetCurrentProcessExplicitAppUserModelID("OrreriumStudios.AssociateProducer")
+    path, image = icon_file()
+    view = webview.create_window(TITLE, ensure_service(), width=1100, height=860, min_size=(520, 480), background_color="#16181c")
+    state = {"quit": False}
+
+    def show(*_):
+        view.show()
+        view.restore()
+
+    def leave(*_):
+        state["quit"] = True
+        tray.stop()
+        view.destroy()
+
+    def closing():
+        if state["quit"]:
+            return True
+        view.hide()
+        return False
+
+    def shown():
+        try:
+            import clr
+            clr.AddReference("System.Drawing")
+            from System.Drawing import Icon
+            view.native.Icon = Icon(path)
+        except Exception:  # The window works with Python's icon when the form refuses this one.
+            pass
+
+    view.events.closing += closing
+    view.events.shown += shown
+    tray = pystray.Icon("associate-producer", image, TITLE, menu=pystray.Menu(pystray.MenuItem("Open", show, default=True), pystray.MenuItem("Quit", leave)))
+    tray.run_detached()
+    webview.start()
+    tray.stop()
+    del mutex
+
+
+def shortcut():
+    # Puts the window in the Start menu, as a shortcut with the app's icon.
+    path, _ = icon_file()
+    link = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", TITLE + ".lnk")
+    script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); $s.TargetPath = $env:TARGET; $s.Arguments = '-m studio_jobs.producer window'; $s.IconLocation = $env:ICON; $s.WorkingDirectory = $env:TEMP; $s.Description = 'The associate producer of the studio'; $s.Save()"
+    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env={**os.environ, "LINK": link, "TARGET": windowless(), "ICON": path}, capture_output=True, text=True)
+    if done.returncode or not os.path.isfile(link):
+        raise RuntimeError(f"the Start menu shortcut was not made: {(done.stderr or done.stdout)[-300:]}")
+    return link
+
+
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     job = args[0] if args else ""
@@ -452,8 +701,10 @@ def main(args=None):
         print(status())
     elif job == "setup":
         print(setup())
+    elif job == "window":
+        window()
     else:
-        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup")
+        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup | window")
 
 
 if __name__ == "__main__":
