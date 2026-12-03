@@ -372,9 +372,9 @@ def spend_today():
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name}</title><style>
-html,body{height:100%;margin:0}body{font:16px/1.5 system-ui,sans-serif;background:#16181c;color:#e6e6e6;display:flex;flex-direction:column}
+html,body{height:100%;margin:0;overflow:hidden}body{font:16px/1.5 system-ui,sans-serif;background:#16181c;color:#e6e6e6;display:flex;flex-direction:column}
 header{padding:.5rem 1rem;border-bottom:1px solid #333;display:flex;gap:1rem;align-items:center}header strong{font-size:1.05rem}header span{color:#9ecbff;font-size:.85rem}
-.meta{color:#a0a0a0;font-size:.85rem;flex:1}main{flex:1;overflow-y:auto;padding:1rem}main>*{max-width:58rem;margin-left:auto;margin-right:auto}
+.meta{color:#a0a0a0;font-size:.85rem;flex:1}main{flex:1;min-height:0;overflow-y:auto;padding:1rem}main>*{max-width:58rem;margin-left:auto;margin-right:auto}
 h1{font-size:1.2rem;margin:1.2rem 0 .3rem}h2{font-size:1rem;color:#9ecbff;margin:.8rem 0 .2rem}h3{font-size:1rem}code{background:#2a2d33;padding:0 .25rem}
 table{border-collapse:collapse;margin:.5rem 0}td,th{border:1px solid #444;padding:.2rem .6rem;text-align:left}ul{margin:.3rem 0;padding-left:1.3rem}p{margin:.4rem 0}
 .a,.q{border-radius:.5rem;padding:.5rem 1rem;margin-top:.8rem;margin-bottom:.8rem}.a{background:#1f2329;border:1px solid #333}
@@ -648,17 +648,23 @@ def window():
         view.hide()
         return False
 
-    def shown():
-        try:
-            import clr
-            clr.AddReference("System.Drawing")
-            from System.Drawing import Icon
-            view.native.Icon = Icon(path)
-        except Exception:  # The window works with Python's icon when the form refuses this one.
-            pass
+    def set_icon():
+        # Gives the window its icon by posting the message to it. A posted message never waits on the window's thread; setting the icon from inside the window's shown event did, and froze the window (1.18.1).
+        user.FindWindowW.restype = ctypes.c_void_p
+        user.LoadImageW.restype = ctypes.c_void_p
+        user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+        for _ in range(40):
+            found = user.FindWindowW(None, TITLE)
+            if found:
+                for which, side in ((1, 48), (0, 16)):
+                    handle = user.LoadImageW(None, path, 1, side, side, 0x10)
+                    if handle:
+                        user.PostMessageW(found, 0x0080, which, handle)
+                return
+            time.sleep(0.25)
 
     view.events.closing += closing
-    view.events.shown += shown
+    threading.Thread(target=set_icon, daemon=True).start()
     tray = pystray.Icon("associate-producer", image, TITLE, menu=pystray.Menu(pystray.MenuItem("Open", show, default=True), pystray.MenuItem("Quit", leave)))
     tray.run_detached()
     webview.start()
