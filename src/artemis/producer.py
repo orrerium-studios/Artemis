@@ -371,9 +371,9 @@ def spend_today():
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Associate Producer</title><style>
+<title>{name}</title><style>
 html,body{height:100%;margin:0}body{font:16px/1.5 system-ui,sans-serif;background:#16181c;color:#e6e6e6;display:flex;flex-direction:column}
-header{padding:.5rem 1rem;border-bottom:1px solid #333;display:flex;gap:1rem;align-items:center}header strong{font-size:1.05rem}
+header{padding:.5rem 1rem;border-bottom:1px solid #333;display:flex;gap:1rem;align-items:center}header strong{font-size:1.05rem}header span{color:#9ecbff;font-size:.85rem}
 .meta{color:#a0a0a0;font-size:.85rem;flex:1}main{flex:1;overflow-y:auto;padding:1rem}main>*{max-width:58rem;margin-left:auto;margin-right:auto}
 h1{font-size:1.2rem;margin:1.2rem 0 .3rem}h2{font-size:1rem;color:#9ecbff;margin:.8rem 0 .2rem}h3{font-size:1rem}code{background:#2a2d33;padding:0 .25rem}
 table{border-collapse:collapse;margin:.5rem 0}td,th{border:1px solid #444;padding:.2rem .6rem;text-align:left}ul{margin:.3rem 0;padding-left:1.3rem}p{margin:.4rem 0}
@@ -384,9 +384,9 @@ footer{border-top:1px solid #333;padding:.6rem 1rem}form{max-width:58rem;margin:
 textarea{flex:1;min-height:2.8rem;max-height:12rem;font:inherit;background:#22252a;color:inherit;border:1px solid #555;border-radius:.4rem;padding:.4rem .6rem;resize:vertical}
 button{font:inherit;padding:.4rem 1rem;background:#2d5d9f;color:#fff;border:0;border-radius:.4rem}button.plain{background:#33373e}button:disabled{opacity:.5}
 </style></head><body>
-<header><strong>Associate Producer</strong><span class="meta" id="meta"></span><button class="plain" id="fresh" title="Start a new conversation">New conversation</button></header>
+<header><strong>{name}</strong><span>associate producer</span><span class="meta" id="meta"></span><button class="plain" id="fresh" title="Start a new conversation">New conversation</button></header>
 <main id="main"><div class="a" id="opening"></div><div id="log"></div><details><summary>My whole picture of the studio</summary><div id="picture"></div></details></main>
-<footer><form id="form"><textarea id="q" placeholder="Ask or tell your associate producer. Enter sends, Shift+Enter makes a new line." required></textarea><button id="send">Send</button></form></footer>
+<footer><form id="form"><textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line." required></textarea><button id="send">Send</button></form></footer>
 <script>
 const $ = id => document.getElementById(id); let shown = "", timer = 0, first = true;
 async function load() {
@@ -403,7 +403,7 @@ async function load() {
     }
     first = false; $("send").disabled = !!s.working;
     timer = setTimeout(load, s.working ? 2000 : 15000);
-  } catch (error) { $("meta").textContent = "The associate producer service is not answering."; timer = setTimeout(load, 5000); }
+  } catch (error) { $("meta").textContent = "{name} is not answering: the service is not running."; timer = setTimeout(load, 5000); }
 }
 async function post(path, q) { await fetch(path, {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: "q=" + encodeURIComponent(q || "")}); load(); }
 $("form").addEventListener("submit", event => { event.preventDefault(); const q = $("q").value.trim(); if (q && !$("send").disabled) { $("q").value = ""; post("/chat", q); } });
@@ -411,13 +411,15 @@ $("q").addEventListener("keydown", event => { if (event.key === "Enter" && !even
 $("fresh").addEventListener("click", () => post("/new"));
 load(); $("q").focus();
 </script></body></html>"""
+# The name JP gave the associate producer (docs/DECISIONS.md, 2026-12-02), shown on its window, its page, its tray entry and its Start menu entry.
+TITLE = CONFIG["name"]
 # The question the agent is answering now, for the page to show; empty when it is idle.
 WORKING = {}
 LOCK = threading.Lock()
 
 
 def page():
-    return PAGE
+    return PAGE.replace("{name}", html.escape(TITLE))
 
 
 def view():
@@ -446,7 +448,7 @@ def chat(question, runner=None):
         except Exception as error:  # A conversation the SDK can no longer resume starts again below with the picture in hand.
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
-        answer = runner(f"JP is talking with you in your own window, and this conversation goes on over several messages. He says: {question}\n\nYour picture as you last wrote it, to check against the records before you answer:\n{read_picture() or 'You have not written one yet.'}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.")
+        answer = runner(f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}\n\nYour picture as you last wrote it, to check against the records before you answer:\n{read_picture() or 'You have not written one yet.'}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.")
     text = (answer.get("text") or "").strip()
     talk = {"session": answer.get("session") or talk.get("session"), "turns": (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text}])[-CONFIG["chat_turns"]:]}
     write_atomic(file("chat.json"), json.dumps(talk, indent=1))
@@ -565,7 +567,6 @@ def status():
     return f"Last wake: {state.get('last_wake', 'none')}. Last nightly check: {state.get('last_nightly', 'none')}. Events waiting: {len(pending())}. Today: {runs} runs, {cost} US dollars. Picture: {'written' if os.path.isfile(file('picture.md')) else 'not written'}."
 
 
-TITLE = "Associate Producer"
 
 
 def icon_file():
@@ -618,7 +619,8 @@ def window():
     shell, user = ctypes.windll.shell32, ctypes.windll.user32
     # 1 window per sign-in: a second start brings the first to the front and ends.
     mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "OrreriumStudios.AssociateProducer.Window")
-    if ctypes.windll.kernel32.GetLastError() == 183:
+    already = ctypes.windll.kernel32.GetLastError() == 183
+    if already:
         found = user.FindWindowW(None, TITLE)
         if found:
             user.ShowWindow(found, 5)
