@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name}</title>
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<header>
+  <h1>{name}</h1>
+  <span class="role">associate producer</span>
+  <nav aria-label="Views">
+    <button type="button" data-view="talk" aria-current="page">Conversation</button>
+    <button type="button" data-view="picture">Picture</button>
+    <button type="button" data-view="activity">Activity</button>
+    <button type="button" data-view="settings">Settings</button>
+  </nav>
+  <span class="meta" id="meta" role="status"></span>
+</header>
+<main>
+  <section id="talk" aria-label="Conversation">
+    <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Report and conversation">
+      <article class="card" id="opening" aria-label="Report"></article>
+      <article class="card" id="asked" aria-label="A question for you" hidden></article>
+      <div id="log" aria-live="polite"></div>
+    </div>
+    <form id="form" class="bar">
+      <label class="hide" for="q">Message to {name}</label>
+      <textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line." required></textarea>
+      <button id="send">Send</button>
+      <button type="button" class="plain" id="fresh">New conversation</button>
+    </form>
+  </section>
+  <section id="picture" aria-label="Picture" hidden>
+    <div class="scroll" tabindex="0" role="region" aria-label="The whole picture of the studio"><div id="picture-body"></div></div>
+  </section>
+  <section id="activity" aria-label="Activity" hidden>
+    <div class="scroll" tabindex="0" role="region" aria-label="Runs and their cost">
+      <h2>Cost by day</h2>
+      <table id="days"><thead><tr><th scope="col">Day</th><th scope="col">Runs</th><th scope="col">US dollars</th></tr></thead><tbody></tbody></table>
+      <h2>Runs</h2>
+      <table id="runs"><thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Seconds</th><th scope="col">Turns</th><th scope="col">US dollars</th><th scope="col">Result</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+  <section id="settings" aria-label="Settings" hidden>
+    <div class="scroll" tabindex="0" role="region" aria-label="Settings">
+      <form id="settings-form" class="fields">
+        <h2>The model</h2>
+        <label for="model">Model</label>
+        <select id="model" name="model"><option value="">The default of your plan</option><option value="opus">opus</option><option value="sonnet">sonnet</option><option value="haiku">haiku</option></select>
+        <label for="model-other">Or another model, by its exact name</label>
+        <input id="model-other" name="model_other" type="text" autocomplete="off">
+        <label for="effort">Effort</label>
+        <select id="effort" name="effort"><option value="">The default of the model</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select>
+        <h2>When {name} wakes</h2>
+        <label for="event_pause_minutes">Minutes between wakes on session work (1 to 1440)</label>
+        <input id="event_pause_minutes" name="event_pause_minutes" type="number" min="1" max="1440" required>
+        <label for="timer_minutes">Minutes between timed looks through the day (0 turns the timer off)</label>
+        <input id="timer_minutes" name="timer_minutes" type="number" min="0" max="1440" required>
+        <label for="nightly_hour">Hour of the nightly check (0 to 23)</label>
+        <input id="nightly_hour" name="nightly_hour" type="number" min="0" max="23" required>
+        <p><button>Save</button> <span id="saved" role="status"></span></p>
+      </form>
+    </div>
+  </section>
+</main>
+<script src="/ui/app.js"></script>
+</body>
+</html>

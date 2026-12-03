@@ -164,11 +164,12 @@ def due(state, queued, moment):
     # Returns why the agent should wake now, or "": the nightly check once past its hour, queued events once the pause since the last wake has passed, the timer once its interval has.
     last = datetime.datetime.fromisoformat(state["last_wake"]) if state.get("last_wake") else None
     since = (moment - last).total_seconds() / 60 if last else None
-    if moment.hour >= CONFIG["nightly_hour"] and state.get("last_nightly") != moment.date().isoformat():
+    set_ = settings()
+    if moment.hour >= set_["nightly_hour"] and state.get("last_nightly") != moment.date().isoformat():
         return "nightly"
-    if queued and (since is None or since >= CONFIG["event_pause_minutes"]):
+    if queued and (since is None or since >= set_["event_pause_minutes"]):
         return "events"
-    if CONFIG["timer_minutes"] and (since is None or since >= CONFIG["timer_minutes"]):
+    if set_["timer_minutes"] and (since is None or since >= set_["timer_minutes"]):
         return "timer"
     return ""
 
@@ -235,8 +236,11 @@ def agent_options():
         # The agent's own run fires the same hooks as any session; this mark keeps its events out of the queue, or each wake would cause the next.
         "env": {RUN_MARK: "1"},
     }
-    if CONFIG["model"]:
-        options["model"] = CONFIG["model"]
+    set_ = settings()
+    if set_["model"]:
+        options["model"] = set_["model"]
+    if set_["effort"]:
+        options["effort"] = set_["effort"]
     return options
 
 
@@ -454,58 +458,6 @@ def spend_today():
     return len(runs), round(sum(entry.get("cost_usd") or 0 for entry in runs), 2)
 
 
-PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{name}</title><style>
-html,body{height:100%;margin:0;overflow:hidden}body{font:16px/1.5 system-ui,sans-serif;background:#16181c;color:#e6e6e6;display:flex;flex-direction:column}
-header{padding:.5rem 1rem;border-bottom:1px solid #333;display:flex;gap:1rem;align-items:center}header strong{font-size:1.05rem}header span{color:#9ecbff;font-size:.85rem}
-.meta{color:#a0a0a0;font-size:.85rem;flex:1}main{flex:1;min-height:0;overflow-y:auto;padding:1rem}main>*{max-width:58rem;margin-left:auto;margin-right:auto}
-h1{font-size:1.2rem;margin:1.2rem 0 .3rem}h2{font-size:1rem;color:#9ecbff;margin:.8rem 0 .2rem}h3{font-size:1rem}code{background:#2a2d33;padding:0 .25rem}
-table{border-collapse:collapse;margin:.5rem 0}td,th{border:1px solid #444;padding:.2rem .6rem;text-align:left}ul{margin:.3rem 0;padding-left:1.3rem}p{margin:.4rem 0}
-.a,.q{border-radius:.5rem;padding:.5rem 1rem;margin-top:.8rem;margin-bottom:.8rem}.a{background:#1f2329;border:1px solid #333}
-.q{background:#243447;border:1px solid #35506e;white-space:pre-wrap}.wait{color:#a0a0a0}
-details{color:#a0a0a0}details[open]{color:inherit}summary{cursor:pointer}
-footer{border-top:1px solid #333;padding:.6rem 1rem}footer form{max-width:58rem;margin:0 auto;display:flex;gap:.5rem}#own{display:flex;gap:.5rem;margin-top:.5rem}
-textarea{flex:1;min-height:2.8rem;max-height:12rem;font:inherit;background:#22252a;color:inherit;border:1px solid #555;border-radius:.4rem;padding:.4rem .6rem;resize:vertical}
-button{font:inherit;padding:.4rem 1rem;background:#2d5d9f;color:#fff;border:0;border-radius:.4rem}button.plain{background:#33373e}button:disabled{opacity:.5}
-</style></head><body>
-<header><strong>{name}</strong><span>associate producer</span><span class="meta" id="meta"></span><button class="plain" id="fresh" title="Start a new conversation">New conversation</button></header>
-<main id="main"><div class="a" id="opening"></div><div class="a" id="asked" hidden></div><div id="log"></div><details><summary>My whole picture of the studio</summary><div id="picture"></div></details></main>
-<footer><form id="form"><textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line." required></textarea><button id="send">Send</button></form></footer>
-<script>
-const $ = id => document.getElementById(id); let shown = "", timer = 0, first = true;
-async function load() {
-  clearTimeout(timer);
-  try {
-    const s = await (await fetch("/state")).json();
-    $("meta").textContent = s.meta; $("opening").innerHTML = s.opening; ask(s.question);
-    if (!$("picture").dataset.at || $("picture").dataset.at !== s.written) { $("picture").innerHTML = s.picture; $("picture").dataset.at = s.written; }
-    const key = s.turns.length + "|" + (s.working || "") + "|" + (s.partial || "").length;
-    if (key !== shown) {
-      shown = key;
-      $("log").innerHTML = s.turns.map(t => '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>").join("") + (s.working ? '<div class="q">' + s.working + '</div><div class="a wait">' + (s.partial || "Reading the records. This takes up to a minute.") + "</div>" : "");
-      if (!first || s.turns.length || s.working) { $("log").lastElementChild && $("log").lastElementChild.scrollIntoView({block: "end"}); }
-    }
-    first = false; $("send").disabled = !!s.working;
-    timer = setTimeout(load, s.working ? 600 : 15000);
-  } catch (error) { $("meta").textContent = "{name} is not answering: the service is not running."; timer = setTimeout(load, 5000); }
-}
-let asking = 0;
-function ask(q) {
-  if ((q ? q.id : 0) === asking) return;
-  asking = q ? q.id : 0; const box = $("asked"); box.hidden = !q; if (!q) return;
-  const text = t => { const e = document.createElement("span"); e.textContent = t; return e.innerHTML; };
-  box.innerHTML = "<h1>A question for you</h1><p>" + text(q.question) + "</p>" + (q.why ? '<p class="wait">' + text(q.why) + "</p>" : "") + '<p id="choices"></p><form id="own"><textarea id="words" placeholder="Or answer in your own words."></textarea><button>Answer</button><button type="button" class="plain" id="skip">Skip</button></form>' + (q.waiting > 1 ? '<p class="wait">' + (q.waiting - 1) + " more waiting after this one.</p>" : "");
-  const send = (words, skip) => fetch("/answer", {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: "id=" + q.id + "&words=" + encodeURIComponent(words || "") + (skip ? "&skip=1" : "")}).then(load);
-  q.choices.forEach(choice => { const b = document.createElement("button"); b.className = "plain"; b.textContent = choice; b.addEventListener("click", () => send(choice)); $("choices").appendChild(b); $("choices").append(" "); });
-  $("own").addEventListener("submit", event => { event.preventDefault(); const words = $("words").value.trim(); if (words) send(words); });
-  $("skip").addEventListener("click", () => send("", true));
-}
-async function post(path, q) { await fetch(path, {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: "q=" + encodeURIComponent(q || "")}); load(); }
-$("form").addEventListener("submit", event => { event.preventDefault(); const q = $("q").value.trim(); if (q && !$("send").disabled) { $("q").value = ""; post("/chat", q); } });
-$("q").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); } });
-$("fresh").addEventListener("click", () => post("/new"));
-load(); $("q").focus();
-</script></body></html>"""
 # The name JP gave the associate producer (docs/DECISIONS.md, 2026-12-02), shown on its window, its page, its tray entry and its Start menu entry.
 TITLE = CONFIG["name"]
 # The question the agent is answering now, for the page to show; empty when it is idle.
@@ -513,8 +465,53 @@ WORKING = {}
 LOCK = threading.Lock()
 
 
+UI = os.path.join(HERE, "producer_ui")
+# What JP sets in the window's settings view, each with its bounds; a value he has not set is the one in studio_audit.json.
+SETTINGS = {"model": None, "effort": ("", "low", "medium", "high"), "event_pause_minutes": (1, 1440), "timer_minutes": (0, 1440), "nightly_hour": (0, 23)}
+
+
 def page():
-    return PAGE.replace("{name}", html.escape(TITLE))
+    with open(os.path.join(UI, "index.html"), encoding="utf-8") as f:
+        return f.read().replace("{name}", html.escape(TITLE))
+
+
+def settings():
+    held = load("settings", {})
+    return {name: held.get(name, CONFIG.get(name, "")) for name in SETTINGS}
+
+
+def set_settings(given):
+    # Checks and keeps what JP set; returns the reason when a value is out of its bounds, and nothing is kept then.
+    kept = {}
+    for name, bounds in SETTINGS.items():
+        value = str(given.get(name, "")).strip()
+        if bounds is None:
+            if not re.fullmatch(r"[A-Za-z0-9._\[\]-]{0,80}", value):
+                return f"{name} holds a character a model's name cannot."
+            kept[name] = value
+        elif isinstance(bounds[0], str):
+            if value not in bounds:
+                return f"{name} is 1 of: {', '.join(one or 'the default' for one in bounds)}."
+            kept[name] = value
+        else:
+            if not value.isdigit() or not bounds[0] <= int(value) <= bounds[1]:
+                return f"{name} is a whole number from {bounds[0]} to {bounds[1]}."
+            kept[name] = int(value)
+    before = settings()
+    save("settings", kept)
+    journal([{"at": stamp(), "kind": "settings", "changed": {name: [before[name], kept[name]] for name in kept if before[name] != kept[name]}}])
+    return ""
+
+
+def activity():
+    # The runs with their cost, newest first, and the cost of each of the last 7 days.
+    today = now().date()
+    days = []
+    for back in range(7):
+        day = (today - datetime.timedelta(days=back)).isoformat()
+        runs = store().journal_of_day(day, ("wake", "ask"))
+        days.append({"day": day, "runs": len(runs), "cost_usd": round(sum(entry.get("cost_usd") or 0 for entry in runs), 2)})
+    return {"days": days, "runs": [{name: run[name] for name in ("id", "at", "kind", "seconds", "turns", "cost_usd", "error")} for run in store().runs(CONFIG["activity_runs"])]}
 
 
 def view():
@@ -537,7 +534,7 @@ def view():
 
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "turns": len(load("chat", {}).get("turns", [])), "wake": load("state", {}).get("last_wake"), "questions": len(store().questions("open"))}
+    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "wake": load("state", {}).get("last_wake"), "questions": len(store().questions("open"))}
 
 
 def chat(question, runner=None, heard=None):
@@ -616,6 +613,23 @@ def site(runner=None):
     async def state(request):
         return JSONResponse(await run_in_threadpool(view), headers=fresh)
 
+    async def asset(request):
+        # The page's own 2 files, and no other file of the folder.
+        name = request.path_params["name"]
+        if name not in ("app.css", "app.js"):
+            return PlainTextResponse("Not found", 404)
+        with open(os.path.join(UI, name), encoding="utf-8") as f:
+            return PlainTextResponse(f.read(), media_type="text/css; charset=utf-8" if name.endswith(".css") else "text/javascript; charset=utf-8", headers=fresh)
+
+    async def acts(request):
+        return JSONResponse(await run_in_threadpool(activity), headers=fresh)
+
+    async def set_(request):
+        if request.method == "GET":
+            return JSONResponse(await run_in_threadpool(settings), headers=fresh)
+        problem = await run_in_threadpool(set_settings, await form(request))
+        return PlainTextResponse(problem, 400) if problem else PlainTextResponse("Saved. It holds from the next wake and the next message.")
+
     async def picture(request):
         return PlainTextResponse(read_picture(), media_type="text/markdown; charset=utf-8", headers=fresh)
 
@@ -659,7 +673,7 @@ def site(runner=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/state", state), Route("/picture.md", picture), Route("/events", events),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
     ])
 

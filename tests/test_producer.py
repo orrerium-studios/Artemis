@@ -571,6 +571,52 @@ class ProducerCase(unittest.TestCase):
         producer.run("ask", "the prompt")
         self.assertNotIn("include_partial_messages", kit.runs[1][1])
 
+    def test_what_jp_sets_holds_for_the_next_wake_and_the_next_run_and_bad_values_change_nothing(self):
+        self.assertEqual(producer.settings(), {"model": "", "effort": "", "event_pause_minutes": 30, "timer_minutes": 0, "nightly_hour": 22})
+        good = {"model": "sonnet", "effort": "high", "event_pause_minutes": "5", "timer_minutes": "90", "nightly_hour": "23"}
+        self.assertEqual(producer.set_settings(good), "")
+        self.assertEqual(producer.settings(), {"model": "sonnet", "effort": "high", "event_pause_minutes": 5, "timer_minutes": 90, "nightly_hour": 23})
+        state = {"last_wake": at(10).isoformat(), "last_nightly": "2026-12-02"}
+        self.assertEqual(producer.due(state, ["event"], at(10, 4)), "")
+        self.assertEqual(producer.due(state, ["event"], at(10, 5)), "events")
+        self.assertEqual(producer.due(state, [], at(11, 30)), "timer")
+        self.assertEqual(producer.due({"last_wake": at(22).isoformat()}, [], at(22, 30)), "")
+        self.assertEqual(producer.due({"last_wake": at(22).isoformat()}, [], at(23)), "nightly")
+        self.engine()
+        options = producer.agent_options()
+        self.assertEqual((options["model"], options["effort"]), ("sonnet", "high"))
+        for bad, word in (({**good, "nightly_hour": "24"}, "from 0 to 23"), ({**good, "event_pause_minutes": "0"}, "from 1 to 1440"), ({**good, "effort": "most"}, "1 of"), ({**good, "model": "a model; rm"}, "cannot"), ({"model": "x"}, "from 1 to 1440")):
+            self.assertIn(word, producer.set_settings(bad), bad)
+        self.assertEqual(producer.settings()["nightly_hour"], 23)
+        [entry] = [entry for entry in producer.journal_tail(10) if entry["kind"] == "settings"]
+        self.assertEqual(entry["changed"]["model"], ["", "sonnet"])
+
+    def test_the_activity_lists_each_run_with_its_cost_and_the_cost_of_each_day(self):
+        producer.wake("events", Runner())
+        producer.ask("Where is it?", Runner("Here.", cost=0.25))
+        with self.assertRaises(RuntimeError):
+            producer.ask("And now?", Runner(error=RuntimeError("limit reached")))
+        seen = producer.activity()
+        self.assertEqual([(run["kind"], run["cost_usd"], run["error"]) for run in seen["runs"]][::-1], [("wake", 0.5, None), ("ask", 0.25, None), ("ask", None, "RuntimeError: limit reached")])
+        self.assertEqual(len(seen["days"]), 7)
+        self.assertEqual((seen["days"][0]["runs"], seen["days"][0]["cost_usd"], seen["days"][1]["runs"]), (2, 0.75, 0))
+
+    def test_the_page_is_served_from_its_own_files_and_no_other_file_of_the_folder(self):
+        base, _ = self.served(Runner())
+        shown = urllib.request.urlopen(base + "/", timeout=10).read().decode("utf-8")
+        self.assertIn('<script src="/ui/app.js"></script>', shown)
+        self.assertNotIn("{name}", shown)
+        style = urllib.request.urlopen(base + "/ui/app.css", timeout=10)
+        self.assertEqual(style.headers["Content-Type"], "text/css; charset=utf-8")
+        script = urllib.request.urlopen(base + "/ui/app.js", timeout=10)
+        self.assertIn("EventSource", script.read().decode("utf-8"))
+        for name in ("index.html", "..%2Fstudio_audit.json"):
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(base + "/ui/" + name, timeout=10)
+            self.assertEqual(missing.exception.code, 404)
+        self.assertEqual(json.loads(urllib.request.urlopen(base + "/settings", timeout=10).read())["nightly_hour"], 22)
+        self.assertEqual(len(json.loads(urllib.request.urlopen(base + "/activity", timeout=10).read())["days"]), 7)
+
     def test_the_status_line_counts_the_queue_and_the_days_spend(self):
         self.hook("Stop")
         self.assertIn("Events waiting: 1. Today: 0 runs, 0 US dollars. Picture: not written.", producer.status())
