@@ -161,10 +161,14 @@ def digest(events):
 
 
 def due(state, queued, moment):
-    # Returns why the agent should wake now, or "": the nightly check once past its hour, queued events once the pause since the last wake has passed, the timer once its interval has.
+    # Returns why the agent should wake now, or "": the nightly check once past its hour, queued events once the pause since the last wake has passed, the timer once its interval has; nothing while the pause after a failed wake runs.
     last = datetime.datetime.fromisoformat(state["last_wake"]) if state.get("last_wake") else None
     since = (moment - last).total_seconds() / 60 if last else None
     set_ = settings()
+    # A wake that failed is not tried again until the pause between wakes has passed, whatever the reason, so a nightly check that cannot run does not start again at every look.
+    failed = datetime.datetime.fromisoformat(state["last_failed"]) if state.get("last_failed") else None
+    if failed and (moment - failed).total_seconds() / 60 < set_["event_pause_minutes"]:
+        return ""
     if moment.hour >= set_["nightly_hour"] and state.get("last_nightly") != moment.date().isoformat():
         return "nightly"
     if queued and (since is None or since >= set_["event_pause_minutes"]):
@@ -728,7 +732,7 @@ def service(runner=None, rounds=None, pause=None):
                 except Exception as error:  # A failed run must not stop the service that every later wake depends on.
                     journal([{"at": stamp(), "kind": "wake_failed", "reason": reason, "error": f"{type(error).__name__}: {error}"[:500]}])
                     state = load("state", {})
-                    state["last_wake"] = stamp()
+                    state["last_wake"] = state["last_failed"] = stamp()
                     save("state", state)
                     print(f"{stamp()} wake failed: {type(error).__name__}: {error}", flush=True)
             done += 1
