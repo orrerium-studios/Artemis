@@ -571,6 +571,13 @@ class ProducerCase(unittest.TestCase):
         producer.run("ask", "the prompt")
         self.assertNotIn("include_partial_messages", kit.runs[1][1])
 
+    def test_a_failed_wake_is_not_tried_again_until_the_pause_has_passed_whatever_the_reason(self):
+        failed = {"last_wake": at(22, 5).isoformat(), "last_failed": at(22, 5).isoformat()}
+        self.assertEqual(producer.due(failed, ["event"], at(22, 6)), "")
+        self.assertEqual(producer.due(failed, ["event"], at(22, 34)), "")
+        self.assertEqual(producer.due(failed, [], at(22, 35)), "nightly")
+        self.assertEqual(producer.due({"last_wake": at(22, 5).isoformat()}, [], at(22, 6)), "nightly")
+
     def test_what_jp_sets_holds_for_the_next_wake_and_the_next_run_and_bad_values_change_nothing(self):
         self.assertEqual(producer.settings(), {"model": "", "effort": "", "event_pause_minutes": 30, "timer_minutes": 0, "nightly_hour": 22})
         good = {"model": "sonnet", "effort": "high", "event_pause_minutes": "5", "timer_minutes": "90", "nightly_hour": "23"}
