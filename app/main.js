@@ -1,0 +1,108 @@
+// The associate producer's window (docs/DECISIONS.md, 2026-12-02 rebuild rows): an Electron shell around the page the service serves on this PC.
+// The framework gives it what a desktop app has: its own program and icon, 1 window, an entry in the tray, and a start at sign-in.
+// The shell holds no state and runs no model; the service does both and goes on when the window is closed.
+const { app, BrowserWindow, Menu, Tray, ipcMain, shell, session } = require("electron");
+const { execFile, spawn } = require("node:child_process");
+const path = require("node:path");
+
+// The service's address on this PC; a test names another through the environment.
+const SERVICE = process.env.ARTEMIS_URL || "http://127.0.0.1:8765/";
+const ORIGIN = new URL(SERVICE).origin;
+const ICON = path.join(__dirname, "assets", "icon.ico");
+const TASK = "\\Orrerium\\Associate producer";
+let window = null, tray = null, quitting = false, retry = null;
+
+// 1 window per sign-in: a second start brings the first to the front and ends.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", show);
+  app.whenReady().then(start);
+}
+
+function show() {
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+async function answers() {
+  // True when the service answers on this PC.
+  try {
+    const reply = await fetch(SERVICE + "state", { signal: AbortSignal.timeout(3000) });
+    return reply.ok;
+  } catch {
+    return false;
+  }
+}
+
+function startService() {
+  // Starts the service the way sign-in does, through its scheduled task; where the task is missing, as a process of its own that outlives this window.
+  if (process.env.ARTEMIS_URL) return;
+  execFile("schtasks.exe", ["/run", "/tn", TASK], { windowsHide: true }, error => {
+    if (error) spawn("pyw.exe", ["-3.13", "-m", "studio_jobs.producer", "service"], { detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
+  });
+}
+
+async function load() {
+  // Shows the service's page, or the page that says the service is not running and keeps trying until it is.
+  clearTimeout(retry);
+  if (!window) return;
+  if (await answers()) {
+    if (!window.webContents.getURL().startsWith(ORIGIN)) await window.loadURL(SERVICE).catch(() => {});
+    return;
+  }
+  if (!window.webContents.getURL().startsWith("file:")) await window.loadFile(path.join(__dirname, "offline.html")).catch(() => {});
+  retry = setTimeout(load, 2000);
+}
+
+async function start() {
+  app.setAppUserModelId("OrreriumStudios.AssociateProducer");
+  // The page asks for no camera, microphone, location or notification, so every such request is refused.
+  session.defaultSession.setPermissionRequestHandler((contents, permission, done) => done(false));
+  const hidden = process.argv.includes("--hidden");
+  window = new BrowserWindow({
+    width: 1100, height: 860, minWidth: 520, minHeight: 480, show: false, backgroundColor: "#16181c", icon: ICON, title: app.getName(), autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, "preload.js") },
+  });
+  window.setMenu(null);
+  // The window shows the service's page and its own offline page and nothing else: a link elsewhere opens in the browser, and no page opens a window.
+  window.webContents.on("will-navigate", (event, url) => {
+    if (new URL(url).origin !== ORIGIN && !url.startsWith("file:")) {
+      event.preventDefault();
+      if (/^https?:/.test(url)) shell.openExternal(url);
+    }
+  });
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  window.webContents.on("did-fail-load", (event, code, text, url, main) => { if (main) retry = setTimeout(load, 500); });
+  // Closing keeps the window in the tray; Quit in the tray ends it.
+  window.on("close", event => {
+    if (!quitting) {
+      event.preventDefault();
+      window.hide();
+    }
+  });
+  window.once("ready-to-show", () => { if (!hidden) show(); });
+
+  tray = new Tray(ICON);
+  tray.setToolTip(app.getName());
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open", click: show },
+    { label: "Start at sign-in", type: "checkbox", checked: app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin, click: item => app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] }) },
+    { type: "separator" },
+    { label: "Quit", click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on("click", show);
+
+  ipcMain.handle("start-service", () => { startService(); load(); });
+  if (!(await answers())) startService();
+  await load();
+}
+
+app.on("before-quit", () => { quitting = true; });
+// With its window hidden the app stays in the tray.
+app.on("window-all-closed", () => {});
