@@ -3,6 +3,7 @@
 // The shell holds no state and runs no model; the service does both and goes on when the window is closed.
 const { app, BrowserWindow, Menu, Tray, ipcMain, shell, session } = require("electron");
 const { execFile, spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 
 // The service's address on this PC; a test names another through the environment.
@@ -11,6 +12,20 @@ const ORIGIN = new URL(SERVICE).origin;
 const ICON = path.join(__dirname, "assets", "icon.ico");
 const TASK = "\\Orrerium\\Associate producer";
 let window = null, tray = null, quitting = false, retry = null;
+
+function atSignIn() {
+  // How the app is started at sign-in: hidden in the tray, through the folder that always names the newest installed version, so the entry holds across releases.
+  const stable = path.join(path.dirname(path.dirname(process.execPath)), "current", path.basename(process.execPath));
+  return { path: fs.existsSync(stable) ? stable : process.execPath, args: ["--hidden"] };
+}
+
+function firstRun() {
+  // On its first run for a user the app sets itself to start at sign-in, once; the tray's checkbox turns that off and it stays off. A test's run, which names its own service, sets nothing.
+  const mark = path.join(app.getPath("userData"), "sign-in-set");
+  if (process.env.ARTEMIS_URL || fs.existsSync(mark)) return;
+  app.setLoginItemSettings({ openAtLogin: true, ...atSignIn() });
+  fs.writeFileSync(mark, new Date().toISOString());
+}
 
 // 1 window per sign-in: a second start brings the first to the front and ends.
 if (!app.requestSingleInstanceLock()) {
@@ -59,6 +74,7 @@ async function load() {
 
 async function start() {
   app.setAppUserModelId("OrreriumStudios.AssociateProducer");
+  firstRun();
   // The page asks for no camera, microphone, location or notification, so every such request is refused.
   session.defaultSession.setPermissionRequestHandler((contents, permission, done) => done(false));
   const hidden = process.argv.includes("--hidden");
@@ -91,7 +107,7 @@ async function start() {
   tray.setToolTip(app.getName());
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open", click: show },
-    { label: "Start at sign-in", type: "checkbox", checked: app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin, click: item => app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] }) },
+    { label: "Start at sign-in", type: "checkbox", checked: app.getLoginItemSettings(atSignIn()).openAtLogin, click: item => app.setLoginItemSettings({ openAtLogin: item.checked, ...atSignIn() }) },
     { type: "separator" },
     { label: "Quit", click: () => { quitting = true; app.quit(); } },
   ]));

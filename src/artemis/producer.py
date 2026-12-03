@@ -258,7 +258,7 @@ def setup():
     done = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", package], capture_output=True, text=True)
     if done.returncode:
         raise RuntimeError(f"the Agent SDK did not install: {(done.stderr or done.stdout)[-300:]}")
-    return f"Agent SDK {sdk().__version__} is installed. Start menu entry: {shortcut()}"
+    return f"Agent SDK {sdk().__version__} is installed."
 
 
 # The file the run in progress writes each of the SDK's messages to, and the function that takes the answer's text as it is written; a run sets both.
@@ -458,7 +458,7 @@ def spend_today():
     return len(runs), round(sum(entry.get("cost_usd") or 0 for entry in runs), 2)
 
 
-# The name JP gave the associate producer (docs/DECISIONS.md, 2026-12-02), shown on its window, its page, its tray entry and its Start menu entry.
+# The name JP gave the associate producer (docs/DECISIONS.md, 2026-12-02), shown on its page; the window app carries the same name as its program's name, and a test holds the 2 together.
 TITLE = CONFIG["name"]
 # The question the agent is answering now, for the page to show; empty when it is idle.
 WORKING = {}
@@ -746,118 +746,12 @@ def status():
 
 
 
-def icon_file():
-    # Draws the app's icon, a planet on its orbit, and keeps it beside the program's data as the file the window, the tray and the Start menu entry share.
-    from PIL import Image, ImageDraw
-    path = file("producer.ico")
-    side = 256
-    image = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((0, 0, side - 1, side - 1), radius=56, fill=(22, 24, 28, 255))
-    draw.ellipse((44, 44, 212, 212), outline=(158, 203, 255, 255), width=12)
-    draw.ellipse((104, 104, 152, 152), fill=(255, 196, 87, 255))
-    draw.ellipse((176, 52, 220, 96), fill=(158, 203, 255, 255), outline=(22, 24, 28, 255), width=8)
-    os.makedirs(DATA, exist_ok=True)
-    image.save(path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
-    return path, image
-
-
-def windowless():
-    # The Python that runs with no console window, for the service and the window to start under.
-    folder = os.path.dirname(sys.executable)
-    found = os.path.join(folder, "pythonw.exe")
-    return found if os.path.isfile(found) else sys.executable
-
-
-def ensure_service(wait=15):
-    # Makes sure the service answers on this PC, starting it when it does not, and returns the page's address.
-    url = f"http://127.0.0.1:{CONFIG['port']}/"
-
-    def answers():
-        try:
-            with urllib.request.urlopen(url + "state", timeout=3) as reply:
-                return reply.status == 200
-        except OSError:
-            return False
-
-    if not answers():
-        subprocess.Popen([windowless(), "-m", "studio_jobs.producer", "service"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
-        ends = time.time() + wait
-        while time.time() < ends and not answers():
-            time.sleep(0.5)
-    return url
-
-
 def window():
-    # The associate producer's own window: the page in a desktop window with its icon, and an entry in the tray that brings it back. Closing the window keeps it in the tray; Quit in the tray ends it. The service goes on either way.
-    import ctypes
-    import pystray
-    import webview
-    shell, user = ctypes.windll.shell32, ctypes.windll.user32
-    # 1 window per sign-in: a second start brings the first to the front and ends.
-    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "OrreriumStudios.AssociateProducer.Window")
-    already = ctypes.windll.kernel32.GetLastError() == 183
-    if already:
-        found = user.FindWindowW(None, TITLE)
-        if found:
-            user.ShowWindow(found, 5)
-            user.ShowWindow(found, 9)
-            user.SetForegroundWindow(found)
-        return
-    # The taskbar groups the window under its own name and icon, not under Python's.
-    shell.SetCurrentProcessExplicitAppUserModelID("OrreriumStudios.AssociateProducer")
-    path, image = icon_file()
-    view = webview.create_window(TITLE, ensure_service(), width=1100, height=860, min_size=(520, 480), background_color="#16181c")
-    state = {"quit": False}
-
-    def show(*_):
-        view.show()
-        view.restore()
-
-    def leave(*_):
-        state["quit"] = True
-        tray.stop()
-        view.destroy()
-
-    def closing():
-        if state["quit"]:
-            return True
-        view.hide()
-        return False
-
-    def set_icon():
-        # Gives the window its icon by posting the message to it. A posted message never waits on the window's thread; setting the icon from inside the window's shown event did, and froze the window (1.18.1).
-        user.FindWindowW.restype = ctypes.c_void_p
-        user.LoadImageW.restype = ctypes.c_void_p
-        user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
-        for _ in range(40):
-            found = user.FindWindowW(None, TITLE)
-            if found:
-                for which, side in ((1, 48), (0, 16)):
-                    handle = user.LoadImageW(None, path, 1, side, side, 0x10)
-                    if handle:
-                        user.PostMessageW(found, 0x0080, which, handle)
-                return
-            time.sleep(0.25)
-
-    view.events.closing += closing
-    threading.Thread(target=set_icon, daemon=True).start()
-    tray = pystray.Icon("associate-producer", image, TITLE, menu=pystray.Menu(pystray.MenuItem("Open", show, default=True), pystray.MenuItem("Quit", leave)))
-    tray.run_detached()
-    webview.start()
-    tray.stop()
-    del mutex
-
-
-def shortcut():
-    # Puts the window in the Start menu, as a shortcut with the app's icon.
-    path, _ = icon_file()
-    link = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", TITLE + ".lnk")
-    script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); $s.TargetPath = $env:TARGET; $s.Arguments = '-m studio_jobs.producer window'; $s.IconLocation = $env:ICON; $s.WorkingDirectory = $env:TEMP; $s.Description = 'The associate producer of the studio'; $s.Save()"
-    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env={**os.environ, "LINK": link, "TARGET": windowless(), "ICON": path}, capture_output=True, text=True)
-    if done.returncode or not os.path.isfile(link):
-        raise RuntimeError(f"the Start menu shortcut was not made: {(done.stderr or done.stdout)[-300:]}")
-    return link
+    # Opens the associate producer's window: the app each release installs under the user's programs, started through the folder that always names the newest version.
+    exe = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", TITLE, "current", TITLE + ".exe")
+    if not os.path.isfile(exe):
+        sys.exit(f"{exe} is missing: the window app is installed by a release of studio-operations 1.21.0 or later.")
+    subprocess.Popen([exe], close_fds=True, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
 
 def main(args=None):
