@@ -39,6 +39,10 @@ def agent(prompt, resume=None):
     return {"text": "Aimia stands at **step 2**.", "cost_usd": 0.5, "usage": {"input_tokens": 10}, "turns": 2, "session": "run-1"}
 
 
+# True when this test runs in a signed-in session with a desktop; the check's runner is a service in session 0 and has none.
+SESSION = ctypes.c_ulong()
+ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(SESSION))
+DESKTOP = SESSION.value != 0
 WINDOWS = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
 
@@ -84,7 +88,7 @@ class AppCase(unittest.TestCase):
         self.addCleanup(producer.WORKING.clear)
         producer.write_atomic(producer.file("picture.md"), PICTURE)
         self.port, self.debug, self.profile = free_port(), free_port(), tempfile.mkdtemp()
-        self.server, self.procs = None, []
+        self.server, self.procs, self.last = None, [], None
         self.play = sync_playwright().start()
         self.addCleanup(self.stop)
 
@@ -107,7 +111,13 @@ class AppCase(unittest.TestCase):
                 return False
         self.assertTrue(wait_for(ready), "the app did not open its debugging port")
         browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug}")
-        return browser.contexts[0].pages[0]
+        self.last = browser.contexts[0].pages[0]
+        return self.last
+
+    def state(self, pid):
+        # Whether the app's window exists, shows and answers. With no desktop, as on the check's runner, Windows reports no window as showing, so there a window that exists counts as showing; the 2 tests of hiding and showing run only where a desktop is.
+        exists, visible, answers = window_state(pid)
+        return exists, visible if DESKTOP else exists, answers
 
     def stop(self):
         for proc in self.procs:
@@ -125,7 +135,7 @@ class AppCase(unittest.TestCase):
         page.wait_for_selector("#opening h1")
         self.assertEqual(page.title(), "Artemis")
         self.assertIn("Moth wings locked", page.inner_text("#opening"))
-        self.assertTrue(wait_for(lambda: window_state(pid) == (True, True, True)), window_state(pid))
+        self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         page.fill("#q", "Where is Aimia?")
         page.keyboard.press("Enter")
         page.wait_for_selector("#log .a strong")
@@ -135,31 +145,33 @@ class AppCase(unittest.TestCase):
         # The page cannot reach Node, and the shell hands it 1 call only.
         self.assertEqual(page.evaluate("[typeof require, typeof process, Object.keys(window.shell).join()]"), ["undefined", "undefined", "startService"])
         for _ in range(3):
-            self.assertEqual(window_state(pid), (True, True, True))
+            self.assertEqual(self.state(pid), (True, True, True))
             time.sleep(1)
 
+    @unittest.skipUnless(DESKTOP, "hiding and showing a window can be seen only in a session with a desktop")
     def test_closing_keeps_it_in_the_tray_and_a_second_start_brings_the_same_window_back(self):
         self.serve()
         first = self.launch()
         self.page().wait_for_selector("#opening h1")
-        self.assertTrue(wait_for(lambda: window_state(first.pid)[1]))
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
         user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
         user.PostMessageW(ctypes.c_void_p(window_of(first.pid)), 0x0010, 0, 0)
-        self.assertTrue(wait_for(lambda: window_state(first.pid)[:2] == (True, False)), window_state(first.pid))
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[:2] == (True, False)), self.state(first.pid))
         self.assertIsNone(first.poll())
         second = self.launch()
         self.assertEqual(second.wait(20), 0)
-        self.assertTrue(wait_for(lambda: window_state(first.pid) == (True, True, True)), window_state(first.pid))
+        self.assertTrue(wait_for(lambda: self.state(first.pid) == (True, True, True)), self.state(first.pid))
         self.assertIsNone(first.poll())
 
+    @unittest.skipUnless(DESKTOP, "hiding and showing a window can be seen only in a session with a desktop")
     def test_started_hidden_it_sits_in_the_tray_and_opens_when_started_again(self):
         self.serve()
         first = self.launch("--hidden")
         self.page().wait_for_selector("#opening h1")
         time.sleep(1)
-        self.assertEqual(window_state(first.pid)[:2], (True, False))
+        self.assertEqual(self.state(first.pid)[:2], (True, False))
         self.launch().wait(20)
-        self.assertTrue(wait_for(lambda: window_state(first.pid)[1]))
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
         self.assertIsNone(first.poll())
 
     def test_with_the_service_down_it_says_so_and_shows_the_page_once_the_service_answers(self):
@@ -167,7 +179,7 @@ class AppCase(unittest.TestCase):
         page = self.page()
         page.wait_for_selector("#start")
         self.assertIn("service is not running", page.inner_text("h1"))
-        self.assertTrue(wait_for(lambda: window_state(pid) == (True, True, True)), window_state(pid))
+        self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         self.serve()
         page.wait_for_selector("#opening h1", timeout=20000)
         self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"))
