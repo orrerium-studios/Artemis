@@ -255,6 +255,69 @@ def focus_text():
     )
 
 
+def gh_json(*words):
+    # What 1 gh command prints as JSON, or an empty list when gh fails or prints none.
+    try:
+        done = subprocess.run(["gh", *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def days_since(when, moment):
+    # Whole days from an ISO time to the moment.
+    return (moment - datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))).days
+
+
+def stale(moment=None):
+    # What sits unfinished in the projects the associate producer attends to, measured from GitHub and git: an open pull request whose checks all passed and that has not changed for the set days, an issue the session account holds that has not changed for the set days, and a clean worktree whose branch is wholly in `working` and has no commit for a day.
+    moment, out = moment or now(), []
+    for name in attended():
+        repo = f"{AUDIT['github_accounts'][0]}/{name}"
+        for pull in gh_json("pr", "list", "--repo", repo, "--state", "open", "--json", "number,title,updatedAt,isDraft,statusCheckRollup"):
+            checks = [check.get("conclusion") for check in pull.get("statusCheckRollup") or []]
+            days = days_since(pull["updatedAt"], moment)
+            if not pull.get("isDraft") and checks and all(check == "SUCCESS" for check in checks) and days >= CONFIG["stale_pull_days"]:
+                out.append(f"{name}: pull request {pull['number']}, \"{pull['title']}\", passed its checks and has not changed for {days} days")
+        for issue in gh_json("issue", "list", "--repo", repo, "--assignee", "@me", "--state", "open", "--json", "number,title,updatedAt"):
+            days = days_since(issue["updatedAt"], moment)
+            if days >= CONFIG["stale_issue_days"]:
+                out.append(f"{name}: issue {issue['number']}, \"{issue['title']}\", is claimed and has not changed for {days} days")
+        folder, path, seen = os.path.join(os.path.expanduser("~"), CONFIG["roots"][0], name), "", 0
+        for line in git_out(folder, "worktree", "list", "--porcelain").splitlines():
+            if line.startswith("worktree "):
+                path, seen = line[9:], seen + 1
+            elif line.startswith("branch refs/heads/") and seen > 1:  # The first entry is the project's own checkout.
+                branch = line[18:]
+                last = git_out(folder, "log", "-1", "--format=%cI", branch)
+                if last and days_since(last, moment) >= 1 and git_out(folder, "rev-list", "--count", f"origin/working..{branch}") == "0" and os.path.isdir(path) and not git_out(path, "status", "--porcelain"):
+                    out.append(f"{name}: the worktree {path} is clean and its branch `{branch}` is wholly in `working`")
+    return out
+
+
+def plans():
+    # Each plan in progress: a row of an attended project's decision log on `origin/working` that sets out stages and stands IN PROGRESS, as (project, line number, row).
+    out = []
+    for name in attended():
+        folder = os.path.join(os.path.expanduser("~"), CONFIG["roots"][0], name)
+        for number, line in enumerate(git_out(folder, "show", "origin/working:docs/DECISIONS.md").splitlines(), 1):
+            if "Stage 1" in line and line.rstrip().endswith("| IN PROGRESS |"):
+                out.append((name, number, line.strip()))
+    return out
+
+
+def track_text():
+    # The plans in progress and the stale work, as the wake hands them to the agent with what to write from them.
+    held, old = plans(), stale()
+    return "\n\n".join([
+        "Plans in progress, read from the decision logs just now:\n" + ("\n".join(f"{name} `docs/DECISIONS.md:{number}`: {row}" for name, number, row in held) or "None."),
+        "Stale work, measured from GitHub and git just now:\n" + ("\n".join(old) or "None."),
+        "Right after `# Studio`, write `# Plans` and then `# Stale`. "
+        "Under `# Plans`, for each plan above: its record, then 1 line per stage with its status (COMPLETE, IN PROGRESS, NOT STARTED or BLOCKED) and the record that proves it (the issue a session claimed for it, its pull request, the measured result of what the stage is done by), then under the words `Ready to start` each stage whose earlier stages are COMPLETE and that no session has claimed an issue for, with the folder its session starts in and an opening text JP can paste into a new session there: the plan's record, what the stage builds and what it is done by. A stage that has been ready for more than 1 day is named as stuck. With no plan above, the section holds `No plan is in progress.` "
+        "Under `# Stale`, write each stale line above word for word, 1 per line, and for each what would clear it; with none, `Nothing is stale.` These 2 sections are measured: state no plan and no stale item the lists above do not hold.",
+    ])
+
+
 def wake_prompt(reason, events, picture):
     # The message a wake hands the agent: why it woke, what the sessions did, the picture it wrote last time and the shape of the answer.
     asked = {
@@ -271,7 +334,8 @@ def wake_prompt(reason, events, picture):
         *([measured] if measured else []),
         DEDUCE,
         *([focus_text()] if focus_text() else []),
-        "Answer with your whole picture, rewritten, as markdown and nothing else, in these sections in this order: `# Studio` (every company project as active or parked, 1 line each), then 1 section per active project named `# <project>` holding `## Where it stands`, `## What changed`, `## Stuck and waiting`, `## Drift from the plan` (with what you would do about each point) and `## In flight`, and nothing after them. Every line names the record that proves it, or the fact JP gave as `fact:<key>`. File nothing in this run.",
+        track_text(),
+        "Answer with your whole picture, rewritten, as markdown and nothing else, in these sections in this order: `# Studio` (every company project as active or parked, 1 line each), then `# Plans` and `# Stale` as told above, then 1 section per active project named `# <project>` holding `## Where it stands`, `## What changed`, `## Stuck and waiting`, `## Drift from the plan` (with what you would do about each point) and `## In flight`, and nothing after them. Every line names the record that proves it, or the fact JP gave as `fact:<key>`. File nothing in this run.",
         producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, search the records again for each, settle each one for which your picture states a reading, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `projectbeam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), `searched` (each record you searched for the answer with the words you searched for, and it must cover every decision log with its archive, the design document, the roadmap, the ledger and the files of the lanes; a need that names no search is set aside), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
     ])
 
@@ -565,11 +629,13 @@ def to_html(markdown):
 
 
 def opening(picture):
-    # The report the window opens with, taken from the picture with no model run: what changed, what is stuck and where the work drifted from the plan. The question for JP comes from the broker, beside it.
+    # The report the window opens with, taken from the picture with no model run: the plans in progress, the stale work, what changed, what is stuck and where the work drifted from the plan. The question for JP comes from the broker, beside it.
     if not picture:
         return "I have not written my picture of the studio yet. My first wake writes it."
-    projects = [title.strip() for title in re.findall(r"^# (.+)$", picture, re.M) if title.strip() not in ("Studio", "Questions for JP")]
-    out = []
+    apart = ("Studio", "Questions for JP", "Plans", "Stale", "Log of the other projects")
+    projects = [title.strip() for title in re.findall(r"^# (.+)$", picture, re.M) if title.strip() not in apart]
+    # The plans and the stale work lead the report, since they are what JP acts on first.
+    out = [part for part in (section(picture, "Plans"), section(picture, "Stale")) if part]
     for theme in ("What changed", "Stuck and waiting", "Drift from the plan"):
         parts = []
         for project in projects:

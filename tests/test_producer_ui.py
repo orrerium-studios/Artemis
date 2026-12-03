@@ -55,6 +55,10 @@ class PageCase(unittest.TestCase):
 
     def setUp(self):
         data, producer.DATA = producer.DATA, os.path.realpath(tempfile.mkdtemp())
+        # The page tests ask neither GitHub nor the real repositories for stale work, plans or places.
+        for measure, empty in (("stale", lambda moment=None: []), ("plans", lambda: []), ("places", lambda project, folder=None: "")):
+            self.addCleanup(setattr, producer, measure, getattr(producer, measure))
+            setattr(producer, measure, empty)
         self.addCleanup(setattr, producer, "DATA", data)
         self.addCleanup(producer.WORKING.clear)
         self.agent = Agent()
