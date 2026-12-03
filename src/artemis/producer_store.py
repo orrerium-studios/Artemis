@@ -24,9 +24,12 @@ class Store:
     def __init__(self, path):
         self.path = path
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with self.open() as db:
+        db = self.open()
+        try:
             db.execute("pragma journal_mode = wal")
             db.executescript(SCHEMA)
+        finally:
+            db.close()
 
     def open(self):
         db = sqlite3.connect(self.path, timeout=15)

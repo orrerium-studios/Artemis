@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Artemis</title>
+<style>
+html, body { height: 100%; margin: 0; }
+body { font: 16px/1.5 system-ui, sans-serif; background: #16181c; color: #e6e6e6; display: flex; align-items: center; justify-content: center; }
+main { max-width: 32rem; padding: 2rem; }
+h1 { font-size: 1.3rem; }
+p { color: #c8c8c8; }
+button { font: inherit; padding: .5rem 1.2rem; background: #2d5d9f; color: #fff; border: 1px solid #2d5d9f; border-radius: .4rem; cursor: pointer; }
+:focus-visible { outline: 2px solid #9ecbff; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>The associate producer's service is not running</h1>
+  <p>This window shows the page that service serves on this PC. I am trying to start it, and this page changes by itself when it answers.</p>
+  <p><button id="start" type="button">Start the service</button> <span id="said" role="status"></span></p>
+</main>
+<script>
+document.getElementById("start").addEventListener("click", () => {
+  window.shell.startService();
+  document.getElementById("said").textContent = "Starting. This takes up to 10 seconds.";
+});
+</script>
+</body>
+</html>
