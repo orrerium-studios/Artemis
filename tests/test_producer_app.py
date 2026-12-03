@@ -148,7 +148,11 @@ class AppCase(unittest.TestCase):
         self.assertIn("Moth wings locked", page.inner_text("#opening"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         page.fill("#q", "Where is Aimia?")
-        page.keyboard.press("Enter")
+        # With no desktop, as on the check's runner, a key press sent to the window is at times lost, so Enter is pressed until the page takes the message.
+        for _ in range(10):
+            page.keyboard.press("Enter")
+            if wait_for(lambda: page.input_value("#q") == "", seconds=2):
+                break
         present(page, "#log .a strong")
         self.assertEqual(page.inner_text("#log .a"), "Aimia stands at step 2.")
         box = page.evaluate("(() => { const r = document.getElementById('q').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
