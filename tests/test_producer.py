@@ -725,6 +725,23 @@ class ProducerCase(unittest.TestCase):
         self.assertTrue(producer.wake("events", run)["kept"])
         self.assertEqual(len(producer.store().questions("open")), 2)
 
+    def test_only_the_project_in_focus_gets_questions_and_the_others_are_logged(self):
+        old = {"fact_key": "glassspear.cost_view_scope", "question": "Who sees costs?", "choices": [], "why": "w", "decisions": ["d"], "score": 1}
+        producer.store().ask(old, "2026-12-03T10:00:00")
+        costs = {"key": "glassspear.release_date", "question": "When does it release?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: release"], "decisions": ["what I report"]}
+        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
+        runner = Runner(self.needs(costs, played))
+        done = producer.wake("events", runner)
+        self.assertEqual(done["asked"], 1)
+        # The waiting question of the other project is closed before the run, and its new need is set aside.
+        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["projectbeam.played"])
+        entry = [one for one in producer.journal_tail(3) if one["kind"] == "wake"][-1]
+        self.assertEqual(entry["released"], ["glassspear.cost_view_scope"])
+        self.assertEqual([(one["key"], one["why"]) for one in entry["set_aside"]], [("glassspear.release_date", "it is about a project other than ProjectBeam")])
+        self.assertNotIn("Who sees costs?", runner.prompts[0])
+        self.assertIn("Your full attention is on ProjectBeam", runner.prompts[0])
+        self.assertIn("# Log of the other projects", runner.prompts[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

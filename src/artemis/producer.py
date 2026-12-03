@@ -232,6 +232,19 @@ COMMANDS = (
 )
 
 
+def focus_text():
+    # Where the associate producer's attention goes, as every run is told it: JP's ruling of 2026-12-03 in `docs/DECISIONS.md`. Empty when the settings name no focus.
+    project = CONFIG.get("focus")
+    if not project:
+        return ""
+    return (
+        f"Your full attention is on {project}, by JP's ruling of 2026-12-03 in the `docs/DECISIONS.md` of studio-operations, and this outranks any line of your instructions that says otherwise. "
+        f"{project} alone gets a section named `# {project}` in your picture, with where it stands, what is stuck, the drift, what you would do and your needs. "
+        f"Every other company project is named under `# Studio` as active or parked, and its progress is logged in 1 section named `# Log of the other projects`: 1 dated line for each thing finished, started, decided or broken, with the record that proves it. "
+        f"About a project other than {project} you state no drift, recommend nothing and never name a need, and time JP spends on one is never drift of {project}."
+    )
+
+
 def wake_prompt(reason, events, picture):
     # The message a wake hands the agent: why it woke, what the sessions did, the picture it wrote last time and the shape of the answer.
     asked = {
@@ -247,6 +260,7 @@ def wake_prompt(reason, events, picture):
         "Your picture as you last wrote it:\n" + (picture or "You have not written one yet."),
         *([measured] if measured else []),
         DEDUCE,
+        *([focus_text()] if focus_text() else []),
         "Answer with your whole picture, rewritten, as markdown and nothing else, in these sections in this order: `# Studio` (every company project as active or parked, 1 line each), then 1 section per active project named `# <project>` holding `## Where it stands`, `## What changed`, `## Stuck and waiting`, `## Drift from the plan` (with what you would do about each point) and `## In flight`, and nothing after them. Every line names the record that proves it, or the fact JP gave as `fact:<key>`. File nothing in this run.",
         producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, search the records again for each, settle each one for which your picture states a reading, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `projectbeam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), `searched` (each record you searched for the answer with the words you searched for, and it must cover every decision log with its archive, the design document, the roadmap, the ledger and the files of the lanes; a need that names no search is set aside), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
     ])
@@ -293,7 +307,7 @@ def agent_options():
     work = file("work")
     os.makedirs(work, exist_ok=True)
     options = {
-        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": role() + "\n\n" + DEDUCE + "\n\n" + COMMANDS},
+        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in (role(), DEDUCE, focus_text(), COMMANDS) if part)},
         "allowed_tools": list(CONFIG["allowed_tools"]),
         "permission_mode": "dontAsk",
         "max_turns": CONFIG["max_turns"],
@@ -444,12 +458,13 @@ def wake(reason, runner=None):
     picture = read_picture()
     reason = "first" if not picture and reason != "nightly" else reason
     started = now()
+    released = producer_store.release(store(), CONFIG.get("focus"), stamp())
     answer = run("wake", wake_prompt(reason, events, picture), runner)
     text, needs = split_needs((answer.get("text") or "").strip())
     text, settled = closing_block(text, "settled")
     kept = text.startswith("# Studio")
     deduced = producer_store.settle(store(), settled, stamp()) if kept else []
-    asked, aside = producer_store.submit(store(), needs, stamp()) if kept else ([], [])
+    asked, aside = producer_store.submit(store(), needs, stamp(), CONFIG.get("focus")) if kept else ([], [])
     if kept:
         write_atomic(file("picture.md"), text + "\n")
     store().drop_events([one for one, _ in queued])
@@ -457,7 +472,7 @@ def wake(reason, runner=None):
     if reason == "nightly":
         state["last_nightly"] = started.date().isoformat()
     save("state", state)
-    journal(events + [{"at": stamp(), "kind": "wake", "reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": deduced, "set_aside": aside, "run": answer.get("run"), "seconds": round((now() - started).total_seconds()), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
+    journal(events + [{"at": stamp(), "kind": "wake", "reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": deduced, "set_aside": aside, "released": released, "run": answer.get("run"), "seconds": round((now() - started).total_seconds()), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     try:
         deduced = deduced + review(runner)
     except Exception as problem:  # A failed check of the questions leaves them waiting and the wake done.

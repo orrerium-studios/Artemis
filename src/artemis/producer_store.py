@@ -149,8 +149,23 @@ def settle(store, settled, at):
     return done
 
 
-def submit(store, needs, at):
-    # Puts what a wake needs from JP to the broker and returns (question ids, set aside with reasons): a need is set aside when its fact is already held or waiting, when it names no decision, when it names no record it searched for the answer, or when it repeats another need of the batch.
+def outside(key, focus):
+    # Whether a fact key belongs to a project other than the one the associate producer's attention is on. With no focus set, no key is outside.
+    return bool(focus) and not norm_key(key).startswith(norm_key(focus) + ".")
+
+
+def release(store, focus, at):
+    # Closes each waiting question about a project other than the focus, so it never reaches JP. Returns the keys released.
+    done = []
+    for question in store.questions("open"):
+        if outside(question["fact_key"], focus):
+            store.close_question(question["id"], "set_aside", "", at)
+            done.append(question["fact_key"])
+    return done
+
+
+def submit(store, needs, at, focus=None):
+    # Puts what a wake needs from JP to the broker and returns (question ids, set aside with reasons): a need is set aside when its fact is already held or waiting, when it names no decision, when it names no record it searched for the answer, when it is about a project other than the focus, or when it repeats another need of the batch.
     asked, aside, seen = [], [], settled_keys(store)
     for need in needs if isinstance(needs, list) else []:
         if not isinstance(need, dict) or not str(need.get("question") or "").strip():
@@ -158,7 +173,7 @@ def submit(store, needs, at):
         key = norm_key(need.get("key"))
         decisions = [str(one).strip() for one in need.get("decisions") or [] if str(one).strip()]
         searched = [str(one).strip() for one in need.get("searched") or [] if str(one).strip()]
-        why = "already held or already waiting on JP" if key in seen else "it changes no decision" if not decisions else "it names no record searched for the answer" if not searched else None
+        why = f"it is about a project other than {focus}" if outside(key, focus) else "already held or already waiting on JP" if key in seen else "it changes no decision" if not decisions else "it names no record searched for the answer" if not searched else None
         if why:
             aside.append({"key": key, "question": need["question"], "why": why})
             continue
