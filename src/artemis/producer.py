@@ -404,6 +404,38 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     return {**answer, "run": run_id}
 
 
+def review_prompt(questions):
+    # The message of the run that checks the questions waiting for JP against the records, so none reaches him that the records answer.
+    asked = [{"key": question["fact_key"], "question": question["question"], "why": question["why"]} for question in questions]
+    measured = places_text()
+    return "\n\n".join([
+        "You are run by the associate producer service, with no one present, for 1 job: these questions wait for JP, and none may reach him that the records or a look at this PC can answer. Write no picture in this run.",
+        "The questions:\n" + json.dumps(asked, ensure_ascii=False),
+        *([measured] if measured else []),
+        producer_store.facts_text(store()) + DEDUCE,
+        "For each question, look for the answer before you judge it. Search with Grep, under more than 1 wording, in `docs/DECISIONS.md` and every file under `docs/archive` of the project it concerns, in its design document, roadmap and ledger, and in the files of its lanes. A question about what is installed or present on this PC is answered by looking, with Glob and Read. A question that came from how the book lists its items is answered from the record that names the items.",
+        "Answer with 1 block fenced as ```settled and nothing else: a JSON array with 1 entry per question, each holding `key`, `answer` (your reading in a sentence, or empty when only JP can say) and `basis` (the rows, files and numbers the answer rests on, or for an empty answer the records you searched and the words you searched for).",
+    ])
+
+
+def review(runner=None):
+    # Checks each question that waits for JP and was not checked before against the records, in 1 run: one the records answer is closed with the reading, and the rest are marked checked so each is searched for once. Returns the keys settled.
+    state = load("state", {})
+    checked = set(state.get("reviewed") or [])
+    fresh = [question for question in store().questions("open") if question["id"] not in checked]
+    if not fresh:
+        return []
+    answer = run("review", review_prompt(fresh), runner)
+    _, settled = closing_block(chr(10) + (answer.get("text") or "").strip(), "settled")
+    done = producer_store.settle(store(), settled, stamp())
+    state = load("state", {})
+    state["reviewed"] = sorted(checked | {question["id"] for question in fresh})
+    save("state", state)
+    kept = [{"key": one.get("key"), "searched": one.get("basis")} for one in settled if isinstance(one, dict) and not str(one.get("answer") or "").strip()]
+    journal([{"at": stamp(), "kind": "review", "questions": len(fresh), "deduced": done, "kept": kept, "run": answer.get("run"), "cost_usd": answer.get("cost_usd")}])
+    return done
+
+
 def wake(reason, runner=None):
     # Wakes the agent once: hands it the queued events, its last picture and the facts JP gave, keeps the picture it answers with, puts what it needs from JP to the question broker, and moves the events to the journal.
     queued = pending()
@@ -426,6 +458,10 @@ def wake(reason, runner=None):
         state["last_nightly"] = started.date().isoformat()
     save("state", state)
     journal(events + [{"at": stamp(), "kind": "wake", "reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": deduced, "set_aside": aside, "run": answer.get("run"), "seconds": round((now() - started).total_seconds()), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
+    try:
+        deduced = deduced + review(runner)
+    except Exception as problem:  # A failed check of the questions leaves them waiting and the wake done.
+        journal([{"at": stamp(), "kind": "review", "error": f"{type(problem).__name__}: {problem}"}])
     return {"reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": len(deduced), "cost_usd": answer.get("cost_usd")}
 
 
