@@ -52,6 +52,12 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual((queued, event["kind"], event["session_id"]), (path, "Stop", "s1"))
         self.assertTrue(event["at"])
 
+    def test_a_session_outside_the_studio_queues_no_event(self):
+        self.assertIsNone(self.hook("Stop", cwd=r"C:\Users\jp\code\code-modding\Starfield Walkabout"))
+        self.assertIsNone(producer.hook_event(json.dumps({"hook_event_name": "Stop", "session_id": "s1"})))
+        self.assertEqual(producer.pending(), [])
+        self.assertTrue(self.hook("Stop", cwd=r"D:\ProjectBeam-lanes\lane-k"))
+
     def test_a_hook_event_the_journal_does_not_keep_is_dropped(self):
         self.assertIsNone(self.hook("PreToolUse"))
         self.assertIsNone(producer.hook_event("not json"))

@@ -72,13 +72,16 @@ def post_event(kind, fields):
 
 
 def hook_event(text, kind=""):
-    # Turns the JSON a session hook receives on its input into an event; a hook event the journal does not keep returns None.
+    # Turns the JSON a session hook receives on its input into an event; a hook event the journal does not keep, or one from a folder outside the studio, returns None.
     try:
         given = json.loads(text) if text.strip() else {}
     except ValueError:
         given = {}
     kind = kind or given.get("hook_event_name", "")
     if kind not in KINDS or os.environ.get(RUN_MARK):
+        return None
+    # A session outside the studio's folders, such as a personal project, is not the associate producer's to track and must not wake it.
+    if not project_of(given.get("cwd") or ""):
         return None
     keep = {key: given[key] for key in ("session_id", "cwd", "transcript_path", "reason", "source") if given.get(key)}
     return post_event(kind, keep)
