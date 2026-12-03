@@ -178,6 +178,60 @@ def due(state, queued, moment):
     return ""
 
 
+def git_out(folder, *words):
+    # 1 git command's output in a folder, or nothing when it fails.
+    try:
+        done = subprocess.run(["git", "-C", folder, *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def places(project, folder=None):
+    # Measures every place that holds a project's work beside `working`: each lane worktree with its newest commit, its size, how it stands against `origin/working`, against GitHub and against the other lanes, and the rows of the decision log that name it. The agent reads which place is which from this and does not ask JP.
+    folder = folder or os.path.join(os.path.expanduser("~"), CONFIG["roots"][0], project)
+    names = [name.lower() for name, owner in CONFIG["lanes"].items() if owner == project]
+    lanes, path = [], ""
+    for line in git_out(folder, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = line[9:]
+        elif line.startswith("branch refs/heads/") and any(part.startswith(name) for part in re.split(r"[\\/]+", path.lower()) for name in names):
+            lanes.append((line[18:], path))
+    if not lanes:
+        return ""
+    log = git_out(folder, "show", "origin/working:docs/DECISIONS.md").splitlines()
+    out = [f"`working` (origin): newest commit {git_out(folder, 'log', '-1', '--format=%cs', 'origin/working')}, {len(git_out(folder, 'ls-tree', '-r', '--name-only', 'origin/working').splitlines())} files. It is the reviewed line: work reaches it only through a pull request."]
+    for branch, path in lanes:
+        others = [other for other, _ in lanes if other != branch]
+        ahead, _, behind = git_out(folder, "rev-list", "--left-right", "--count", f"{branch}...origin/working").partition("\t")
+        rows = [f"{number} ({line.split('|')[1].strip()})" for number, line in enumerate(log, 1) if re.search(r"(?<![\w-])" + re.escape(branch) + r"(?![\w-])", line) and line.startswith("|")]
+        out.append(
+            f"`{branch}` ({path}): newest commit {git_out(folder, 'log', '-1', '--format=%cs %s', branch)[:110]}; {len(git_out(folder, 'ls-tree', '-r', '--name-only', branch).splitlines())} files; "
+            f"{ahead or '?'} commits not on `working` and {behind or '?'} of `working` not in it; {git_out(folder, 'rev-list', '--count', branch, '--not', '--remotes=origin') or '?'} commits not on GitHub; "
+            f"{len(git_out(path, 'status', '--porcelain').splitlines())} uncommitted files; {git_out(folder, 'rev-list', '--count', branch, '--not', *others, 'origin/working') or '?'} commits in no other lane; "
+            f"decision log rows naming it: {', '.join(rows[-6:]) or 'none'}"
+        )
+    return "\n".join(out)
+
+
+def places_text():
+    # The measurement of every project that has lanes, as the wake hands it to the agent.
+    found = [(project, places(project)) for project in sorted(set(CONFIG["lanes"].values()))]
+    return "\n\n".join(f"The places that hold {project}'s work, measured from git just now (decision log rows are lines of `docs/DECISIONS.md` on `origin/working`; read a row before you lean on it):\n{text}" for project, text in found if text)
+
+
+DEDUCE = (
+    "Settle what the records can settle before you name a need. A later row of a decision log outranks an earlier row and any older line of any file, your own instructions included. A measurement settles what exists where: git, the book, the places measured above. "
+    "When the records and the measurements point to 1 answer, state it in the picture as your reading, with the rows and the numbers it rests on, and work from it; JP corrects a reading he disagrees with. "
+    "A need is only a choice that is JP's to make or something that exists only in his head: a preference, a ruling, what he did away from the PC. Which branch is newest, which holds more, what a later row replaced and what a file says are never needs."
+)
+COMMANDS = (
+    "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. A command that holds `cd`, `&&`, `;`, a pipe, a loop, a redirect or a script is refused, and so is PowerShell for anything but the 2 jobs. "
+    "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch, worktree list, ls-tree, diff, fetch; never commit, push, merge, reset, switch or change a branch), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
+    "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form."
+)
+
+
 def wake_prompt(reason, events, picture):
     # The message a wake hands the agent: why it woke, what the sessions did, the picture it wrote last time and the shape of the answer.
     asked = {
@@ -186,25 +240,33 @@ def wake_prompt(reason, events, picture):
         "timer": "This is the timed look. Read the studio record and look for what no session reports: work gone quiet, work that is only on this PC, issues and pull requests waiting.",
         "first": "This is your first wake. Read the studio record and the whole book and write your picture from them.",
     }[reason]
+    measured = places_text()
     return "\n\n".join([
         f"You are woken by the associate producer service, with no one present. Reason: {reason}. {asked}",
         "What the sessions did since your last wake:\n" + (digest(events) or "No session event is queued."),
         "Your picture as you last wrote it:\n" + (picture or "You have not written one yet."),
+        *([measured] if measured else []),
+        DEDUCE,
         "Answer with your whole picture, rewritten, as markdown and nothing else, in these sections in this order: `# Studio` (every company project as active or parked, 1 line each), then 1 section per active project named `# <project>` holding `## Where it stands`, `## What changed`, `## Stuck and waiting`, `## Drift from the plan` (with what you would do about each point) and `## In flight`, and nothing after them. Every line names the record that proves it, or the fact JP gave as `fact:<key>`. File nothing in this run.",
-        producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `projectbeam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
+        producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `projectbeam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
     ])
 
 
-def split_needs(text):
-    # Parts the agent's answer into its picture and the facts it needs from JP, read from the closing block fenced as needs; an answer without the block, or with one that does not parse, needs nothing.
-    found = re.search(r"\n```needs[ \t]*\n(.*?)\n?```\s*$", text, re.S)
+def closing_block(text, name):
+    # Parts an answer into what comes before its closing block fenced under the given name and the JSON array that block holds; an answer without the block, or with one that does not parse, holds nothing.
+    found = re.search(r"\n```" + name + r"[ \t]*\n(.*?)\n?```\s*$", text, re.S)
     if not found:
         return text.strip(), []
     try:
-        needs = json.loads(found.group(1) or "[]")
+        held = json.loads(found.group(1) or "[]")
     except ValueError:
-        needs = []
-    return text[:found.start()].strip(), needs if isinstance(needs, list) else []
+        held = []
+    return text[:found.start()].strip(), held if isinstance(held, list) else []
+
+
+def split_needs(text):
+    # Parts the agent's answer into its picture and the facts it needs from JP, read from the closing block fenced as needs.
+    return closing_block(text, "needs")
 
 
 def assistant():
@@ -231,7 +293,7 @@ def agent_options():
     work = file("work")
     os.makedirs(work, exist_ok=True)
     options = {
-        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": role()},
+        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": role() + "\n\n" + DEDUCE + "\n\n" + COMMANDS},
         "allowed_tools": list(CONFIG["allowed_tools"]),
         "permission_mode": "dontAsk",
         "max_turns": CONFIG["max_turns"],
@@ -352,7 +414,9 @@ def wake(reason, runner=None):
     started = now()
     answer = run("wake", wake_prompt(reason, events, picture), runner)
     text, needs = split_needs((answer.get("text") or "").strip())
+    text, settled = closing_block(text, "settled")
     kept = text.startswith("# Studio")
+    deduced = producer_store.settle(store(), settled, stamp()) if kept else []
     asked, aside = producer_store.submit(store(), needs, stamp()) if kept else ([], [])
     if kept:
         write_atomic(file("picture.md"), text + "\n")
@@ -361,8 +425,8 @@ def wake(reason, runner=None):
     if reason == "nightly":
         state["last_nightly"] = started.date().isoformat()
     save("state", state)
-    journal(events + [{"at": stamp(), "kind": "wake", "reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "set_aside": aside, "run": answer.get("run"), "seconds": round((now() - started).total_seconds()), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
-    return {"reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "cost_usd": answer.get("cost_usd")}
+    journal(events + [{"at": stamp(), "kind": "wake", "reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": deduced, "set_aside": aside, "run": answer.get("run"), "seconds": round((now() - started).total_seconds()), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
+    return {"reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": len(deduced), "cost_usd": answer.get("cost_usd")}
 
 
 def project_of(cwd):

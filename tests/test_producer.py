@@ -42,6 +42,9 @@ class ProducerCase(unittest.TestCase):
         data, mark = producer.DATA, os.environ.pop(producer.RUN_MARK, None)
         producer.DATA = self.root
         self.addCleanup(setattr, producer, "DATA", data)
+        # No test measures the real lanes of this PC; the test of the measurement builds its own repository.
+        self.addCleanup(setattr, producer, "places", producer.places)
+        self.measure, producer.places = producer.places, lambda project, folder=None: ""
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
 
@@ -361,7 +364,12 @@ class ProducerCase(unittest.TestCase):
         self.engine()
         options = producer.agent_options()
         self.assertEqual(options["permission_mode"], "dontAsk")
-        self.assertEqual(options["system_prompt"], {"type": "preset", "preset": "tool_code", "append": "You are the associate producer."})
+        self.assertEqual({key: options["system_prompt"][key] for key in ("type", "preset")}, {"type": "preset", "preset": "tool_code"})
+        # The role comes first, then the rule to settle from the records, then the command forms that run with no one to approve them.
+        told = options["system_prompt"]["append"]
+        self.assertTrue(told.startswith("You are the associate producer.\n\nSettle what the records can settle"))
+        for words in ("never needs", "refused whole", 'git -C "<folder>"', "--repo"):
+            self.assertIn(words, told)
         self.assertIn(os.path.expanduser("~/.tool/projects"), options["add_dirs"])
         self.assertEqual(options["env"], {producer.RUN_MARK: "1"})
         self.assertTrue(os.path.isdir(options["cwd"]))
@@ -627,6 +635,60 @@ class ProducerCase(unittest.TestCase):
     def test_the_status_line_counts_the_queue_and_the_days_spend(self):
         self.hook("Stop")
         self.assertIn("Events waiting: 1. Today: 0 runs, 0 US dollars. Picture: not written.", producer.status())
+
+    def test_a_wake_settles_a_waiting_question_from_the_records_and_stops_asking_it(self):
+        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "decisions": ["what I state every stage from"]}
+        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": ["Nothing"], "why": "No play is on record.", "decisions": ["which items I call played"]}
+        producer.wake("events", Runner(self.needs(place, played)))
+        self.assertEqual(len(producer.store().questions("open")), 2)
+        settled = [{"key": "projectbeam.game_place", "answer": "lane-i holds the game.", "basis": "docs/DECISIONS.md:427 and the newest commit of the lanes"},
+                   {"key": "projectbeam.played", "answer": "Nothing.", "basis": ""}, {"key": "projectbeam.unasked", "answer": "x", "basis": "y"}]
+        runner = Runner(PICTURE + "\n```settled\n" + json.dumps(settled) + "\n```\n```needs\n" + json.dumps([place]) + "\n```\n")
+        done = producer.wake("events", runner)
+        self.assertEqual((done["kept"], done["deduced"], done["asked"]), (True, 1, 0))
+        # The reading is held with its basis and marked as the agent's own, the question about JP's own play stays his, and neither block reaches the picture.
+        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["projectbeam.played"])
+        fact = [f for f in producer.store().facts() if f["key"] == "projectbeam.game_place"][0]
+        self.assertEqual((fact["value"], fact["state"], fact["source"]), ("lane-i holds the game.", "deduced", "docs/DECISIONS.md:427 and the newest commit of the lanes"))
+        self.assertNotIn("```", producer.read_picture())
+        self.assertIn("```settled", runner.prompts[0])
+        self.assertIn("Which place holds the game?", runner.prompts[0])
+        self.assertIn("never needs", runner.prompts[0])
+        later = Runner(PICTURE)
+        producer.wake("events", later)
+        self.assertIn('"state": "deduced"', later.prompts[0])
+
+    def test_the_places_of_a_project_are_measured_from_git_with_the_rows_that_name_them(self):
+        import subprocess
+        work = os.path.realpath(tempfile.mkdtemp())
+        git = lambda folder, *words: subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *words], capture_output=True, text=True, check=True)
+        origin, main, lanes = os.path.join(work, "origin.git"), os.path.join(work, "Game"), os.path.join(work, "Game-lanes")
+        subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "working", main], check=True)
+        os.makedirs(os.path.join(main, "docs"))
+        with open(os.path.join(main, "docs", "DECISIONS.md"), "w", encoding="utf-8") as f:
+            f.write("| Date | Asked | Ruling | Status |\n|---|---|---|---|\n| 2026-12-01 | Told the full game is on `lane-i`: \"Push it\" | Pushed. | In force |\n| 2026-12-02 | About lane-ix only | Nothing. | In force |\n")
+        git(main, "add", "-A")
+        git(main, "commit", "-q", "-m", "start")
+        git(main, "remote", "add", "origin", origin)
+        git(main, "push", "-q", "origin", "working")
+        for name, files in (("lane-i", 2), ("lane-k", 1)):
+            git(main, "worktree", "add", "-q", "-b", name, os.path.join(lanes, name), "working")
+            for number in range(files):
+                with open(os.path.join(lanes, name, f"{name}-{number}.txt"), "w") as f:
+                    f.write("x")
+                git(os.path.join(lanes, name), "add", "-A")
+                git(os.path.join(lanes, name), "commit", "-q", "-m", f"{name} work {number}")
+        with open(os.path.join(lanes, "lane-k", "loose.txt"), "w") as f:
+            f.write("x")
+        self.addCleanup(producer.CONFIG.__setitem__, "lanes", dict(producer.CONFIG["lanes"]))
+        producer.CONFIG["lanes"] = {"Game-lanes": "Game"}
+        text = self.measure("Game", main)
+        lines = {line.split("`")[1]: line for line in text.splitlines()}
+        self.assertEqual(sorted(lines), ["lane-i", "lane-k", "working"])
+        self.assertIn("lane-i work 1; 3 files; 2 commits not on `working` and 0 of `working` not in it; 2 commits not on GitHub; 0 uncommitted files; 2 commits in no other lane; decision log rows naming it: 3 (2026-12-01)", lines["lane-i"])
+        self.assertIn("1 uncommitted files; 1 commits in no other lane; decision log rows naming it: none", lines["lane-k"])
+        self.assertEqual(self.measure("Other", main), "")
 
 
 if __name__ == "__main__":

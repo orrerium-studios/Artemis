@@ -126,11 +126,27 @@ def settled_keys(store):
 def facts_text(store):
     # What every run is told JP has already given, and the rules for naming what it still needs from him.
     held = [{"key": fact["key"], "about": fact["label"], "value": fact["value"], "state": fact["state"], "source": fact["source"]} for fact in store.facts()]
-    waiting = sorted(question["fact_key"] for question in store.questions("open"))
+    waiting = [{"key": question["fact_key"], "question": question["question"]} for question in store.questions("open")]
     return (
-        f"Facts JP has given you (state known: he said it, with where and when; unknown: he skipped the question, so work without it): {json.dumps(held, ensure_ascii=False)}\n"
-        f"Questions already waiting on him, by key: {json.dumps(waiting)}\n"
+        f"Facts you hold (state known: JP said it, with where and when; unknown: he skipped the question, so work without it; deduced: you read it from the records its source names, he has not said it, and his word or a newer record outranks it): {json.dumps(held, ensure_ascii=False)}\n"
+        f"Questions already waiting on him: {json.dumps(waiting, ensure_ascii=False)}\n"
     )
+
+
+def settle(store, settled, at):
+    # Closes each waiting question the agent now answers from the records: the reading is held as a deduced fact with the records it rests on, and JP is no longer asked. An entry with no answer or no basis, or for a key that is not waiting, changes nothing. Returns the keys settled.
+    done = []
+    for one in settled if isinstance(settled, list) else []:
+        if not isinstance(one, dict):
+            continue
+        key, answer, basis = norm_key(one.get("key")), str(one.get("answer") or "").strip(), str(one.get("basis") or "").strip()
+        found = [question for question in store.questions("open") if question["fact_key"] == key]
+        if not found or not answer or not basis:
+            continue
+        store.set_fact(key, found[0]["question"], answer, "deduced", basis, at)
+        store.close_question(found[0]["id"], "deduced", answer, at)
+        done.append(key)
+    return done
 
 
 def submit(store, needs, at):
