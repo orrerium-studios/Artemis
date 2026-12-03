@@ -150,14 +150,15 @@ def settle(store, settled, at):
 
 
 def submit(store, needs, at):
-    # Puts what a wake needs from JP to the broker and returns (question ids, set aside with reasons): a need is set aside when its fact is already held or waiting, when it names no decision, or when it repeats another need of the batch.
+    # Puts what a wake needs from JP to the broker and returns (question ids, set aside with reasons): a need is set aside when its fact is already held or waiting, when it names no decision, when it names no record it searched for the answer, or when it repeats another need of the batch.
     asked, aside, seen = [], [], settled_keys(store)
     for need in needs if isinstance(needs, list) else []:
         if not isinstance(need, dict) or not str(need.get("question") or "").strip():
             continue
         key = norm_key(need.get("key"))
         decisions = [str(one).strip() for one in need.get("decisions") or [] if str(one).strip()]
-        why = "already held or already waiting on JP" if key in seen else "it changes no decision" if not decisions else None
+        searched = [str(one).strip() for one in need.get("searched") or [] if str(one).strip()]
+        why = "already held or already waiting on JP" if key in seen else "it changes no decision" if not decisions else "it names no record searched for the answer" if not searched else None
         if why:
             aside.append({"key": key, "question": need["question"], "why": why})
             continue

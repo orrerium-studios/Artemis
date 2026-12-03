@@ -455,9 +455,9 @@ class ProducerCase(unittest.TestCase):
         return PICTURE + "\n```needs\n" + json.dumps(list(entries)) + "\n```\n"
 
     def test_a_wake_puts_what_it_needs_to_the_broker_and_keeps_it_out_of_the_picture(self):
-        place = {"key": "ProjectBeam.game place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build", "another", "a fifth"], "why": "The book measures 2 places.", "decisions": ["what the book measures", "what I call the build"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": ["which steps are complete"]}
-        idle = {"key": "projectbeam.idle", "question": "Anything else?", "choices": [], "why": "", "decisions": []}
+        place = {"key": "ProjectBeam.game place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build", "another", "a fifth"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures", "what I call the build"]}
+        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which steps are complete"]}
+        idle = {"key": "projectbeam.idle", "question": "Anything else?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": []}
         done = producer.wake("events", Runner(self.needs(played, place, idle, dict(place))))
         self.assertEqual((done["kept"], done["asked"]), (True, 2))
         with open(producer.file("picture.md"), encoding="utf-8") as f:
@@ -470,8 +470,8 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual([(one["key"], one["why"]) for one in aside], [("projectbeam.idle", "it changes no decision"), ("projectbeam.game_place", "already held or already waiting on JP")])
 
     def test_an_answer_becomes_a_fact_with_its_source_and_is_never_asked_again(self):
-        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "decisions": ["what the book measures"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": ["which steps are complete"]}
+        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]}
+        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which steps are complete"]}
         producer.wake("events", Runner(self.needs(place, played)))
         one = producer_store.next_question(producer.store())["id"]
         self.assertEqual(producer.take_answer(one, " lane-i "), "projectbeam.game_place")
@@ -498,7 +498,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.split_needs("# Studio\nline"), ("# Studio\nline", []))
 
     def test_the_page_hands_jp_the_brokers_question_and_takes_his_answer(self):
-        producer.wake("events", Runner(self.needs({"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "decisions": ["what the book measures"]})))
+        producer.wake("events", Runner(self.needs({"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]})))
         base, _ = self.served(Runner())
         asked = self.state(base)["question"]
         self.assertEqual((asked["question"], asked["choices"], asked["waiting"]), ("Which place holds the game?", ["lane-i", "lane-k"], 1))
@@ -637,8 +637,8 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("Events waiting: 1. Today: 0 runs, 0 US dollars. Picture: not written.", producer.status())
 
     def test_a_wake_settles_a_waiting_question_from_the_records_and_stops_asking_it(self):
-        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "decisions": ["what I state every stage from"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": ["Nothing"], "why": "No play is on record.", "decisions": ["which items I call played"]}
+        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what I state every stage from"]}
+        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": ["Nothing"], "why": "No play is on record.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which items I call played"]}
         producer.wake("events", Runner(self.needs(place, played)))
         self.assertEqual(len(producer.store().questions("open")), 2)
         settled = [{"key": "projectbeam.game_place", "answer": "lane-i holds the game.", "basis": "docs/DECISIONS.md:427 and the newest commit of the lanes"},
