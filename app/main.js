@@ -63,7 +63,7 @@ async function start() {
   session.defaultSession.setPermissionRequestHandler((contents, permission, done) => done(false));
   const hidden = process.argv.includes("--hidden");
   window = new BrowserWindow({
-    width: 1100, height: 860, minWidth: 520, minHeight: 480, show: false, backgroundColor: "#16181c", icon: ICON, title: app.getName(), autoHideMenuBar: true,
+    width: 1100, height: 860, minWidth: 520, minHeight: 480, show: !hidden, backgroundColor: "#16181c", icon: ICON, title: app.getName(), autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, "preload.js") },
   });
   window.setMenu(null);
@@ -86,7 +86,6 @@ async function start() {
       window.hide();
     }
   });
-  window.once("ready-to-show", () => { if (!hidden) show(); });
 
   tray = new Tray(ICON);
   tray.setToolTip(app.getName());
