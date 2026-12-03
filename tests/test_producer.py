@@ -45,6 +45,11 @@ class ProducerCase(unittest.TestCase):
         # No test measures the real lanes of this PC; the test of the measurement builds its own repository.
         self.addCleanup(setattr, producer, "places", producer.places)
         self.measure, producer.places = producer.places, lambda project, folder=None: ""
+        # No test asks GitHub or the real repositories for stale work or plans; the test of that measurement stubs both sources.
+        self.real = {"stale": producer.stale, "plans": producer.plans}
+        for name in self.real:
+            self.addCleanup(setattr, producer, name, self.real[name])
+        producer.stale, producer.plans = lambda moment=None: [], lambda: []
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
 
@@ -745,6 +750,41 @@ class ProducerCase(unittest.TestCase):
         self.assertNotIn("Who sees costs?", runner.prompts[0])
         self.assertIn("Your full attention is on ProjectBeam", runner.prompts[0])
         self.assertIn("# Log of the other projects", runner.prompts[0])
+
+    def test_stale_work_and_the_plans_in_progress_are_measured_and_lead_the_report(self):
+        moment = datetime.datetime(2026, 12, 3, 16, 0, tzinfo=datetime.timezone.utc)
+
+        def gh(*words):
+            if words[:2] == ("pr", "list") and words[3].endswith("/studio-operations"):
+                return [
+                    {"number": 22, "title": "Shared processors", "updatedAt": "2026-11-27T01:17:17Z", "isDraft": False, "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
+                    {"number": 23, "title": "Opened today", "updatedAt": "2026-12-03T15:00:00Z", "isDraft": False, "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
+                    {"number": 24, "title": "Failing", "updatedAt": "2026-11-20T00:00:00Z", "isDraft": False, "statusCheckRollup": [{"conclusion": "FAILURE"}]},
+                    {"number": 25, "title": "Draft", "updatedAt": "2026-11-20T00:00:00Z", "isDraft": True, "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
+                ]
+            if words[:2] == ("issue", "list") and words[3].endswith("/ProjectBeam"):
+                return [{"number": 257, "title": "Laptop", "updatedAt": "2026-11-30T00:00:00Z"}, {"number": 258, "title": "Fresh", "updatedAt": "2026-12-03T00:00:00Z"}]
+            return []
+        row = "| 2026-12-03 | his words | Stage 1, studio-policy: a check. Stage 2, project-template: another. | IN PROGRESS |"
+
+        def git(folder, *words):
+            return "\n".join(["# Decision log", "| 2026-12-01 | words | Stage 1 of an old plan. | COMPLETE |", row]) if words[:1] == ("show",) and folder.endswith("studio-policy") else ""
+        for name, stub in (("gh_json", gh), ("git_out", git)):
+            self.addCleanup(setattr, producer, name, getattr(producer, name))
+            setattr(producer, name, stub)
+        self.assertEqual(self.real["stale"](moment), [
+            'ProjectBeam: issue 257, "Laptop", is claimed and has not changed for 3 days',
+            'studio-operations: pull request 22, "Shared processors", passed its checks and has not changed for 6 days',
+        ])
+        self.assertEqual(self.real["plans"](), [("studio-policy", 3, row)])
+        producer.stale, producer.plans = lambda moment=None: self.real["stale"](moment), self.real["plans"]
+        prompt = producer.wake_prompt("events", [], "")
+        self.assertIn("studio-policy `docs/DECISIONS.md:3`: " + row, prompt)
+        self.assertIn("Ready to start", prompt)
+        # The report opens on the 2 measured sections, ahead of what changed.
+        picture = "# Studio\n- ProjectBeam: active\n\n# Plans\nStage 1: COMPLETE\n\n# Stale\nNothing is stale.\n\n# ProjectBeam\n## What changed\n- A thing.\n"
+        report = producer.opening(picture)
+        self.assertTrue(report.startswith("# Plans\nStage 1: COMPLETE\n# Stale\nNothing is stale.\n# What changed"), report)
 
 
 if __name__ == "__main__":
