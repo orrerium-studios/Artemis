@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.parse
@@ -20,14 +21,15 @@ PICTURE = "# Studio\n- ProjectBeam: active (studio record line 11)\n\n# ProjectB
 
 class Runner:
     # Stands in for the agent run: records each prompt and answers with a set text and cost.
-    def __init__(self, text=PICTURE, cost=0.5, error=None):
-        self.text, self.cost, self.error, self.prompts = text, cost, error, []
+    def __init__(self, text=PICTURE, cost=0.5, error=None, session=None):
+        self.text, self.cost, self.error, self.session, self.prompts, self.resumed = text, cost, error, session, [], []
 
-    def __call__(self, prompt):
+    def __call__(self, prompt, resume=None):
         self.prompts.append(prompt)
+        self.resumed.append(resume)
         if self.error:
             raise self.error
-        return {"text": self.text, "cost_usd": self.cost, "usage": {"input_tokens": 10}, "turns": 3}
+        return {"text": self.text, "cost_usd": self.cost, "usage": {"input_tokens": 10}, "turns": 3, "session": self.session}
 
 
 def at(hour, minute=0):
@@ -188,22 +190,120 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("Aimia: master locked", runner.prompts[0])
         self.assertEqual(producer.spend_today(), (2, 0.75))
 
-    def test_the_page_shows_the_picture_and_answers_a_question(self):
-        producer.wake("events", Runner())
-        server = producer.serve(Runner("It stands at step 3."), port=0)
+    def served(self, runner):
+        server = producer.serve(runner, port=0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        base = f"http://127.0.0.1:{server.server_address[1]}"
+        self.addCleanup(producer.WORKING.clear)
+        return f"http://127.0.0.1:{server.server_address[1]}", server
+
+    def post(self, url, question=""):
+        return urllib.request.urlopen(urllib.request.Request(url, data=urllib.parse.urlencode({"q": question}).encode()), timeout=10)
+
+    def state(self, base):
+        return json.loads(urllib.request.urlopen(base + "/state", timeout=10).read().decode("utf-8"))
+
+    def test_the_page_shows_the_picture_and_answers_a_question(self):
+        producer.wake("events", Runner())
+        base, server = self.served(Runner("It stands at step 3."))
         shown = urllib.request.urlopen(base + "/", timeout=10).read().decode("utf-8")
-        self.assertIn("<h1>ProjectBeam</h1>", shown)
-        self.assertIn("Ask the associate producer", shown)
-        answered = urllib.request.urlopen(urllib.request.Request(base + "/ask", data=urllib.parse.urlencode({"q": "Where is it?"}).encode()), timeout=10).read().decode("utf-8")
-        self.assertIn("It stands at step 3.", answered)
+        self.assertIn("<title>Associate Producer</title>", shown)
+        state = self.state(base)
+        self.assertIn("<h1>ProjectBeam</h1>", state["picture"])
+        self.assertIn("Events waiting: 0.", state["meta"])
+        self.assertEqual(state["turns"], [])
+        self.assertIsNone(state["working"])
+        self.assertEqual(self.post(base + "/ask", "Where is it?").read().decode("utf-8"), "It stands at step 3.")
         self.assertEqual(server.server_address[0], "127.0.0.1")
         with self.assertRaises(urllib.error.HTTPError) as missing:
             urllib.request.urlopen(base + "/other", timeout=10)
         self.assertEqual(missing.exception.code, 404)
+        with self.assertRaises(urllib.error.HTTPError) as empty:
+            self.post(base + "/chat")
+        self.assertEqual(empty.exception.code, 400)
+
+    def test_a_conversation_hands_over_the_picture_once_and_then_resumes_the_same_run(self):
+        producer.wake("events", Runner())
+        runner = Runner("It stands at step 3.", session="run-1")
+        self.assertEqual(producer.chat("Where is Aimia?", runner), "It stands at step 3.")
+        self.assertIn("Where is Aimia?", runner.prompts[0])
+        self.assertIn("# ProjectBeam", runner.prompts[0])
+        self.assertEqual(runner.resumed, [None])
+        producer.chat("And the Moth?", runner)
+        self.assertEqual(runner.prompts[1], "JP says: And the Moth?")
+        self.assertEqual(runner.resumed, [None, "run-1"])
+        talk = json.load(open(producer.file("chat.json"), encoding="utf-8"))
+        self.assertEqual([turn["q"] for turn in talk["turns"]], ["Where is Aimia?", "And the Moth?"])
+        self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "ask"]), 2)
+
+    def test_a_conversation_that_cannot_be_resumed_starts_again_with_the_picture(self):
+        producer.wake("events", Runner())
+        producer.chat("Where is Aimia?", Runner("First.", session="run-1"))
+
+        class Lost(Runner):
+            def __call__(self, prompt, resume=None):
+                if resume:
+                    self.resumed.append(resume)
+                    raise RuntimeError("no conversation found")
+                return super().__call__(prompt)
+
+        runner = Lost("Second.", session="run-2")
+        self.assertEqual(producer.chat("And the Moth?", runner), "Second.")
+        self.assertEqual(runner.resumed, ["run-1", None])
+        self.assertIn("# ProjectBeam", runner.prompts[0])
+        self.assertEqual(json.load(open(producer.file("chat.json"), encoding="utf-8"))["session"], "run-2")
+        self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "chat_resume_failed"]), 1)
+
+    def test_the_window_page_takes_a_question_shows_it_in_flight_and_then_the_answer(self):
+        gate = threading.Event()
+
+        class Slow(Runner):
+            def __call__(self, prompt, resume=None):
+                gate.wait(10)
+                return super().__call__(prompt, resume)
+
+        base, _ = self.served(Slow("| Bug | Step |\n|---|---|\n| Aimia | rig |", session="run-1"))
+        self.assertEqual(self.post(base + "/chat", "Where is <Aimia>?").status, 202)
+        self.assertEqual(self.state(base)["working"], "Where is &lt;Aimia&gt;?")
+        for path in ("/chat", "/new"):
+            with self.assertRaises(urllib.error.HTTPError) as busy:
+                self.post(base + path, "Again?")
+            self.assertEqual(busy.exception.code, 409)
+        gate.set()
+        for _ in range(100):
+            if not producer.WORKING:
+                break
+            time.sleep(0.05)
+        state = self.state(base)
+        self.assertIsNone(state["working"])
+        self.assertEqual(state["turns"], [{"q": "Where is &lt;Aimia&gt;?", "a": "<table><tr><th>Bug</th><th>Step</th></tr>\n<tr><td>Aimia</td><td>rig</td></tr>\n</table>"}])
+        self.assertEqual(self.post(base + "/new").status, 200)
+        self.assertEqual(self.state(base)["turns"], [])
+
+    def test_a_turn_that_fails_is_shown_as_the_answer_and_frees_the_window(self):
+        base, _ = self.served(Runner(error=RuntimeError("limit reached")))
+        self.post(base + "/chat", "Where is it?")
+        for _ in range(100):
+            if not producer.WORKING:
+                break
+            time.sleep(0.05)
+        turns = self.state(base)["turns"]
+        self.assertEqual(len(turns), 1)
+        self.assertIn("I could not answer: the run failed. RuntimeError: limit reached", turns[0]["a"])
+
+    def test_the_opening_report_is_what_changed_what_is_stuck_the_drift_and_1_question(self):
+        picture = "# Studio\n- ProjectBeam: active\n\n# ProjectBeam\n## Where it stands\n- 7 complete\n## What changed\n- Moth wings locked (`approved/LEDGER.md:30`)\n## Stuck and waiting\n- The rig waits on JP since 2026-11-28\n## Drift from the plan\n- Roadmap says maps first; work is on bugs. I would finish the Moth, then return to maps.\n## In flight\n- lane-k\n\n# frappe-stack\n## Where it stands\n- site up\n## What changed\n\n## Stuck and waiting\n- Issue 1 waits\n\n# Questions for JP\n1. Which place is the game?\n   It decides what I measure.\n2. What have you played?\n"
+        report = producer.opening(picture)
+        self.assertEqual(report.split("\n")[0], "# What changed")
+        self.assertIn("## ProjectBeam\n- Moth wings locked (`approved/LEDGER.md:30`)", report)
+        self.assertIn("# Stuck and waiting\n## ProjectBeam\n- The rig waits on JP since 2026-11-28\n## frappe-stack\n- Issue 1 waits", report)
+        self.assertIn("# Drift from the plan\n## ProjectBeam\n- Roadmap says maps first", report)
+        self.assertTrue(report.endswith("# A question for you\n1. Which place is the game?\n   It decides what I measure."))
+        self.assertNotIn("7 complete", report)
+        self.assertNotIn("lane-k", report)
+        self.assertNotIn("What have you played", report)
+        self.assertIn("not written my picture", producer.opening(""))
 
     def test_the_service_wakes_on_a_queued_event_and_serves_the_page(self):
         port = producer.CONFIG["port"]
@@ -279,15 +379,18 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.role(), "You are JP's associate producer.")
 
     def test_a_run_goes_through_the_sdk_and_returns_text_cost_and_turns(self):
-        kit = self.engine({"is_error": False, "result": PICTURE, "total_cost_usd": 0.25, "usage": {"input_tokens": 7}, "num_turns": 4})
+        kit = self.engine({"is_error": False, "result": PICTURE, "total_cost_usd": 0.25, "usage": {"input_tokens": 7}, "num_turns": 4, "session_id": "run-1"})
         answer = producer.run_agent("the prompt")
-        self.assertEqual(answer, {"text": PICTURE, "cost_usd": 0.25, "usage": {"input_tokens": 7}, "turns": 4})
-        self.assertEqual(len(kit.runs), 1)
+        self.assertEqual(answer, {"text": PICTURE, "cost_usd": 0.25, "usage": {"input_tokens": 7}, "turns": 4, "session": "run-1"})
+        self.assertNotIn("resume", kit.runs[0][1])
+        producer.run_agent("the next prompt", resume="run-1")
+        self.assertEqual(kit.runs[1][1]["resume"], "run-1")
+        self.assertEqual(len(kit.runs), 2)
         self.assertEqual(kit.runs[0][0], "the prompt")
         self.assertEqual(kit.runs[0][1]["permission_mode"], "dontAsk")
 
     def test_a_run_that_ends_in_an_error_or_with_no_result_raises(self):
-        self.engine({"is_error": True, "result": "limit reached", "total_cost_usd": 0, "usage": {}, "num_turns": 1})
+        self.engine({"is_error": True, "result": "limit reached", "total_cost_usd": 0, "usage": {}, "num_turns": 1, "session_id": "run-1"})
         with self.assertRaisesRegex(RuntimeError, "ended in an error: limit reached"):
             producer.run_agent("the prompt")
         self.engine(None)
