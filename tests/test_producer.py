@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import types
 import unittest
 import urllib.parse
 import urllib.request
@@ -224,18 +225,81 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("printed no result", failed[0]["error"])
         self.assertEqual(len(producer.pending()), 1)
 
-    def test_the_agent_command_never_asks_and_allows_no_write_tool(self):
-        saved, producer.assistant = producer.assistant, lambda: "tool"
-        self.addCleanup(setattr, producer, "assistant", saved)
-        command = producer.agent_command()
-        self.assertEqual(command[0], "tool")
-        self.assertIn(os.path.expanduser("~/.tool/projects"), command)
-        self.assertEqual(command[command.index("--permission-mode") + 1], "dontAsk")
-        self.assertEqual(command[command.index("--agent") + 1], "associate-producer")
-        allowed = command[command.index("--allowedTools") + 1:]
+    def engine(self, result=None, missing=False):
+        # Puts a stand-in for the SDK in the program: it records the options and the prompt of each run and answers with the result given.
+        kit = types.SimpleNamespace(__version__="0.0.0", runs=[])
+
+        class ToolAgentOptions:
+            def __init__(self, **given):
+                self.given = given
+
+        class ResultMessage:
+            def __init__(self, **given):
+                self.__dict__.update(given)
+
+        async def query(prompt, options):
+            kit.runs.append((prompt, options.given))
+            yield types.SimpleNamespace(text="working")
+            if result is not None:
+                yield ResultMessage(**result)
+
+        kit.ToolAgentOptions, kit.query = ToolAgentOptions, query
+
+        def sdk():
+            if missing:
+                raise RuntimeError("the Agent SDK is not installed; run: py -3.13 -m studio_jobs.producer setup")
+            return kit
+
+        for name, stand_in in (("assistant", lambda: "tool"), ("role", lambda: "You are the associate producer."), ("sdk", sdk)):
+            self.addCleanup(setattr, producer, name, getattr(producer, name))
+            setattr(producer, name, stand_in)
+        return kit
+
+    def test_the_agent_options_never_ask_and_allow_no_write_tool(self):
+        self.engine()
+        options = producer.agent_options()
+        self.assertEqual(options["permission_mode"], "dontAsk")
+        self.assertEqual(options["system_prompt"], {"type": "preset", "preset": "tool_code", "append": "You are the associate producer."})
+        self.assertIn(os.path.expanduser("~/.tool/projects"), options["add_dirs"])
+        self.assertEqual(options["env"], {producer.RUN_MARK: "1"})
+        self.assertTrue(os.path.isdir(options["cwd"]))
+        allowed = options["allowed_tools"]
         self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], [])
         self.assertEqual([tool for tool in allowed if tool in ("Bash", "PowerShell")], [])
-        self.assertNotIn("bypassPermissions", command)
+        self.assertNotIn("model", options)
+
+    def test_the_role_is_the_body_of_the_definition_file(self):
+        home = os.path.join(self.root, "home")
+        os.makedirs(os.path.join(home, ".tool", "agents"))
+        with open(os.path.join(home, ".tool", "agents", "associate-producer.md"), "w", encoding="utf-8", newline="") as out:
+            out.write("---\r\nname: associate-producer\r\ndescription: x\r\n---\r\n\r\nYou are JP's associate producer.\r\n")
+        saved = producer.assistant, os.path.expanduser
+        self.addCleanup(lambda: (setattr(producer, "assistant", saved[0]), setattr(os.path, "expanduser", saved[1])))
+        producer.assistant, os.path.expanduser = (lambda: "tool"), (lambda path: path.replace("~", home))
+        self.assertEqual(producer.role(), "You are JP's associate producer.")
+
+    def test_a_run_goes_through_the_sdk_and_returns_text_cost_and_turns(self):
+        kit = self.engine({"is_error": False, "result": PICTURE, "total_cost_usd": 0.25, "usage": {"input_tokens": 7}, "num_turns": 4})
+        answer = producer.run_agent("the prompt")
+        self.assertEqual(answer, {"text": PICTURE, "cost_usd": 0.25, "usage": {"input_tokens": 7}, "turns": 4})
+        self.assertEqual(len(kit.runs), 1)
+        self.assertEqual(kit.runs[0][0], "the prompt")
+        self.assertEqual(kit.runs[0][1]["permission_mode"], "dontAsk")
+
+    def test_a_run_that_ends_in_an_error_or_with_no_result_raises(self):
+        self.engine({"is_error": True, "result": "limit reached", "total_cost_usd": 0, "usage": {}, "num_turns": 1})
+        with self.assertRaisesRegex(RuntimeError, "ended in an error: limit reached"):
+            producer.run_agent("the prompt")
+        self.engine(None)
+        with self.assertRaisesRegex(RuntimeError, "no result"):
+            producer.run_agent("the prompt")
+
+    def test_a_wake_without_the_sdk_says_how_to_install_it_and_keeps_the_events(self):
+        self.engine(missing=True)
+        self.hook("Stop")
+        with self.assertRaisesRegex(RuntimeError, "studio_jobs.producer setup"):
+            producer.wake("events")
+        self.assertEqual(len(producer.pending()), 1)
 
     def test_the_status_line_counts_the_queue_and_the_days_spend(self):
         self.hook("Stop")
