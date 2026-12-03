@@ -78,7 +78,8 @@ def present(page, selector, seconds=30):
         if page.evaluate("selector => !!document.querySelector(selector)", selector):
             return page
         time.sleep(0.2)
-    raise AssertionError(f"the page never held {selector}")
+    held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.id, document.getElementById('q').value, document.getElementById('send').disabled, document.getElementById('meta').textContent, document.getElementById('log').innerHTML]")
+    raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, heading line and log: {held}")
 
 
 def wait_for(check, seconds=20):
