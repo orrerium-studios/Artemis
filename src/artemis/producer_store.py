@@ -88,7 +88,7 @@ class Store:
                  (run["id"], run["at"], run["kind"], run.get("seconds"), run.get("cost_usd"), run.get("turns"), json.dumps(run.get("usage")), run.get("error")))
 
     def runs(self, limit):
-        return [{**row, "usage": json.loads(row["usage"] or "null")} for row in self.rows("select * from runs order by at desc, id desc limit ?", (limit,))]
+        return [{**row, "usage": json.loads(row["usage"] or "null")} for row in self.rows("select * from runs order by rowid desc limit ?", (limit,))]
 
     def set_fact(self, key, label, value, state, source, at):
         # Holds 1 fact: `known` when JP said it, `unknown` when he skipped the question, so it is worked without and not asked again.
