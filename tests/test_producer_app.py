@@ -71,6 +71,17 @@ def window_of(pid):
     return found[0] if found else None
 
 
+def present(page, selector, seconds=30):
+    # Waits until the page holds the element, asking the page at intervals. With no screen, as on the check's runner, the engine draws no frames, and a wait that follows the drawing never ends.
+    ends = time.time() + seconds
+    while time.time() < ends:
+        if page.evaluate("selector => !!document.querySelector(selector)", selector):
+            return page
+        time.sleep(0.2)
+    held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.id, document.getElementById('q').value, document.getElementById('send').disabled, document.getElementById('meta').textContent, document.getElementById('log').innerHTML]")
+    raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, heading line and log: {held}")
+
+
 def wait_for(check, seconds=20):
     ends = time.time() + seconds
     while time.time() < ends:
@@ -132,13 +143,13 @@ class AppCase(unittest.TestCase):
         self.serve()
         pid = self.launch().pid
         page = self.page()
-        page.wait_for_selector("#opening h1")
+        present(page, "#opening h1")
         self.assertEqual(page.title(), "Artemis")
         self.assertIn("Moth wings locked", page.inner_text("#opening"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         page.fill("#q", "Where is Aimia?")
         page.keyboard.press("Enter")
-        page.wait_for_selector("#log .a strong")
+        present(page, "#log .a strong")
         self.assertEqual(page.inner_text("#log .a"), "Aimia stands at step 2.")
         box = page.evaluate("(() => { const r = document.getElementById('q').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
         self.assertEqual(box, [True, True])
@@ -152,7 +163,7 @@ class AppCase(unittest.TestCase):
     def test_closing_keeps_it_in_the_tray_and_a_second_start_brings_the_same_window_back(self):
         self.serve()
         first = self.launch()
-        self.page().wait_for_selector("#opening h1")
+        present(self.page(), "#opening h1")
         self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
         user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
         user.PostMessageW(ctypes.c_void_p(window_of(first.pid)), 0x0010, 0, 0)
@@ -167,7 +178,7 @@ class AppCase(unittest.TestCase):
     def test_started_hidden_it_sits_in_the_tray_and_opens_when_started_again(self):
         self.serve()
         first = self.launch("--hidden")
-        self.page().wait_for_selector("#opening h1")
+        present(self.page(), "#opening h1")
         time.sleep(1)
         self.assertEqual(self.state(first.pid)[:2], (True, False))
         self.launch().wait(20)
@@ -177,11 +188,11 @@ class AppCase(unittest.TestCase):
     def test_with_the_service_down_it_says_so_and_shows_the_page_once_the_service_answers(self):
         pid = self.launch().pid
         page = self.page()
-        page.wait_for_selector("#start")
+        present(page, "#start")
         self.assertIn("service is not running", page.inner_text("h1"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         self.serve()
-        page.wait_for_selector("#opening h1", timeout=20000)
+        present(page, "#opening h1")
         self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"))
 
     def test_the_app_carries_the_name_jp_gave_and_pinned_versions(self):
