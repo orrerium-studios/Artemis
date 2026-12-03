@@ -10,7 +10,7 @@ import time
 import unittest
 import urllib.request
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 # Usage: py -3.13 tests/test_producer_app.py, after `npm ci` and `npm run build` in app\
 # Starts the real packaged window program, app\dist\win-unpacked\Artemis.exe, against the real service with a stand-in for the agent run, and drives
@@ -75,8 +75,11 @@ def present(page, selector, seconds=30):
     # Waits until the page holds the element, asking the page at intervals. With no screen, as on the check's runner, the engine draws no frames, and a wait that follows the drawing never ends.
     ends = time.time() + seconds
     while time.time() < ends:
-        if page.evaluate("selector => !!document.querySelector(selector)", selector):
-            return page
+        try:
+            if page.evaluate("selector => !!document.querySelector(selector)", selector):
+                return page
+        except PlaywrightError:
+            pass  # The window moved to another address while it was asked; the next ask reaches the new page.
         time.sleep(0.2)
     held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.id, document.getElementById('q').value, document.getElementById('send').disabled, document.getElementById('meta').textContent, document.getElementById('log').innerHTML]")
     raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, heading line and log: {held}")
