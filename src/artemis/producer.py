@@ -1,6 +1,8 @@
+import asyncio
 import datetime
 import html
 import http.server
+import importlib
 import json
 import os
 import re
@@ -11,10 +13,10 @@ import time
 import urllib.parse
 import uuid
 
-# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status
+# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
-# session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended in run_agent.
+# session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = json.load(open(os.path.join(HERE, "studio_audit.json"), encoding="utf-8"))["producer"]
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
@@ -175,29 +177,71 @@ def assistant():
     return names.ASSISTANT
 
 
-def agent_command():
-    # The command of 1 unattended agent run: the assistant's print mode as the named agent, with a fixed list of allowed tools and folders, and a permission mode that refuses what the list does not allow instead of asking.
-    command = [assistant(), "-p", "--agent", CONFIG["agent"], "--output-format", "json", "--permission-mode", "dontAsk", "--max-turns", str(CONFIG["max_turns"])]
+def role():
+    # The agent's role, from the body of its definition file in the assistant's settings folder: the 1 file that says who the associate producer is.
+    path = os.path.join(os.path.expanduser("~"), "." + assistant(), "agents", CONFIG["agent"] + ".md")
+    with open(path, encoding="utf-8") as source:
+        text = source.read()
+    return re.sub(r"\A---\n.*?\n---\n", "", text.replace("\r\n", "\n"), flags=re.S).strip()
+
+
+def agent_options():
+    # The settings of 1 unattended agent run: the role on top of the assistant's own tool instructions, a fixed list of allowed tools and folders, and a permission mode that refuses what the list does not allow instead of asking.
+    work = file("work")
+    os.makedirs(work, exist_ok=True)
+    options = {
+        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": role()},
+        "allowed_tools": list(CONFIG["allowed_tools"]),
+        "permission_mode": "dontAsk",
+        "max_turns": CONFIG["max_turns"],
+        "cwd": work,
+        "add_dirs": [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]],
+        # The agent's own run fires the same hooks as any session; this mark keeps its events out of the queue, or each wake would cause the next.
+        "env": {RUN_MARK: "1"},
+    }
     if CONFIG["model"]:
-        command += ["--model", CONFIG["model"]]
-    command += ["--add-dir", *[os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]]]
-    return command + ["--allowedTools", *CONFIG["allowed_tools"]]
+        options["model"] = CONFIG["model"]
+    return options
+
+
+def sdk():
+    # The maker's Agent SDK, which runs the model inside this program under the sign-in of the plan on this PC (JP, 2026-12-02: "Under plan sign-in"). `setup` installs it.
+    try:
+        return importlib.import_module(assistant() + "_agent_sdk")
+    except ImportError:
+        raise RuntimeError("the Agent SDK is not installed; run: py -3.13 -m studio_jobs.producer setup") from None
+
+
+def setup():
+    # Installs the Agent SDK at the version this program was tested with, into the Python that runs it.
+    package = f"{assistant()}-agent-sdk=={CONFIG['sdk_version']}"
+    done = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", package], capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"the Agent SDK did not install: {(done.stderr or done.stdout)[-300:]}")
+    return f"Agent SDK {sdk().__version__} is installed."
 
 
 def run_agent(prompt):
-    # Runs the agent once and returns its text, its cost in US dollars, its token counts and its turns. The prompt goes in on the input, since a command line is capped near 32 KB.
-    work = file("work")
-    os.makedirs(work, exist_ok=True)
-    # The agent's own run fires the same hooks as any session; this mark keeps its events out of the queue, or each wake would cause the next.
-    env = {**os.environ, RUN_MARK: "1"}
-    done = subprocess.run(agent_command(), input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=work, env=env, timeout=CONFIG["timeout_minutes"] * 60)
-    found = re.search(r"\{.*\}\s*$", done.stdout or "", re.S)
-    if not found:
-        raise RuntimeError(f"the agent run printed no result (exit {done.returncode}): {(done.stderr or done.stdout or '')[-300:]}")
-    result = json.loads(found.group(0))
-    if result.get("is_error"):
-        raise RuntimeError(f"the agent run ended in an error: {str(result.get('result'))[:300]}")
-    return {"text": result.get("result") or "", "cost_usd": result.get("total_cost_usd"), "usage": result.get("usage"), "turns": result.get("num_turns")}
+    # Runs the agent once through the SDK and returns its text, its cost in US dollars, its token counts and its turns.
+    kit = sdk()
+    options = getattr(kit, assistant().capitalize() + "AgentOptions")(**agent_options())
+
+    async def run():
+        result = None
+        async for message in kit.query(prompt=prompt, options=options):
+            if type(message).__name__ == "ResultMessage":
+                result = message
+        return result
+
+    try:
+        result = asyncio.run(asyncio.wait_for(run(), CONFIG["timeout_minutes"] * 60))
+    except asyncio.TimeoutError:
+        raise RuntimeError(f"the agent run passed {CONFIG['timeout_minutes']} minutes and was stopped") from None
+    if result is None:
+        raise RuntimeError("the agent run ended with no result")
+    if result.is_error:
+        raise RuntimeError(f"the agent run ended in an error: {str(result.result)[:300]}")
+    return {"text": result.result or "", "cost_usd": result.total_cost_usd, "usage": result.usage, "turns": result.num_turns}
 
 
 def wake(reason, runner=None):
@@ -406,8 +450,10 @@ def main(args=None):
         service()
     elif job == "status":
         print(status())
+    elif job == "setup":
+        print(setup())
     else:
-        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status")
+        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup")
 
 
 if __name__ == "__main__":
