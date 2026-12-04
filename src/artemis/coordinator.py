@@ -5,7 +5,7 @@ import re
 import subprocess
 import uuid
 
-# Usage: py -3.13 -m studio_jobs.producer coordinate | message <session id> <text>
+# Usage: py -3.13 -m studio_jobs.producer coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text>
 # Artemis as JP's coordinator (studio-policy docs/DECISIONS.md:176 and :177; issues 109 and 110): after a group's pull request merges, Artemis alone
 # starts the session for that repository's next group, and it can message a working session. This is the service delivery manager role of the
 # Kanban Method (Anderson, Kanban, 2010): one role pulls the next item when capacity frees. Every recommendation Artemis gives names, in the same
@@ -153,12 +153,88 @@ def start(repo, slug, issues, opener=None):
     name = title(slug, issues, milestone)
     branch = SPEC["branch"].format(issue=issues[0][0])
     folder = worktree(repo, branch)
-    claim = subprocess.list2cmdline(["py", "-3.13", jobs.open_steps_script(), "claim", "--repo", slug, "--issue", *[str(number) for number, _ in issues]])
+    claim = subprocess.list2cmdline(claim_args(slug, [number for number, _ in issues]))
+    return record_and_launch(slug, issues, name, folder, branch, brief(slug, issues, claim), opener)
+
+
+def claim_args(slug, numbers):
+    # The claim of studio-policy's installed open steps program for these issues (C28).
+    from studio_jobs import jobs
+    return ["py", "-3.13", jobs.open_steps_script(), "claim", "--repo", slug, "--issue", *[str(number) for number in numbers]]
+
+
+def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None):
+    # Records the session in the ledger under a new session id, written before the session exists, then opens it.
     entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp()}
     held = read_ledger()
     held["started"].append(entry)
     write_ledger(held)
-    (opener or launch)(folder, name, entry["session_id"], brief(slug, issues, claim))
+    (opener or launch)(folder, name, entry["session_id"], prompt)
+    return entry
+
+
+# The start on JP's word in the chat (issue 113): 1 command opens the issue for a piece of work, cuts its worktree, claims the issue from that
+# worktree at once and opens the session, titled as C129 sets (C29, C130). This is the same pull of the Kanban Method as `coordinate`, with JP's
+# word in place of a merge as the signal (Anderson, Kanban, 2010).
+def repository_of(slug):
+    # The checkout of a GitHub repository among those the routine covers.
+    from studio_jobs import jobs
+    for repo in jobs.routine_repositories():
+        if jobs.github_slug(repo) == slug.lower():
+            return repo
+    raise RuntimeError(f"{slug} is not a repository the routine covers, so Artemis starts no session for it (C101)")
+
+
+def run_text(args, cwd=None, data=None):
+    # 1 command's exit code and its output, stdout then stderr, with no console window.
+    done = subprocess.run(args, cwd=cwd, input=data, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def open_issue(slug, title, body):
+    # Opens the issue on GitHub and returns its number.
+    code, out = run_text(["gh", "issue", "create", "--repo", slug, "--title", title, "--body-file", "-"], data=body)
+    found = re.search(r"/issues/(\d+)\s*$", out)
+    if code or not found:
+        raise RuntimeError(f"gh issue create exited {code}: {out[-300:]}")
+    return int(found.group(1))
+
+
+def close_issue(slug, number, why):
+    # Closes an issue whose session could not start, so nothing waits with no owner (C130).
+    run_text(["gh", "issue", "close", str(number), "--repo", slug, "--reason", "not planned", "--comment", why])
+
+
+def open_and_start(slug, issue_title, body, opener=None, steps=None):
+    # Opens the issue, then its worktree, its claim and its session, as 1 command; an issue whose worktree or claim fails is closed again and the reason raised.
+    from studio_jobs import jobs
+    named = re.compile(r"\b" + re.escape(producer.assistant()) + r"\b", re.I)
+    if named.search(issue_title) or named.search(body):
+        raise ValueError("Text sent to GitHub names no assistant (working agreement, section 7).")
+    repo = repository_of(slug)
+    found = (steps or jobs.open_steps)(slug)
+    if found.get("error") or found.get("progress"):
+        raise RuntimeError(f"Not started: {found.get('error') or 'a group of ' + slug + ' is in progress'}, and 1 group is in progress per repository (C27).")
+    issues = [(0, issue_title)]
+    title(slug, issues)  # A repository with no name in the session titles list stops here, before anything reaches GitHub (C129).
+    number = open_issue(slug, issue_title, body)
+    issues = [(number, issue_title)]
+    branch = SPEC["branch"].format(issue=number)
+    try:
+        folder = worktree(repo, branch)
+        code, out = run_text(claim_args(slug, [number]), cwd=folder)
+        if code or not out.startswith("Claimed"):
+            raise RuntimeError(f"the claim of #{number} failed: {out[-300:]}")
+    except Exception as error:
+        close_issue(slug, number, f"Closed: its session could not start ({error}).")
+        raise
+    prompt = (
+        f"Artemis opened #{number} of {slug} on JP's word and claimed it from this worktree, as C29 and C130 set. "
+        f"Read it with `gh issue view {number} --repo {slug}` and work it in 1 pull request into working whose text closes it. "
+        "Start and propose no other session (C29)."
+    )
+    entry = record_and_launch(slug, issues, title(slug, issues), folder, branch, prompt, opener)
+    producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
     return entry
 
 

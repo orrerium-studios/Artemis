@@ -1,4 +1,6 @@
+import contextlib
 import datetime
+import io
 import json
 import os
 import subprocess
@@ -159,6 +161,69 @@ class CoordinateCase(Case):
         self.assertEqual(producer.look_over(last, start + datetime.timedelta(minutes=1)), last)
         producer.look_over(last, start + datetime.timedelta(minutes=coordinator.SPEC["poll_minutes"]))
         self.assertEqual(len(looks), 2)
+
+
+class StartCase(Case):
+    # The start on JP's word in the chat (issue 113), with stand-ins for GitHub, git, the claim and the terminal.
+    def setUp(self):
+        super().setUp()
+        self.calls, self.opened, self.made, self.claim_reply = [], [], [], (0, "Claimed: #140 of orrerium-studios/studio-operations is in progress.")
+        self.steps = {"progress": [], "next": [], "error": ""}
+        self.patch(jobs, "routine_repositories", lambda repos=None: ["C:/code/studio-operations"])
+        self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
+        self.patch(coordinator, "project_name", lambda slug: "studio-operations")
+        self.patch(coordinator, "worktree", lambda repo, branch: self.made.append(branch) or f"{repo}-{branch}")
+        self.patch(producer, "assistant", lambda: "tool")
+        self.patch(coordinator, "run_text", self.run_text)
+
+    def run_text(self, args, cwd=None, data=None):
+        self.calls.append((args, cwd, data))
+        if args[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/orrerium-studios/studio-operations/issues/140"
+        if "claim" in args:
+            return self.claim_reply
+        return 0, ""
+
+    def start(self, title="Build the thing", body="What it is."):
+        return coordinator.open_and_start("orrerium-studios/studio-operations", title, body, lambda *args: self.opened.append(args), lambda slug: self.steps)
+
+    def test_jps_word_opens_the_issue_claims_it_from_its_worktree_and_opens_the_session(self):
+        entry = self.start()
+        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([140], "studio-operations: #140 Build the thing", "group-140"))
+        created, claimed = self.calls
+        self.assertEqual(created[0][-4:], ["--title", "Build the thing", "--body-file", "-"])
+        self.assertEqual(created[2], "What it is.")
+        self.assertEqual(claimed[0][-5:], ["claim", "--repo", "orrerium-studios/studio-operations", "--issue", "140"])
+        self.assertEqual(claimed[1], "C:/code/studio-operations-group-140")
+        folder, name, session_id, prompt = self.opened[0]
+        self.assertEqual((folder, name, session_id), (claimed[1], entry["title"], entry["session_id"]))
+        self.assertIn("claimed it from this worktree", prompt)
+        self.assertEqual(coordinator.read_ledger()["started"], [entry])
+
+    def test_an_issue_whose_claim_fails_is_closed_and_no_session_opens(self):
+        self.claim_reply = (1, "Not claimed: #139 in progress.")
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.assertEqual(self.calls[-1][0][:4], ["gh", "issue", "close", "140"])
+        self.assertEqual((self.opened, coordinator.read_ledger()["started"]), ([], []))
+
+    def test_nothing_reaches_github_while_a_group_is_in_progress_or_when_it_names_the_assistant(self):
+        self.steps = {"progress": ["#139 Work"], "next": [], "error": ""}
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.steps = {"progress": [], "next": [], "error": ""}
+        with self.assertRaises(ValueError):
+            self.start(body="Ask the Tool to build it.")
+        with self.assertRaises(RuntimeError):
+            coordinator.open_and_start("orrerium-studios/elsewhere", "A", "B", lambda *args: None, lambda slug: self.steps)
+        self.assertEqual((self.calls, self.opened), ([], []))
+
+    def test_the_command_line_starts_it_and_says_where(self):
+        self.patch(coordinator, "open_and_start", lambda slug, title, body: {"title": f"studio-operations: #140 {title}", "session_id": "id-1", "folder": "C:/w", "branch": "group-140", "body": body})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            producer.main(["start", "orrerium-studios/studio-operations", "Build it", "What", "it is."])
+        self.assertEqual(out.getvalue().strip(), "Started: studio-operations: #140 Build it, session id-1, in C:/w on group-140.")
 
 
 class TitleCase(Case):

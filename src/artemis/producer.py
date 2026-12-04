@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | message <session id> <text> | status | setup | window
+# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text> | status | setup | window
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
@@ -230,9 +230,16 @@ DEDUCE = (
 )
 COMMANDS = (
     "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. A command that holds `cd`, `&&`, `;`, a pipe, a loop, a redirect or a script is refused, and so is PowerShell for anything but the 2 jobs. "
-    "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch, worktree list, ls-tree, diff, fetch; never commit, push, merge, reset, switch or change a branch), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
+    "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch, worktree list, ls-tree, diff, fetch; commit, push and worktree add only to file a ruling as below; never merge, reset, switch or change another branch), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
     "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form. "
     "To tell a working session something, use `py -3.13 -m studio_jobs.producer message <session id> <text>`; it reaches the session when its turn ends."
+)
+# What Artemis does on JP's word in the chat (issue 113): it starts the session for a piece of work he names, files a ruling he states, and reads the pictures and videos he drops.
+ON_HIS_WORD = (
+    "On JP's word in the chat, and only then: "
+    "to start the session for a piece of work he names, run `py -3.13 -m studio_jobs.producer start <owner>/<name> \"<issue title>\" \"<issue body>\"`, which opens its issue, cuts its worktree, claims the issue from it at once and opens the session titled as C129 sets, in 1 command (C29, C130). You start a session no other way, and you never stop one. "
+    "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (studio-policy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<checkout>-ruling-<yyyy-mm-dd>-<word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
+    "A path in his message is a file he dropped or pasted: Read a picture by its path. For a video, `ffprobe \"<path>\"` gives its length; `ffmpeg -i \"<path>\" -vf fps=1/<seconds> -frames:v 12 \"<name>-%03d.png\"` cuts it into at most 12 stills in your work folder, and you Read each still."
 )
 # The rule every recommendation of Artemis is held to (C16; studio-policy docs/DECISIONS.md:176; issue 110). coordinator.refused is the check that enforces it.
 RECOMMEND = (
@@ -399,7 +406,7 @@ def agent_options():
     work = file("work")
     os.makedirs(work, exist_ok=True)
     options = {
-        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in (role(), DEDUCE, focus_text(), COMMANDS, RECOMMEND) if part)},
+        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in (role(), DEDUCE, focus_text(), COMMANDS, ON_HIS_WORD, RECOMMEND) if part)},
         "allowed_tools": list(CONFIG["allowed_tools"]),
         "permission_mode": "dontAsk",
         "max_turns": CONFIG["max_turns"],
@@ -825,6 +832,26 @@ def ask(question, runner=None):
     return held_to_standard((answer.get("text") or "").strip(), "ask")
 
 
+# The pictures the window takes from a paste (issue 113), by the type the page sends, with the file extension each is saved under, and the largest it takes.
+PASTE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+PASTE_BYTES = 20 * 1024 * 1024
+
+
+def save_pasted(kind, data):
+    # Saves a pasted picture to the work folder under a name of its own and returns (its full path, ""), or ("", why it was not saved).
+    if kind not in PASTE_TYPES:
+        return "", f"A pasted picture is 1 of {', '.join(sorted(PASTE_TYPES))}; this is {kind or 'of no type'}."
+    if not data or len(data) > PASTE_BYTES:
+        return "", f"A pasted picture holds 1 to {PASTE_BYTES} bytes; this holds {len(data)}."
+    work = file("work")
+    os.makedirs(work, exist_ok=True)
+    path = os.path.join(work, f"pasted-{now().strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}.{PASTE_TYPES[kind]}")
+    with open(path, "wb") as f:
+        f.write(data)
+    journal([{"at": stamp(), "kind": "pasted", "path": path, "bytes": len(data)}])
+    return path, ""
+
+
 def site(runner=None):
     # The service's web application, on Starlette (ASGI): the page, its state, the event stream the page listens to, and the 4 things JP can send: a message, an answer to the broker's question, a new conversation, and a question from the command line.
     from starlette.applications import Starlette
@@ -893,6 +920,13 @@ def site(runner=None):
             return PlainTextResponse("An earlier question is still being answered.", 409)
         return PlainTextResponse("Started.", 202)
 
+    async def pasted(request):
+        # A picture JP pastes into the message box, saved to the work folder; the reply is its full path, which the page puts in his message.
+        kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        data = await request.body()
+        path, problem = await run_in_threadpool(save_pasted, kind, data)
+        return PlainTextResponse(problem, 400) if problem else PlainTextResponse(path)
+
     async def answered(request):
         given = await form(request)
         skip = given.get("skip") == "1"
@@ -904,6 +938,7 @@ def site(runner=None):
     return Starlette(routes=[
         Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
+        Route("/paste", pasted, methods=["POST"]),
     ])
 
 
@@ -1022,6 +1057,13 @@ def main(args=None):
     elif job == "coordinate":
         from studio_jobs import coordinator
         print(json.dumps(coordinator.coordinate(), indent=1, default=str))
+    elif job == "start" and len(args) > 3:
+        from studio_jobs import coordinator
+        try:
+            entry = coordinator.open_and_start(args[1], args[2], " ".join(args[3:]))
+        except (RuntimeError, ValueError) as error:
+            sys.exit(str(error))
+        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
     elif job == "message" and len(args) > 2:
         from studio_jobs import coordinator
         try:
@@ -1050,7 +1092,7 @@ def main(args=None):
     elif job == "window":
         window()
     else:
-        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | message <session id> <text> | status | setup | window")
+        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text> | status | setup | window")
 
 
 if __name__ == "__main__":
