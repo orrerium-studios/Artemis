@@ -796,7 +796,7 @@ class NoConsoleWindowCase(unittest.TestCase):
     def test_every_child_process_in_the_source_starts_with_no_window(self):
         import ast
         missing = []
-        for name in ("producer.py", "jobs.py"):
+        for name in ("producer.py", "jobs.py", "coordinator.py"):
             path = os.path.join(HERE, "..", "src", "studio_jobs", name)
             tree = ast.parse(open(path, encoding="utf-8").read())
             for function in ast.walk(tree):
