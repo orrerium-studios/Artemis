@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup | window
+# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | message <session id> <text> | status | setup | window
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
@@ -231,8 +231,24 @@ DEDUCE = (
 COMMANDS = (
     "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. A command that holds `cd`, `&&`, `;`, a pipe, a loop, a redirect or a script is refused, and so is PowerShell for anything but the 2 jobs. "
     "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch, worktree list, ls-tree, diff, fetch; never commit, push, merge, reset, switch or change a branch), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
-    "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form."
+    "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form. "
+    "To tell a working session something, use `py -3.13 -m studio_jobs.producer message <session id> <text>`; it reaches the session when its turn ends."
 )
+# The rule every recommendation of Artemis is held to (C16; studio-policy docs/DECISIONS.md:176; issue 110). coordinator.refused is the check that enforces it.
+RECOMMEND = (
+    "Every recommendation you give, each sentence with \"I would\" or \"recommend\" in it, names in that same sentence the industry standard it comes from, as a named standard or an (Author, Title, Year) citation, and the decision log row it rests on, as `DECISIONS.md:<line>` or \"row <number>\". "
+    "A recommendation that names either one alone, or neither, is refused and taken out of what you wrote. Where no standard applies, state the facts and leave the decision to JP."
+)
+
+
+def held_to_standard(text, kind):
+    # The text with each recommendation that names no industry standard and no decision log row taken out, journaled with the run's kind (issue 110).
+    from studio_jobs import coordinator
+    kept, gone = coordinator.strip_refused(text)
+    if gone:
+        journal([{"at": stamp(), "kind": "refused", "of": kind, "sentences": gone}])
+        kept += f"\n\n({len(gone)} recommendation{'' if len(gone) == 1 else 's'} refused: each names its industry standard and its decision log row in the same sentence, C16.)"
+    return kept
 
 
 def attended():
@@ -383,7 +399,7 @@ def agent_options():
     work = file("work")
     os.makedirs(work, exist_ok=True)
     options = {
-        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in (role(), DEDUCE, focus_text(), COMMANDS) if part)},
+        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in (role(), DEDUCE, focus_text(), COMMANDS, RECOMMEND) if part)},
         "allowed_tools": list(CONFIG["allowed_tools"]),
         "permission_mode": "dontAsk",
         "max_turns": CONFIG["max_turns"],
@@ -554,6 +570,7 @@ def wake(reason, runner=None):
     text, needs = split_needs((answer.get("text") or "").strip())
     text, settled = closing_block(text, "settled")
     kept = text.startswith("# Studio")
+    text = held_to_standard(text, "wake") if kept else text
     deduced = producer_store.settle(store(), settled, stamp()) if kept else []
     asked, aside = producer_store.submit(store(), needs, stamp(), attended()) if kept else ([], [])
     if kept:
@@ -760,7 +777,7 @@ def chat(question, runner=None, heard=None):
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
         answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}\n\nYour picture as you last wrote it, to check against the records before you answer:\n{read_picture() or 'You have not written one yet.'}\n\n{producer_store.facts_text(store())}\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
-    text = (answer.get("text") or "").strip()
+    text = held_to_standard((answer.get("text") or "").strip(), "chat")
     talk = {"session": answer.get("session") or talk.get("session"), "turns": (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]}
     save("chat", talk)
     journal([{"at": stamp(), "kind": "ask", "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
@@ -805,7 +822,7 @@ def ask(question, runner=None):
     picture = read_picture()
     answer = run("ask", f"JP asks you, through your page: {question}\n\nYour picture as you last wrote it, to check against the records before you answer:\n{picture or 'You have not written one yet.'}\n\n{producer_store.facts_text(store())}\nAnswer him as his associate producer, with the record behind each statement. File nothing in this run.", runner)
     journal([{"at": stamp(), "kind": "ask", "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
-    return (answer.get("text") or "").strip()
+    return held_to_standard((answer.get("text") or "").strip(), "ask")
 
 
 def site(runner=None):
@@ -930,9 +947,10 @@ def service(runner=None, rounds=None, pause=None):
     server = serve(runner)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Associate producer service: page at http://127.0.0.1:{server.server_address[1]}/", flush=True)
-    done = 0
+    done, looked = 0, None
     try:
         while rounds is None or done < rounds:
+            looked = look_over(looked)
             reason = due(load("state", {}), pending(), now())
             if reason:
                 try:
@@ -948,6 +966,19 @@ def service(runner=None, rounds=None, pause=None):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def look_over(looked, moment=None):
+    # Runs the coordinator's look over the repositories once its interval has passed since the last, and returns when it last looked; a look that fails is journaled and the service goes on.
+    from studio_jobs import coordinator
+    moment = moment or now()
+    if looked and (moment - looked).total_seconds() < coordinator.SPEC["poll_minutes"] * 60:
+        return looked
+    try:
+        coordinator.coordinate()
+    except Exception as error:  # The coordinator's look must not stop the service.
+        journal([{"at": stamp(), "kind": "coordinate_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+    return moment
 
 
 def status():
@@ -966,11 +997,37 @@ def window():
     subprocess.Popen([exe], close_fds=True, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
 
+def stop_message(text):
+    # What the Stop hook prints for a session Artemis messaged: the decision that keeps the session going with the messages as its reason, delivered once; "" for any other hook event or session.
+    from studio_jobs import coordinator
+    try:
+        given = json.loads(text) if text.strip() else {}
+    except ValueError:
+        return ""
+    if given.get("hook_event_name") != "Stop":
+        return ""
+    waiting = coordinator.deliver(given.get("session_id") or "")
+    return json.dumps({"decision": "block", "reason": waiting}) if waiting else ""
+
+
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     job = args[0] if args else ""
     if job == "event":
-        hook_event(sys.stdin.read() if not sys.stdin.isatty() else "", args[1] if len(args) > 1 else "")
+        given = sys.stdin.read() if not sys.stdin.isatty() else ""
+        hook_event(given, args[1] if len(args) > 1 else "")
+        handed = stop_message(given)
+        if handed:
+            print(handed)
+    elif job == "coordinate":
+        from studio_jobs import coordinator
+        print(json.dumps(coordinator.coordinate(), indent=1, default=str))
+    elif job == "message" and len(args) > 2:
+        from studio_jobs import coordinator
+        try:
+            print(f"Queued: {coordinator.message(args[1], ' '.join(args[2:]))} waiting for {args[1]}.")
+        except ValueError as error:
+            sys.exit(str(error))
     elif job == "brief":
         try:
             given = json.loads(sys.stdin.read()) if not sys.stdin.isatty() else {}
@@ -993,7 +1050,7 @@ def main(args=None):
     elif job == "window":
         window()
     else:
-        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | status | setup | window")
+        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | message <session id> <text> | status | setup | window")
 
 
 if __name__ == "__main__":
