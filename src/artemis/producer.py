@@ -27,6 +27,8 @@ AUDIT = json.load(open(os.path.join(HERE, "studio_audit.json"), encoding="utf-8"
 CONFIG = AUDIT["producer"]
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
 # The hook events that are worth a line of the journal, and the text a session's brief opens with.
+# A console program started without this flag opens a console window of its own when the parent has none, as the service under pythonw.exe has none (Microsoft, Process Creation Flags; issue 107).
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 KINDS = ("SessionStart", "Stop", "SessionEnd", "commit", "note")
 BRIEF_CAP = 10000
 # The environment variable that marks the agent's own run, whose hook events are not queued.
@@ -182,7 +184,7 @@ def due(state, queued, moment):
 def git_out(folder, *words):
     # 1 git command's output in a folder, or nothing when it fails.
     try:
-        done = subprocess.run(["git", "-C", folder, *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        done = subprocess.run(["git", "-C", folder, *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""
@@ -258,7 +260,7 @@ def focus_text():
 def gh_json(*words):
     # What 1 gh command prints as JSON, or an empty list when gh fails or prints none.
     try:
-        done = subprocess.run(["gh", *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        done = subprocess.run(["gh", *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
         return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []
@@ -359,7 +361,7 @@ def split_needs(text):
 
 def assistant():
     # The assistant's name, which is also its command and the name of its settings folder, from the studio's names helper beside the git hooks; the helper reads it from a file that stays out of git.
-    read = lambda key: subprocess.run(["git", "config", "--global", "--get", key], capture_output=True, text=True).stdout.strip()
+    read = lambda key: subprocess.run(["git", "config", "--global", "--get", key], capture_output=True, text=True, creationflags=NO_WINDOW).stdout.strip()
     found = re.search(r'"([^"]+)/git_check\.py"', read("hook.studio-check.command"))
     folder = found.group(1) if found else read("core.hooksPath")
     if folder not in sys.path:
@@ -398,10 +400,25 @@ def agent_options():
     return options
 
 
+def windowless(open_process):
+    # Wraps anyio's open_process, which the Agent SDK starts its bundled command line with and passes no creation flags to, so that program and every program it starts run with no console window (issue 107).
+    if getattr(open_process, "windowless", False):
+        return open_process
+
+    async def start(*args, creationflags=0, **kwargs):
+        return await open_process(*args, creationflags=creationflags | NO_WINDOW, **kwargs)
+
+    start.windowless = True
+    return start
+
+
 def sdk():
     # The maker's Agent SDK, which runs the model inside this program under the sign-in of the plan on this PC (JP, 2026-12-02: "Under plan sign-in"). `setup` installs it.
     try:
-        return importlib.import_module(assistant() + "_agent_sdk")
+        kit = importlib.import_module(assistant() + "_agent_sdk")
+        anyio = importlib.import_module("anyio")
+        anyio.open_process = windowless(anyio.open_process)
+        return kit
     except ImportError:
         raise RuntimeError("the Agent SDK is not installed; run: py -3.13 -m studio_jobs.producer setup") from None
 
@@ -409,7 +426,7 @@ def sdk():
 def setup():
     # Installs the Agent SDK at the version this program was tested with, into the Python that runs it.
     package = f"{assistant()}-agent-sdk=={CONFIG['sdk_version']}"
-    done = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", package], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", package], capture_output=True, text=True, creationflags=NO_WINDOW)
     if done.returncode:
         raise RuntimeError(f"the Agent SDK did not install: {(done.stderr or done.stdout)[-300:]}")
     return f"Agent SDK {sdk().__version__} is installed."
