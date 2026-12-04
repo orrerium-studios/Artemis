@@ -170,11 +170,31 @@ class AppCase(unittest.TestCase):
         self.assertEqual(page.inner_text("#log .a"), "Aimia stands at step 2.")
         box = page.evaluate("(() => { const r = document.getElementById('q').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
         self.assertEqual(box, [True, True])
-        # The page cannot reach Node, and the shell hands it 1 call only.
-        self.assertEqual(page.evaluate("[typeof require, typeof process, Object.keys(window.shell).join()]"), ["undefined", "undefined", "startService"])
+        # The page cannot reach Node, and the shell hands it 2 calls only: start the service, and the path of a dropped file (issue 113).
+        self.assertEqual(page.evaluate("[typeof require, typeof process, Object.keys(window.shell).join()]"), ["undefined", "undefined", "startService,pathOf"])
         for _ in range(3):
             self.assertEqual(self.state(pid), (True, True, True))
             time.sleep(1)
+
+    def test_a_pasted_or_dropped_picture_lands_in_the_message_and_no_file_address_replaces_the_page(self):
+        # Issue 113. A picture made in the page has no path on disk, so the shell gives none and the page saves it through the service, as it does a paste.
+        self.serve()
+        self.launch()
+        page = self.page()
+        present(page, "#opening h1")
+        picture = "new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'shot.png', { type: 'image/png' })"
+        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.getElementById('q').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); }})()")
+        self.assertTrue(wait_for(lambda: "pasted-" in page.input_value("#q")), page.input_value("#q"))
+        pasted = page.input_value("#q").strip().strip('"')
+        self.assertEqual(os.path.dirname(pasted), producer.file("work"))
+        self.assertTrue(os.path.isfile(pasted))
+        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.body.dispatchEvent(new DragEvent('drop', {{ dataTransfer: dt, bubbles: true, cancelable: true }})); }})()")
+        self.assertTrue(wait_for(lambda: page.input_value("#q").count("pasted-") == 2), page.input_value("#q"))
+        self.assertEqual(len(os.listdir(producer.file("work"))), 2)
+        page.evaluate("location.href = 'file:///C:/Windows/win.ini'")
+        time.sleep(2)
+        self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"), page.url)
+        self.assertIn("pasted-", page.input_value("#q"))
 
     @unittest.skipUnless(DESKTOP, "hiding and showing a window can be seen only in a session with a desktop")
     def test_closing_keeps_it_in_the_tray_and_a_second_start_brings_the_same_window_back(self):

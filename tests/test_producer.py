@@ -232,6 +232,21 @@ class ProducerCase(unittest.TestCase):
             self.post(base + "/chat")
         self.assertEqual(empty.exception.code, 400)
 
+    def test_a_pasted_picture_is_saved_to_the_work_folder_and_its_path_returned(self):
+        base, server = self.served(Runner())
+        png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+        reply = urllib.request.urlopen(urllib.request.Request(base + "/paste", data=png, headers={"Content-Type": "image/png"}, method="POST"), timeout=10)
+        path = reply.read().decode("utf-8")
+        self.assertEqual(os.path.dirname(path), producer.file("work"))
+        self.assertRegex(os.path.basename(path), r"^pasted-\d{8}-\d{6}-[0-9a-f]{6}\.png$")
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), png)
+        for kind, data in (("text/html", b"<p>x</p>"), ("image/png", b"")):
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(urllib.request.Request(base + "/paste", data=data, headers={"Content-Type": kind}, method="POST"), timeout=10)
+            self.assertEqual(refused.exception.code, 400)
+        self.assertEqual(os.listdir(producer.file("work")), [os.path.basename(path)])
+
     def test_a_conversation_hands_over_the_picture_once_and_then_resumes_the_same_run(self):
         producer.wake("events", Runner())
         runner = Runner("It stands at step 3.", session="run-1")
@@ -365,7 +380,7 @@ class ProducerCase(unittest.TestCase):
             setattr(producer, name, stand_in)
         return kit
 
-    def test_the_agent_options_never_ask_and_allow_no_write_tool(self):
+    def test_the_agent_options_never_ask_and_allow_no_write_tool_but_a_decision_log_edit(self):
         self.engine()
         options = producer.agent_options()
         self.assertEqual(options["permission_mode"], "dontAsk")
@@ -379,8 +394,14 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(options["env"], {producer.RUN_MARK: "1"})
         self.assertTrue(os.path.isdir(options["cwd"]))
         allowed = options["allowed_tools"]
-        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], [])
+        # The 1 file a run may edit is a decision log, to file a ruling JP states (issue 113).
+        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/code-orrery/**/docs/DECISIONS.md)"])
         self.assertEqual([tool for tool in allowed if tool in ("Bash", "PowerShell")], [])
+        # On JP's word a run starts a session, files a ruling through a pull request and cuts a video into stills (issue 113).
+        for tool in ("Bash(py -3.13 -m studio_jobs.producer start:*)", "Bash(gh pr " + "create:*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
+            self.assertIn(tool, allowed)
+        for words in ("studio_jobs.producer start <owner>/<name>", "worktree add -b ruling-", "--base working", "-frames:v 12", "Read a picture by its path"):
+            self.assertIn(words, told)
         self.assertNotIn("model", options)
 
     def test_the_role_is_the_body_of_the_definition_file(self):

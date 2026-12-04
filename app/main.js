@@ -84,8 +84,9 @@ async function start() {
   });
   window.setMenu(null);
   // The window shows the service's page and its own offline page and nothing else: a link elsewhere opens in the browser, and no page opens a window.
+  // The shell loads the offline page itself, so no navigation goes to a file: address; a file dropped where the page does not take it would replace the chat page, and is refused (issue 113).
   window.webContents.on("will-navigate", (event, url) => {
-    if (new URL(url).origin !== ORIGIN && !url.startsWith("file:")) {
+    if (new URL(url).origin !== ORIGIN) {
       event.preventDefault();
       if (/^https?:/.test(url)) shell.openExternal(url);
     }

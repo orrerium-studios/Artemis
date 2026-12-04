@@ -105,6 +105,36 @@ $("form").addEventListener("submit", event => {
 });
 $("q").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); } });
 $("fresh").addEventListener("click", () => send("/new").then(load));
+// A file dropped anywhere on the window puts its full path in the message box; a pasted picture is saved to the work folder and its path is put in the message (issue 113).
+function addPath(path) {
+  const box = $("q"), start = box.selectionStart, end = box.selectionEnd;
+  const before = box.value.slice(0, start), after = box.value.slice(end);
+  const piece = (before && !/\s$/.test(before) ? " " : "") + '"' + path + '"' + (after && !/^\s/.test(after) ? " " : "");
+  box.value = before + piece + after;
+  box.selectionStart = box.selectionEnd = (before + piece).length;
+  box.focus();
+}
+async function upload(picture) {
+  const reply = await fetch("/paste", { method: "POST", headers: { "Content-Type": picture.type }, body: picture });
+  const text = await reply.text();
+  if (reply.ok) addPath(text); else $("meta").textContent = text;
+}
+document.addEventListener("dragover", event => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; });
+document.addEventListener("drop", event => {
+  event.preventDefault();
+  if (view !== "talk") show("talk");
+  for (const file of event.dataTransfer.files) {
+    const path = window.shell && window.shell.pathOf ? window.shell.pathOf(file) : "";
+    if (path) addPath(path); else if (file.type.startsWith("image/")) upload(file);
+  }
+});
+document.addEventListener("paste", event => {
+  const pictures = [...event.clipboardData.items].filter(item => item.kind === "file" && item.type.startsWith("image/"));
+  if (!pictures.length) return;
+  event.preventDefault();
+  if (view !== "talk") show("talk");
+  for (const item of pictures) upload(item.getAsFile());
+});
 $("settings-form").addEventListener("submit", async event => {
   event.preventDefault();
   const fields = Object.fromEntries(new FormData(event.target));
