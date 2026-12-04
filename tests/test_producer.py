@@ -787,5 +787,82 @@ class ProducerCase(unittest.TestCase):
         self.assertTrue(report.startswith("# Plans\nStage 1: COMPLETE\n# Stale\nNothing is stale.\n# What changed"), report)
 
 
+class NoConsoleWindowCase(unittest.TestCase):
+    # The service runs windowless under pythonw.exe, so every console program it starts opens a visible window unless it is started with CREATE_NO_WINDOW (Microsoft, Process Creation Flags; issue 107).
+    CALLS = ("run", "Popen", "call", "check_call", "check_output")
+    # The calls that open a window on purpose: the terminal of the start of day, the weekly audit's own console, and the window app.
+    ON_PURPOSE = {("jobs.py", "open_studio"), ("jobs.py", "weekly_audit"), ("producer.py", "window")}
+
+    def test_every_child_process_in_the_source_starts_with_no_window(self):
+        import ast
+        missing = []
+        for name in ("producer.py", "jobs.py"):
+            path = os.path.join(HERE, "..", "src", "studio_jobs", name)
+            tree = ast.parse(open(path, encoding="utf-8").read())
+            for function in ast.walk(tree):
+                if not isinstance(function, ast.FunctionDef) or (name, function.name) in self.ON_PURPOSE:
+                    continue
+                for call in ast.walk(function):
+                    target = call.func if isinstance(call, ast.Call) else None
+                    if not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)):
+                        continue
+                    if (target.value.id, target.attr) in (("os", "system"), ("os", "startfile"), ("asyncio", "create_subprocess_exec"), ("asyncio", "create_subprocess_shell")):
+                        missing.append(f"{name}:{call.lineno} {target.value.id}.{target.attr}")
+                    elif target.value.id == "subprocess" and target.attr in self.CALLS:
+                        flags = [keyword.value for keyword in call.keywords if keyword.arg == "creationflags"]
+                        if not flags or "NO_WINDOW" not in ast.unparse(flags[0]):
+                            missing.append(f"{name}:{call.lineno} subprocess.{target.attr}")
+        self.assertEqual(missing, [], "child processes started without NO_WINDOW")
+
+    @unittest.skipUnless(sys.platform == "win32", "CREATE_NO_WINDOW exists on Windows only")
+    def test_the_named_places_pass_create_no_window_when_they_run(self):
+        import subprocess
+        started = []
+
+        def fake_run(args, **kwargs):
+            started.append((args, kwargs.get("creationflags", 0)))
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.addCleanup(setattr, subprocess, "run", subprocess.run)
+        subprocess.run = fake_run
+        producer.git_out("C:/", "status")
+        producer.gh_json("pr", "list")
+        try:
+            producer.assistant()
+        except Exception:
+            pass
+        for name, stand_in in (("assistant", lambda: "tool"), ("sdk", lambda: types.SimpleNamespace(__version__="0"))):
+            self.addCleanup(setattr, producer, name, getattr(producer, name))
+            setattr(producer, name, stand_in)
+        producer.setup()
+        programs = [args[0] if args[0] != sys.executable else args[2] for args, _ in started]
+        self.assertEqual(programs[:3], ["git", "gh", "git"])
+        self.assertIn("pip", programs)
+        self.assertEqual([args for args, flags in started if not flags & subprocess.CREATE_NO_WINDOW], [])
+
+    @unittest.skipUnless(sys.platform == "win32", "CREATE_NO_WINDOW exists on Windows only")
+    def test_the_sdk_starts_its_command_line_with_no_window(self):
+        import asyncio
+        import subprocess
+        import unittest.mock
+        given = []
+
+        async def open_process(command, *, creationflags=0, **kwargs):
+            given.append(creationflags)
+            return command
+
+        anyio = types.SimpleNamespace(open_process=open_process)
+        self.addCleanup(setattr, producer, "assistant", producer.assistant)
+        producer.assistant = lambda: "tool"
+        with unittest.mock.patch.dict(sys.modules, {"tool_agent_sdk": types.SimpleNamespace(), "anyio": anyio}):
+            producer.sdk()
+            producer.sdk()
+            asyncio.run(anyio.open_process(["cli"], stdin=None))
+            asyncio.run(anyio.open_process(["cli"], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP))
+        # Loaded twice, the wrapper is applied once and keeps any flag the SDK gives.
+        self.assertTrue(anyio.open_process.windowless)
+        self.assertEqual(given, [subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
