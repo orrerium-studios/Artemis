@@ -1,0 +1,260 @@
+import contextlib
+import datetime
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+# Usage: py -3.13 tests/test_coordinator.py
+# Artemis as coordinator (issue 109) and its check on recommendations (issue 110), in a data folder of their own, with stand-ins for GitHub, git and the terminal, so no test starts a session.
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+sys.path.insert(0, HERE)
+from studio_jobs import coordinator, jobs, producer
+from test_producer import PICTURE, Runner
+
+GOOD = "I would fix it now under ITIL 4 Problem management, as studio-policy DECISIONS.md:180 sets."
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.patch(producer, "DATA", self.root)
+        self.patch(producer, "places", lambda project, folder=None: "")
+        self.patch(producer, "stale", lambda moment=None: [])
+        self.patch(producer, "plans", lambda: [])
+        mark = os.environ.pop(producer.RUN_MARK, None)
+        if mark:
+            self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
+
+    def patch(self, owner, name, value):
+        self.addCleanup(setattr, owner, name, getattr(owner, name))
+        setattr(owner, name, value)
+
+
+class RecommendationCase(Case):
+    def test_a_recommendation_naming_neither_is_refused(self):
+        self.assertEqual(coordinator.refused("What I would do: log it as a defect today (C104)."), ["What I would do: log it as a defect today (C104)."])
+
+    def test_a_recommendation_naming_only_one_is_refused(self):
+        self.assertEqual(len(coordinator.refused("I would fix it under ITIL 4 Problem management.")), 1)
+        self.assertEqual(len(coordinator.refused("I would fix it, as DECISIONS.md:180 sets.")), 1)
+
+    def test_a_recommendation_naming_both_in_the_same_sentence_passes(self):
+        self.assertEqual(coordinator.refused(GOOD), [])
+        self.assertEqual(coordinator.refused("I recommend the pull system (Anderson, Kanban, 2010) that row 177 rules."), [])
+
+    def test_the_standard_in_another_sentence_does_not_count(self):
+        self.assertEqual(len(coordinator.refused("Row 180 makes this a fix-now item under ITIL 4 Problem management. I would have it fixed that way.")), 1)
+
+    def test_a_statement_and_a_quote_of_jp_are_not_recommendations(self):
+        self.assertEqual(coordinator.refused('Version 1.24.1 is the last release. JP ruled "Artemis starts them (Recommended)".'), [])
+
+    def test_a_refused_sentence_is_taken_out_and_an_emptied_item_goes(self):
+        kept, gone = coordinator.strip_refused(f"## Drift\n- The runner is busy.\n  - What I would do: hold it.\n- {GOOD}\n")
+        self.assertEqual(gone, ["What I would do: hold it."])
+        self.assertNotIn("hold it", kept)
+        self.assertIn("The runner is busy.", kept)
+        self.assertIn(GOOD, kept)
+        self.assertNotRegex(kept, r"\n\s*-\s*\n")
+
+    def test_the_wake_keeps_no_refused_recommendation_in_the_picture_and_journals_it(self):
+        producer.wake("events", Runner(PICTURE + "\n## Drift from the plan\n- What I would do: log it today.\n"))
+        picture = producer.read_picture()
+        self.assertNotIn("log it today", picture)
+        self.assertIn("1 recommendation refused", picture)
+        refused = [entry for entry in producer.journal_tail(20) if entry.get("kind") == "refused"]
+        self.assertEqual(refused[0]["sentences"], ["What I would do: log it today."])
+
+    def test_an_answer_to_jp_is_held_to_the_same_check(self):
+        text = producer.ask("What next?", Runner(f"I would wait.\n{GOOD}"))
+        self.assertNotIn("I would wait.", text)
+        self.assertIn(GOOD, text)
+
+    def test_every_run_of_the_agent_is_told_the_rule(self):
+        self.patch(producer, "role", lambda: "role")
+        self.patch(producer, "assistant", lambda: "tool")
+        self.assertIn(producer.RECOMMEND, producer.agent_options()["system_prompt"]["append"])
+
+
+class MessageCase(Case):
+    def stop(self, session):
+        return producer.stop_message(json.dumps({"hook_event_name": "Stop", "session_id": session}))
+
+    def test_a_message_reaches_its_session_once_when_its_turn_ends(self):
+        coordinator.message("s1", "Pull request 112 merged; your group is next.")
+        self.assertEqual(self.stop("s2"), "")
+        handed = json.loads(self.stop("s1"))
+        self.assertEqual(handed["decision"], "block")
+        self.assertIn("Pull request 112 merged", handed["reason"])
+        self.assertEqual(self.stop("s1"), "")
+
+    def test_a_message_with_a_refused_recommendation_is_not_queued(self):
+        with self.assertRaises(ValueError):
+            coordinator.message("s1", "I would stop now.")
+        self.assertEqual(self.stop("s1"), "")
+
+    def test_a_hook_event_other_than_stop_delivers_nothing(self):
+        coordinator.message("s1", "Note.")
+        self.assertEqual(producer.stop_message(json.dumps({"hook_event_name": "SessionEnd", "session_id": "s1"})), "")
+
+
+class CoordinateCase(Case):
+    def setUp(self):
+        super().setUp()
+        self.merged, self.opened, self.made = [], [], []
+        self.steps = {"progress": [], "next": ["next: #121, #122 (defects)", "  #121 First defect", "  #122 Second defect"], "error": ""}
+        self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
+        self.patch(coordinator, "merged_groups", lambda slug, since: [pull for pull in self.merged if pull["mergedAt"] > since])
+        self.patch(coordinator, "shared_milestone", lambda slug, issues: None)
+        self.patch(coordinator, "project_name", lambda slug: "studio-operations")
+        self.patch(coordinator, "worktree", lambda repo, branch: self.made.append(branch) or f"{repo}-{branch}")
+
+    def look(self):
+        return coordinator.coordinate(["C:/code/studio-operations"], lambda slug: self.steps, lambda *args: self.opened.append(args))
+
+    def merge(self, number, at):
+        self.merged.append({"number": number, "mergedAt": at, "closingIssuesReferences": [{"number": 1}]})
+
+    def test_the_first_look_only_marks_the_repository(self):
+        self.merge(110, "2020-01-01T00:00:00Z")
+        self.assertEqual(self.look(), [])
+        self.assertIn("orrerium-studios/studio-operations", coordinator.read_ledger()["seen"])
+        self.assertEqual(self.opened, [])
+
+    def test_after_a_groups_merge_it_starts_the_next_groups_session_once(self):
+        coordinator.write_ledger({"seen": {"orrerium-studios/studio-operations": "2026-12-04T00:00:00Z"}, "started": []})
+        self.merge(120, "2026-12-04T01:00:00Z")
+        done = self.look()
+        entry = done[0]["started"]
+        self.assertEqual(entry["issues"], [121, 122])
+        self.assertEqual(entry["title"], "studio-operations: #121 First defect")
+        self.assertEqual(self.made, ["group-121"])
+        folder, name, session_id, prompt = self.opened[0]
+        self.assertEqual((name, session_id), (entry["title"], entry["session_id"]))
+        self.assertIn("claim --repo orrerium-studios/studio-operations --issue 121 122", prompt)
+        self.assertEqual(coordinator.read_ledger()["started"], [entry])
+        self.merge(123, "2026-12-04T02:00:00Z")
+        self.look()
+        self.assertEqual(len(self.opened), 1)
+
+    def test_no_session_starts_while_a_group_is_in_progress(self):
+        coordinator.write_ledger({"seen": {"orrerium-studios/studio-operations": "2026-12-04T00:00:00Z"}, "started": []})
+        self.steps = {"progress": ["#130 Work"], "next": [], "error": ""}
+        self.merge(120, "2026-12-04T01:00:00Z")
+        self.assertEqual(self.look()[0]["started"], None)
+        self.assertEqual(self.opened, [])
+
+    def test_a_merge_that_closed_no_issue_starts_nothing(self):
+        real = coordinator.merged_groups
+        self.patch(producer, "gh_json", lambda *words: [{"number": 5, "mergedAt": "2026-12-04T01:00:00Z", "closingIssuesReferences": []}])
+        self.assertEqual(real("orrerium-studios/studio-operations", "2026-12-04T00:00:00Z"), [])
+
+    def test_the_service_looks_once_per_interval(self):
+        looks = []
+        self.patch(coordinator, "coordinate", lambda: looks.append(1))
+        start = datetime.datetime(2026, 12, 4, 10).astimezone()
+        last = producer.look_over(None, start)
+        self.assertEqual(producer.look_over(last, start + datetime.timedelta(minutes=1)), last)
+        producer.look_over(last, start + datetime.timedelta(minutes=coordinator.SPEC["poll_minutes"]))
+        self.assertEqual(len(looks), 2)
+
+
+class StartCase(Case):
+    # The start on JP's word in the chat (issue 113), with stand-ins for GitHub, git, the claim and the terminal.
+    def setUp(self):
+        super().setUp()
+        self.calls, self.opened, self.made, self.claim_reply = [], [], [], (0, "Claimed: #140 of orrerium-studios/studio-operations is in progress.")
+        self.steps = {"progress": [], "next": [], "error": ""}
+        self.patch(jobs, "routine_repositories", lambda repos=None: ["C:/code/studio-operations"])
+        self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
+        self.patch(coordinator, "project_name", lambda slug: "studio-operations")
+        self.patch(coordinator, "worktree", lambda repo, branch: self.made.append(branch) or f"{repo}-{branch}")
+        self.patch(producer, "assistant", lambda: "tool")
+        self.patch(coordinator, "run_text", self.run_text)
+
+    def run_text(self, args, cwd=None, data=None):
+        self.calls.append((args, cwd, data))
+        if args[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/orrerium-studios/studio-operations/issues/140"
+        if "claim" in args:
+            return self.claim_reply
+        return 0, ""
+
+    def start(self, title="Build the thing", body="What it is."):
+        return coordinator.open_and_start("orrerium-studios/studio-operations", title, body, lambda *args: self.opened.append(args), lambda slug: self.steps)
+
+    def test_jps_word_opens_the_issue_claims_it_from_its_worktree_and_opens_the_session(self):
+        entry = self.start()
+        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([140], "studio-operations: #140 Build the thing", "group-140"))
+        created, claimed = self.calls
+        self.assertEqual(created[0][-4:], ["--title", "Build the thing", "--body-file", "-"])
+        self.assertEqual(created[2], "What it is.")
+        self.assertEqual(claimed[0][-5:], ["claim", "--repo", "orrerium-studios/studio-operations", "--issue", "140"])
+        self.assertEqual(claimed[1], "C:/code/studio-operations-group-140")
+        folder, name, session_id, prompt = self.opened[0]
+        self.assertEqual((folder, name, session_id), (claimed[1], entry["title"], entry["session_id"]))
+        self.assertIn("claimed it from this worktree", prompt)
+        self.assertEqual(coordinator.read_ledger()["started"], [entry])
+
+    def test_an_issue_whose_claim_fails_is_closed_and_no_session_opens(self):
+        self.claim_reply = (1, "Not claimed: #139 in progress.")
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.assertEqual(self.calls[-1][0][:4], ["gh", "issue", "close", "140"])
+        self.assertEqual((self.opened, coordinator.read_ledger()["started"]), ([], []))
+
+    def test_nothing_reaches_github_while_a_group_is_in_progress_or_when_it_names_the_assistant(self):
+        self.steps = {"progress": ["#139 Work"], "next": [], "error": ""}
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.steps = {"progress": [], "next": [], "error": ""}
+        with self.assertRaises(ValueError):
+            self.start(body="Ask the Tool to build it.")
+        with self.assertRaises(RuntimeError):
+            coordinator.open_and_start("orrerium-studios/elsewhere", "A", "B", lambda *args: None, lambda slug: self.steps)
+        self.assertEqual((self.calls, self.opened), ([], []))
+
+    def test_the_command_line_starts_it_and_says_where(self):
+        self.patch(coordinator, "open_and_start", lambda slug, title, body: {"title": f"studio-operations: #140 {title}", "session_id": "id-1", "folder": "C:/w", "branch": "group-140", "body": body})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            producer.main(["start", "orrerium-studios/studio-operations", "Build it", "What", "it is."])
+        self.assertEqual(out.getvalue().strip(), "Started: studio-operations: #140 Build it, session id-1, in C:/w on group-140.")
+
+
+class TitleCase(Case):
+    def test_a_group_is_titled_by_its_first_issue_or_its_milestone(self):
+        self.patch(coordinator, "project_name", lambda slug: "ProjectBeam")
+        self.assertEqual(coordinator.title("o/projectbeam", [(7, "Fix it")]), "ProjectBeam: #7 Fix it")
+        self.assertEqual(coordinator.title("o/projectbeam", [(7, "A"), (8, "B")], (3, "Group #7")), "ProjectBeam: Milestone 3 Group #7")
+
+    def test_the_name_comes_from_the_session_titles_list(self):
+        hooks = os.path.join(self.root, "policy", "git-hooks")
+        os.makedirs(os.path.join(self.root, "policy", "hooks"))
+        with open(os.path.join(self.root, "policy", "hooks", "session_titles.json"), "w", encoding="utf-8") as f:
+            json.dump({"projects": {"ProjectBeam": ["ProjectBeam"], "project-glass-spear": ["project-glass-spear", "Glass Spear"]}}, f)
+        self.patch(jobs, "HOOKS", hooks)
+        self.assertEqual(coordinator.project_name("orrerium-studios/projectbeam"), "ProjectBeam")
+        with self.assertRaises(RuntimeError):
+            coordinator.project_name("orrerium-studios/unlisted")
+
+    def test_the_next_group_is_read_from_open_steps(self):
+        self.assertEqual(coordinator.next_group(["next: #4 (new work)", "  #4 Build it", "passed over: #5 X, blocked by #4"]), [(4, "Build it")])
+        self.assertEqual(coordinator.next_group(["next: none (no issue is waiting)"]), [])
+
+    def test_the_session_opens_under_its_recorded_id_with_no_console_window(self):
+        started = []
+        self.patch(subprocess, "Popen", lambda args, **kwargs: started.append((args, kwargs)))
+        self.patch(jobs, "LOCAL", {"terminal": "wt.exe", "assistant": "tool.exe"})
+        args = coordinator.launch("C:/w", "studio-operations: #1 A", "id-1", "Claim it.")
+        self.assertEqual(args[args.index("--session-id") + 1], "id-1")
+        self.assertEqual(args[args.index("--name") + 1], "studio-operations: #1 A")
+        self.assertEqual(started[0][1]["creationflags"], coordinator.NO_WINDOW)
+
+
+if __name__ == "__main__":
+    unittest.main()

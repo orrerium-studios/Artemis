@@ -1,0 +1,35 @@
+{
+  "name": "associate-producer-window",
+  "version": "1.0.0",
+  "description": "The associate producer's window: a desktop shell around the page its service serves on this PC.",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win dir --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "OrreriumStudios.AssociateProducer",
+    "productName": "Artemis",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "offline.html",
+      "assets/icon.ico"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": true
+    },
+    "electronLanguages": [
+      "en-US"
+    ]
+  }
+}
