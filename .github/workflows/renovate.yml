@@ -1,0 +1,45 @@
+name: renovate
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: [self-hosted, artemis-build]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: C:/PROGRA~1/Git/bin/bash.exe --noprofile --norc -eo pipefail {0}
+        working-directory: config
+    env:
+      COPIER_VERSION: 9.19.1
+      RENOVATE_VERSION: 44.264.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: config
+      - name: Copier
+        run: |
+          py -3.12 -m venv "$RUNNER_TEMP/copier"
+          "$RUNNER_TEMP/copier/Scripts/python.exe" -m pip install --disable-pip-version-check "copier==$COPIER_VERSION"
+          echo "$RUNNER_TEMP/copier/Scripts" >> "$GITHUB_PATH"
+      - name: Renovate
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: npm install --prefix "$RUNNER_TEMP/renovate" --no-audit --no-fund --no-save "renovate@$RENOVATE_VERSION"
+      - name: Template update
+        env:
+          RENOVATE_CONFIG_FILE: .github/renovate-global.json
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
+          LOG_LEVEL: debug
+        run: |
+          copier --version
+          "$RUNNER_TEMP/renovate/node_modules/.bin/renovate"

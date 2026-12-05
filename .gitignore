@@ -1,0 +1,26 @@
+# Blender and tool backups
+*.blend1
+*.blend2
+__pycache__/
+*.pyc
+# Local scratch and logs
+*.log
+.lineup_lock
+# The dispatcher's lock and per-run state
+.backlog.lock
+.release.lock
+.merge.lock
+gate/release_queue.json
+gate/run_state.json
+gate/schedule.json
+gate/stall_log.json
+gate/flaky_tests.json
+gate/status_seen.local.json
+gate/dispatch_*.json
+gate/locked_*.json
+# Editors
+.vscode/
+.idea/
+# OS
+Thumbs.db
+.DS_Store

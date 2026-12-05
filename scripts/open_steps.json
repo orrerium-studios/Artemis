@@ -1,0 +1,10 @@
+{
+ "owner_login": "kindaginga",
+ "session_login": "wren626",
+ "in_progress_limit": 1,
+ "defect_label": "bug",
+ "group_milestone": "Group #{number}",
+ "group_description": "The issues 1 session works as a group in 1 pull request that closes each of them (scripts/open_steps.py).",
+ "due_label_prefix": "due ",
+ "note": "owner_login: the account an issue is assigned to when only JP can do the step; such an issue holds no place. session_login: the account the sessions on the PC are signed in to GitHub as; an open issue assigned to it is in progress. in_progress_limit: how many groups of 1 repository may be in progress at once. defect_label: the GitHub label that marks an issue as a defect, taken before new work. group_milestone: the title of the milestone that marks the issues of 1 claim as 1 group, with the group's lowest issue number in place of {number}. group_description: the description that milestone gets. due_label_prefix: the start of the GitHub labels that order the owner's issues by when each decision is due, as <prefix><stage number>: <stage name>; list shows the owner's issues of the lowest stage that has an open one, every issue without such a label, and a count of the rest per later stage."
+}

@@ -1,0 +1,9 @@
+{
+ "note": "Read by scripts/changed_files.py for the job `changes` of the workflows ci and build. `records` lists the paths that are records: a pull request that changes only such files skips the jobs build and test, and their required checks report passed. Every other file is code, content, a workflow or a build file, and runs them, as does every push to working and main. In a pattern, ** is any run of characters, * any run without a slash, and ? 1 character that is not a slash. List a path here only when no test and no build reads it; the structure check still runs on a change of records alone. A file under .github, scripts/changed_files.py and this file are never records, whatever is listed.",
+ "records": [
+  "*.md",
+  "docs/**",
+  "review/**",
+  "approved/**"
+ ]
+}

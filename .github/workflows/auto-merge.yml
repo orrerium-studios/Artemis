@@ -1,0 +1,30 @@
+name: auto-merge
+# Turns on auto-merge with a merge commit for each pull request that is not a draft as it opens, so it merges once its required checks pass (studio-policy docs/DECISIONS.md:185; GitHub documentation, "Automatically merging a pull request"; project-template issue 80). It acts with the ship App's token, so the merge starts the next workflows. A release pull request from release/<version> is left to ship, which tags the release as it merges.
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+permissions:
+  contents: read
+jobs:
+  auto-merge:
+    if: ${{ github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'release/') }}
+    runs-on: [self-hosted, artemis-build]
+    timeout-minutes: 5
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SHIP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SHIP_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Turn on auto-merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --merge "$PULL_REQUEST"
+

@@ -1,0 +1,56 @@
+name: ship
+# Ships the next release once working passes every check main requires (JP, 2026-11-30, studio-policy docs/DECISIONS.md:154); scripts/ship.py takes 1 step per run, and its merges and pull requests start the next runs because it acts with the ship App's token (project-template issue 73).
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers]
+    workflows:
+      - ci
+    types:
+      - completed
+    branches:
+      - working
+      - main
+      # The release pull request's own runs, from the branch release/<version> (project-template issue 77).
+      - release/**
+  # The schedule resumes a step no event started, such as one after a run that failed (reconciliation loop, Kubernetes controller pattern).
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ship
+  cancel-in-progress: false
+jobs:
+  ship:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    runs-on: [self-hosted, artemis-build]
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      checks: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: working
+          persist-credentials: false
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SHIP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SHIP_APP_PRIVATE_KEY }}
+          permission-actions: write
+          permission-checks: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - name: Ship the next release
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python -I scripts/ship.py

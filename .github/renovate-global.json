@@ -1,0 +1,8 @@
+{
+ "platform": "github",
+ "onboarding": false,
+ "requireConfig": "optional",
+ "enabledManagers": ["copier"],
+ "baseBranchPatterns": ["working"],
+ "gitAuthor": "wren626 <356040702+wren626@users.noreply.github.com>"
+}
