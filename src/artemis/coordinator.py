@@ -5,12 +5,12 @@ import re
 import subprocess
 import uuid
 
-# Usage: py -3.13 -m studio_jobs.producer coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text>
+# Usage: py -3.13 -m artemis coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text>
 # Artemis as JP's coordinator (studio-policy docs/DECISIONS.md:176 and :177; issues 109 and 110): after a group's pull request merges, Artemis alone
 # starts the session for that repository's next group, and it can message a working session. This is the service delivery manager role of the
 # Kanban Method (Anderson, Kanban, 2010): one role pulls the next item when capacity frees. Every recommendation Artemis gives names, in the same
 # sentence, the industry standard it comes from and the decision log row it rests on (C16); `refused` names each one that does not.
-from studio_jobs import producer
+from artemis import producer
 
 SPEC = producer.AUDIT["coordinator"]
 NO_WINDOW = producer.NO_WINDOW
@@ -234,6 +234,26 @@ def open_and_start(slug, issue_title, body, opener=None, steps=None):
         "Start and propose no other session (C29)."
     )
     entry = record_and_launch(slug, issues, title(slug, issues), folder, branch, prompt, opener)
+    producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
+    return entry
+
+
+def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
+    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", no group of the repository may be in progress (C27), and the session claims them at once from its worktree (C28), as the next group's session does.
+    from studio_jobs import jobs
+    found = (steps or jobs.open_steps)(slug)
+    if found.get("error") or found.get("progress"):
+        raise RuntimeError(f"Not started: {found.get('error') or 'a group of ' + slug + ' is in progress'}, and 1 group is in progress per repository (C27).")
+    issues = []
+    for number in numbers:
+        held = (viewer or (lambda n: producer.gh_json("issue", "view", str(n), "--repo", slug, "--json", "number,title,state,labels")))(number)
+        if not isinstance(held, dict) or held.get("state") != "OPEN":
+            raise RuntimeError(f"Not started: #{number} of {slug} is not an open issue.")
+        if "do" not in [label.get("name", "").lower() for label in held.get("labels", [])]:
+            raise RuntimeError(f"Not started: #{number} of {slug} is not decided \"do\" (C130).")
+        issues.append((number, held["title"]))
+    title(slug, issues)  # A repository with no name in the session titles list stops here, before anything changes (C129).
+    entry = start(repository_of(slug), slug, issues, opener)
     producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
     return entry
 

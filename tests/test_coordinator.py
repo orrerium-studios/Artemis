@@ -13,7 +13,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 sys.path.insert(0, HERE)
-from studio_jobs import coordinator, jobs, producer
+from artemis import coordinator, producer
+from studio_jobs import jobs
 from test_producer import PICTURE, Runner
 
 GOOD = "I would fix it now under ITIL 4 Problem management, as studio-policy DECISIONS.md:180 sets."
@@ -224,6 +225,45 @@ class StartCase(Case):
         with contextlib.redirect_stdout(out):
             producer.main(["start", "orrerium-studios/studio-operations", "Build it", "What", "it is."])
         self.assertEqual(out.getvalue().strip(), "Started: studio-operations: #140 Build it, session id-1, in C:/w on group-140.")
+
+
+class StartExistingCase(StartCase):
+    # The start of issues that already exist and that JP decided "do" (JP, 2026-12-05: his start through Artemis for studio-policy #181).
+    def setUp(self):
+        super().setUp()
+        self.patch(coordinator, "shared_milestone", lambda slug, issues: None)
+        self.issues = {181: {"state": "OPEN", "title": "Point the checks at Artemis", "labels": [{"name": "do"}]}}
+
+    def begin(self, *numbers):
+        return coordinator.start_existing("orrerium-studios/studio-operations", list(numbers), lambda *args: self.opened.append(args), lambda slug: self.steps, lambda number: self.issues.get(number, {}))
+
+    def test_an_issue_that_exists_starts_its_session_which_claims_it_and_no_issue_is_opened(self):
+        entry = self.begin(181)
+        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([181], "studio-operations: #181 Point the checks at Artemis", "group-181"))
+        self.assertEqual([call for call in self.calls if call[0][:3] == ["gh", "issue", "create"]], [])
+        folder, name, session_id, prompt = self.opened[0]
+        self.assertIn("claim --repo orrerium-studios/studio-operations --issue 181", prompt)
+        self.assertEqual(coordinator.read_ledger()["started"], [entry])
+
+    def test_an_issue_not_decided_do_closed_or_missing_starts_nothing(self):
+        self.issues[182] = {"state": "OPEN", "title": "Undecided", "labels": []}
+        self.issues[183] = {"state": "CLOSED", "title": "Done", "labels": [{"name": "do"}]}
+        for number, word in ((182, "decided"), (183, "open"), (184, "open")):
+            with self.assertRaisesRegex(RuntimeError, word):
+                self.begin(number)
+        self.steps = {"progress": ["#139 Work"], "next": [], "error": ""}
+        with self.assertRaisesRegex(RuntimeError, "in progress"):
+            self.begin(181)
+        self.assertEqual((self.opened, coordinator.read_ledger()["started"]), ([], []))
+
+    def test_the_command_line_takes_issue_numbers(self):
+        seen = []
+        self.patch(coordinator, "start_existing", lambda slug, numbers: seen.append((slug, numbers)) or {"title": "studio-policy: #181 A", "session_id": "id-2", "folder": "C:/w", "branch": "group-181"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            producer.main(["start", "orrerium-studios/studio-policy", "#181", "#182"])
+        self.assertEqual(seen, [("orrerium-studios/studio-policy", [181, 182])])
+        self.assertEqual(out.getvalue().strip(), "Started: studio-policy: #181 A, session id-2, in C:/w on group-181.")
 
 
 class TitleCase(Case):

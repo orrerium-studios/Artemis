@@ -4,6 +4,7 @@ import dataclasses
 import datetime
 import html
 import importlib
+import importlib.util
 import json
 import os
 import re
@@ -16,16 +17,35 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text> | status | setup | window
+# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
-from studio_jobs import producer_store
+from artemis import producer_store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AUDIT = json.load(open(os.path.join(HERE, "studio_audit.json"), encoding="utf-8"))
+# The studio's settings come from the installed studio-operations package; Artemis's own, `producer` and `coordinator`, from artemis.json beside this file.
+AUDIT = {**json.load(open(os.path.join(os.path.dirname(importlib.util.find_spec("studio_jobs").origin), "studio_audit.json"), encoding="utf-8")), **json.load(open(os.path.join(HERE, "artemis.json"), encoding="utf-8"))}
 CONFIG = AUDIT["producer"]
-DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
+# Artemis's data folder, 1 folder per app under the company folder (JP, 2026-12-04, Artemis `docs/DECISIONS.md`); the folder of studio-operations 1.26.0 and earlier is moved here once.
+OLD_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
+NEW_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "Artemis")
+
+
+def data_folder(old=None, new=None):
+    # Moves the old data folder to the new place when only the old one exists, and keeps using the old one while a running program holds a file in it.
+    old, new = old or OLD_DATA, new or NEW_DATA
+    if os.path.isdir(old) and not os.path.exists(new):
+        try:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.replace(old, new)
+        except OSError:
+            return old
+    return new
+
+
+# Loading this module never moves a folder: until the service's first start has moved the old folder, every program keeps using it.
+DATA = NEW_DATA if os.path.isdir(NEW_DATA) or not os.path.isdir(OLD_DATA) else OLD_DATA
 # The hook events that are worth a line of the journal, and the text a session's brief opens with.
 # A console program started without this flag opens a console window of its own when the parent has none, as the service under pythonw.exe has none (Microsoft, Process Creation Flags; issue 107).
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -232,12 +252,12 @@ COMMANDS = (
     "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. A command that holds `cd`, `&&`, `;`, a pipe, a loop, a redirect or a script is refused, and so is PowerShell for anything but the 2 jobs. "
     "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch, worktree list, ls-tree, diff, fetch; commit, push and worktree add only to file a ruling as below; never merge, reset, switch or change another branch), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
     "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form. "
-    "To tell a working session something, use `py -3.13 -m studio_jobs.producer message <session id> <text>`; it reaches the session when its turn ends."
+    "To tell a working session something, use `py -3.13 -m artemis message <session id> <text>`; it reaches the session when its turn ends."
 )
 # What Artemis does on JP's word in the chat (issue 113): it starts the session for a piece of work he names, files a ruling he states, and reads the pictures and videos he drops.
 ON_HIS_WORD = (
     "On JP's word in the chat, and only then: "
-    "to start the session for a piece of work he names, run `py -3.13 -m studio_jobs.producer start <owner>/<name> \"<issue title>\" \"<issue body>\"`, which opens its issue, cuts its worktree, claims the issue from it at once and opens the session titled as C129 sets, in 1 command (C29, C130). You start a session no other way, and you never stop one. "
+    "to start the session for a piece of work he names, run `py -3.13 -m artemis start <owner>/<name> \"<issue title>\" \"<issue body>\"`, which opens its issue, cuts its worktree, claims the issue from it at once and opens the session titled as C129 sets, in 1 command (C29, C130); for issues that already exist and that he decided \"do\", run `py -3.13 -m artemis start <owner>/<name> #<number> [#<number> ...]`, which starts their session and has it claim them at once (C27, C28), and opens no issue. You start a session no other way, and you never stop one. "
     "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (studio-policy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<checkout>-ruling-<yyyy-mm-dd>-<word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
     "A path in his message is a file he dropped or pasted: Read a picture by its path. For a video, `ffprobe \"<path>\"` gives its length; `ffmpeg -i \"<path>\" -vf fps=1/<seconds> -frames:v 12 \"<name>-%03d.png\"` cuts it into at most 12 stills in your work folder, and you Read each still."
 )
@@ -250,7 +270,7 @@ RECOMMEND = (
 
 def held_to_standard(text, kind):
     # The text with each recommendation that names no industry standard and no decision log row taken out, journaled with the run's kind (issue 110).
-    from studio_jobs import coordinator
+    from artemis import coordinator
     kept, gone = coordinator.strip_refused(text)
     if gone:
         journal([{"at": stamp(), "kind": "refused", "of": kind, "sentences": gone}])
@@ -443,7 +463,7 @@ def sdk():
         anyio.open_process = windowless(anyio.open_process)
         return kit
     except ImportError:
-        raise RuntimeError("the Agent SDK is not installed; run: py -3.13 -m studio_jobs.producer setup") from None
+        raise RuntimeError("the Agent SDK is not installed; run: py -3.13 -m artemis setup") from None
 
 
 def setup():
@@ -702,8 +722,8 @@ LOCK = threading.Lock()
 
 
 UI = os.path.join(HERE, "producer_ui")
-# What JP sets in the window's settings view, each with its bounds; a value he has not set is the one in studio_audit.json.
-SETTINGS = {"model": None, "effort": ("", "low", "medium", "high"), "event_pause_minutes": (1, 1440), "timer_minutes": (0, 1440), "nightly_hour": (0, 23)}
+# What JP sets in the window's settings view, each with its bounds; a value he has not set is the one in artemis.json.
+SETTINGS = {"model": None, "effort": ("", *CONFIG["efforts"]), "event_pause_minutes": (1, 1440), "timer_minutes": (0, 1440), "nightly_hour": (0, 23)}
 
 
 def page():
@@ -882,7 +902,8 @@ def site(runner=None):
 
     async def set_(request):
         if request.method == "GET":
-            return JSONResponse(await run_in_threadpool(settings), headers=fresh)
+            # The page builds its lists from the choices: the models by their exact IDs and the effort levels, from artemis.json.
+            return JSONResponse({**await run_in_threadpool(settings), "choices": {"models": CONFIG["models"], "efforts": CONFIG["efforts"]}}, headers=fresh)
         problem = await run_in_threadpool(set_settings, await form(request))
         return PlainTextResponse(problem, 400) if problem else PlainTextResponse("Saved. It holds from the next wake and the next message.")
 
@@ -1005,7 +1026,7 @@ def service(runner=None, rounds=None, pause=None):
 
 def look_over(looked, moment=None):
     # Runs the coordinator's look over the repositories once its interval has passed since the last, and returns when it last looked; a look that fails is journaled and the service goes on.
-    from studio_jobs import coordinator
+    from artemis import coordinator
     moment = moment or now()
     if looked and (moment - looked).total_seconds() < coordinator.SPEC["poll_minutes"] * 60:
         return looked
@@ -1028,13 +1049,13 @@ def window():
     # Opens the associate producer's window: the app each release installs under the user's programs, started through the folder that always names the newest version.
     exe = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", TITLE, "current", TITLE + ".exe")
     if not os.path.isfile(exe):
-        sys.exit(f"{exe} is missing: the window app is installed by a release of studio-operations 1.21.0 or later.")
+        sys.exit(f"{exe} is missing: the window app is installed by a release of Artemis.")
     subprocess.Popen([exe], close_fds=True, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
 
 def stop_message(text):
     # What the Stop hook prints for a session Artemis messaged: the decision that keeps the session going with the messages as its reason, delivered once; "" for any other hook event or session.
-    from studio_jobs import coordinator
+    from artemis import coordinator
     try:
         given = json.loads(text) if text.strip() else {}
     except ValueError:
@@ -1055,17 +1076,25 @@ def main(args=None):
         if handed:
             print(handed)
     elif job == "coordinate":
-        from studio_jobs import coordinator
+        from artemis import coordinator
         print(json.dumps(coordinator.coordinate(), indent=1, default=str))
+    elif job == "start" and len(args) > 2 and all(re.fullmatch(r"#\d+", one) for one in args[2:]):
+        # Issues that already exist, by their numbers: `start <owner>/<name> #<number> [#<number> ...]`.
+        from artemis import coordinator
+        try:
+            entry = coordinator.start_existing(args[1], [int(one[1:]) for one in args[2:]])
+        except (RuntimeError, ValueError) as error:
+            sys.exit(str(error))
+        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
     elif job == "start" and len(args) > 3:
-        from studio_jobs import coordinator
+        from artemis import coordinator
         try:
             entry = coordinator.open_and_start(args[1], args[2], " ".join(args[3:]))
         except (RuntimeError, ValueError) as error:
             sys.exit(str(error))
         print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
     elif job == "message" and len(args) > 2:
-        from studio_jobs import coordinator
+        from artemis import coordinator
         try:
             print(f"Queued: {coordinator.message(args[1], ' '.join(args[2:]))} waiting for {args[1]}.")
         except ValueError as error:
@@ -1084,6 +1113,9 @@ def main(args=None):
     elif job == "ask":
         print(ask(" ".join(args[1:])))
     elif job == "service":
+        # Only the service moves the data folder, at its start, once the install has stopped the service of studio-operations.
+        global DATA
+        DATA = data_folder()
         service()
     elif job == "status":
         print(status())
@@ -1092,7 +1124,7 @@ def main(args=None):
     elif job == "window":
         window()
     else:
-        sys.exit("Usage: py -3.13 -m studio_jobs.producer service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text> | status | setup | window")
+        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window")
 
 
 if __name__ == "__main__":

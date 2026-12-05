@@ -81,6 +81,11 @@ async function loadActivity() {
 
 async function loadSettings() {
   const s = await (await fetch("/settings")).json();
+  // Each model by its name and exact ID, and each effort level, from the service; the first option of each list is the default.
+  $("model").length = 1;
+  for (const m of s.choices.models) $("model").add(new Option(m.name + " (" + m.id + ")", m.id));
+  $("effort").length = 1;
+  for (const e of s.choices.efforts) $("effort").add(new Option(e, e));
   const known = [...$("model").options].some(option => option.value === s.model);
   $("model").value = known ? s.model : "";
   $("model-other").value = known ? "" : s.model;

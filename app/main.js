@@ -56,7 +56,7 @@ function startService() {
   // Starts the service the way sign-in does, through its scheduled task; where the task is missing, as a process of its own that outlives this window.
   if (process.env.ARTEMIS_URL) return;
   execFile("schtasks.exe", ["/run", "/tn", TASK], { windowsHide: true }, error => {
-    if (error) spawn("pyw.exe", ["-3.13", "-m", "studio_jobs.producer", "service"], { detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
+    if (error) spawn("pyw.exe", ["-3.13", "-m", "artemis", "service"], { detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
   });
 }
 

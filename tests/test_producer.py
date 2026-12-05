@@ -14,7 +14,7 @@ import urllib.request
 # Runs the associate producer program in a data folder of its own, with a stand-in for the agent run, so no test starts a model.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from studio_jobs import producer, producer_store
+from artemis import producer, producer_store
 
 PICTURE = "# Studio\n- ProjectBeam: active (studio record line 11)\n\n# ProjectBeam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n\n# studio-operations\n## Where it stands\n- Version 1.15.0\n\n# Questions for JP\n- Which place is the game?\n"
 
@@ -372,7 +372,7 @@ class ProducerCase(unittest.TestCase):
 
         def sdk():
             if missing:
-                raise RuntimeError("the Agent SDK is not installed; run: py -3.13 -m studio_jobs.producer setup")
+                raise RuntimeError("the Agent SDK is not installed; run: py -3.13 -m artemis setup")
             return kit
 
         for name, stand_in in (("assistant", lambda: "tool"), ("role", lambda: "You are the associate producer."), ("sdk", sdk)):
@@ -398,9 +398,9 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/code-orrery/**/docs/DECISIONS.md)"])
         self.assertEqual([tool for tool in allowed if tool in ("Bash", "PowerShell")], [])
         # On JP's word a run starts a session, files a ruling through a pull request and cuts a video into stills (issue 113).
-        for tool in ("Bash(py -3.13 -m studio_jobs.producer start:*)", "Bash(gh pr " + "create:*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
+        for tool in ("Bash(py -3.13 -m artemis start:*)", "Bash(gh pr " + "create:*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
             self.assertIn(tool, allowed)
-        for words in ("studio_jobs.producer start <owner>/<name>", "worktree add -b ruling-", "--base working", "-frames:v 12", "Read a picture by its path"):
+        for words in ("artemis start <owner>/<name>", "worktree add -b ruling-", "--base working", "-frames:v 12", "Read a picture by its path"):
             self.assertIn(words, told)
         self.assertNotIn("model", options)
 
@@ -436,7 +436,7 @@ class ProducerCase(unittest.TestCase):
     def test_a_wake_without_the_sdk_says_how_to_install_it_and_keeps_the_events(self):
         self.engine(missing=True)
         self.hook("Stop")
-        with self.assertRaisesRegex(RuntimeError, "studio_jobs.producer setup"):
+        with self.assertRaisesRegex(RuntimeError, "artemis setup"):
             producer.wake("events")
         self.assertEqual(len(producer.pending()), 1)
 
@@ -631,6 +631,10 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.settings()["nightly_hour"], 23)
         [entry] = [entry for entry in producer.journal_tail(10) if entry["kind"] == "settings"]
         self.assertEqual(entry["changed"]["model"], ["", "sonnet"])
+        # Every effort level the Agent SDK takes, and a model by its exact ID.
+        for level in ("xhigh", "max"):
+            self.assertEqual(producer.set_settings({**good, "effort": level, "model": "claude-opus-5-5"}), "")
+            self.assertEqual((producer.settings()["effort"], producer.settings()["model"]), (level, "claude-opus-5-5"))
 
     def test_the_activity_lists_each_run_with_its_cost_and_the_cost_of_each_day(self):
         producer.wake("events", Runner())
@@ -651,7 +655,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(style.headers["Content-Type"], "text/css; charset=utf-8")
         script = urllib.request.urlopen(base + "/ui/app.js", timeout=10)
         self.assertIn("EventSource", script.read().decode("utf-8"))
-        for name in ("index.html", "..%2Fstudio_audit.json"):
+        for name in ("index.html", "..%2Fartemis.json"):
             with self.assertRaises(urllib.error.HTTPError) as missing:
                 urllib.request.urlopen(base + "/ui/" + name, timeout=10)
             self.assertEqual(missing.exception.code, 404)
@@ -808,17 +812,64 @@ class ProducerCase(unittest.TestCase):
         self.assertTrue(report.startswith("# Plans\nStage 1: COMPLETE\n# Stale\nNothing is stale.\n# What changed"), report)
 
 
+class DataFolderCase(unittest.TestCase):
+    # Artemis's data moves from the folder of studio-operations to its own once (JP, 2026-12-04, docs/DECISIONS.md).
+    def test_the_old_folder_moves_to_the_new_place_when_only_it_exists(self):
+        with tempfile.TemporaryDirectory() as root:
+            old, new = os.path.join(root, "studio-operations", "producer"), os.path.join(root, "Artemis")
+            os.makedirs(old)
+            with open(os.path.join(old, "coordinator.json"), "w", encoding="utf-8") as handle:
+                handle.write("{}")
+            self.assertEqual(producer.data_folder(old, new), new)
+            self.assertTrue(os.path.isfile(os.path.join(new, "coordinator.json")))
+            self.assertFalse(os.path.exists(old))
+
+    def test_a_new_folder_that_exists_is_kept_and_the_old_one_left_alone(self):
+        with tempfile.TemporaryDirectory() as root:
+            old, new = os.path.join(root, "old"), os.path.join(root, "new")
+            os.makedirs(old)
+            os.makedirs(new)
+            self.assertEqual(producer.data_folder(old, new), new)
+            self.assertTrue(os.path.isdir(old))
+
+    def test_the_old_folder_stays_in_use_while_a_program_holds_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            old, new = os.path.join(root, "old"), os.path.join(root, "new")
+            os.makedirs(old)
+            held = open(os.path.join(old, "artemis.db"), "w", encoding="utf-8")
+            try:
+                self.assertEqual(producer.data_folder(old, new), old)
+            finally:
+                held.close()
+
+    def test_loading_the_module_moves_no_folder_and_uses_the_old_one_until_the_service_moves_it(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as root:
+            old = os.path.join(root, "OrreriumStudios", "studio-operations", "producer")
+            os.makedirs(old)
+            code = "import sys; sys.path.insert(0, sys.argv[1]); from artemis import producer; print(producer.DATA)"
+            seen = subprocess.run([sys.executable, "-c", code, os.path.join(HERE, "..", "src")], capture_output=True, text=True, env=dict(os.environ, LOCALAPPDATA=root))
+            self.assertEqual(seen.returncode, 0, seen.stderr)
+            self.assertEqual(os.path.normcase(seen.stdout.strip()), os.path.normcase(old))
+            self.assertTrue(os.path.isdir(old))
+            self.assertFalse(os.path.exists(os.path.join(root, "OrreriumStudios", "Artemis")))
+
+    def test_with_neither_folder_the_new_place_is_used(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(producer.data_folder(os.path.join(root, "old"), os.path.join(root, "new")), os.path.join(root, "new"))
+
+
 class NoConsoleWindowCase(unittest.TestCase):
     # The service runs windowless under pythonw.exe, so every console program it starts opens a visible window unless it is started with CREATE_NO_WINDOW (Microsoft, Process Creation Flags; issue 107).
     CALLS = ("run", "Popen", "call", "check_call", "check_output")
-    # The calls that open a window on purpose: the terminal of the start of day, the weekly audit's own console, and the window app.
-    ON_PURPOSE = {("jobs.py", "open_studio"), ("jobs.py", "weekly_audit"), ("producer.py", "window")}
+    # The call that opens a window on purpose: the window app. studio-operations checks its own jobs.py the same way.
+    ON_PURPOSE = {("producer.py", "window")}
 
     def test_every_child_process_in_the_source_starts_with_no_window(self):
         import ast
         missing = []
-        for name in ("producer.py", "jobs.py", "coordinator.py"):
-            path = os.path.join(HERE, "..", "src", "studio_jobs", name)
+        for name in ("producer.py", "coordinator.py"):
+            path = os.path.join(HERE, "..", "src", "artemis", name)
             tree = ast.parse(open(path, encoding="utf-8").read())
             for function in ast.walk(tree):
                 if not isinstance(function, ast.FunctionDef) or (name, function.name) in self.ON_PURPOSE:

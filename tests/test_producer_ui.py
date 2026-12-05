@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 # (the measure of Project Glass Spear's `scripts\measure.py`).
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from studio_jobs import producer, producer_store
+from artemis import producer, producer_store
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 SIZES = ((1100, 860), (520, 480), (320, 568))
@@ -181,13 +181,15 @@ class PageCase(unittest.TestCase):
         self.page.click("nav button:has-text('Settings')")
         self.page.wait_for_function("document.getElementById('event_pause_minutes').value !== ''")
         self.assertEqual((self.page.input_value("#event_pause_minutes"), self.page.input_value("#timer_minutes"), self.page.input_value("#nightly_hour"), self.page.input_value("#model")), ("30", "0", "22", ""))
-        self.page.select_option("#model", "sonnet")
+        self.assertEqual(self.page.eval_on_selector_all("#model option", "options => options.map(o => o.value)"), ["", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
+        self.assertEqual(self.page.eval_on_selector_all("#effort option", "options => options.map(o => o.value)"), ["", "low", "medium", "high", "xhigh", "max"])
+        self.page.select_option("#model", "claude-sonnet-5-5")
         self.page.select_option("#effort", "medium")
         self.page.fill("#event_pause_minutes", "45")
         self.page.fill("#timer_minutes", "120")
         self.page.click("#settings-form button")
         self.page.wait_for_function("document.getElementById('saved').innerText.startsWith('Saved.')")
-        self.assertEqual(producer.settings(), {"model": "sonnet", "effort": "medium", "event_pause_minutes": 45, "timer_minutes": 120, "nightly_hour": 22})
+        self.assertEqual(producer.settings(), {"model": "claude-sonnet-5-5", "effort": "medium", "event_pause_minutes": 45, "timer_minutes": 120, "nightly_hour": 22})
         self.page.fill("#model-other", "a-model-of-its-own")
         with self.page.expect_response(lambda reply: reply.url.endswith("/settings") and reply.request.method == "POST"):
             self.page.click("#settings-form button")

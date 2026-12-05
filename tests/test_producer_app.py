@@ -18,7 +18,7 @@ from playwright.sync_api import Error as PlaywrightError, sync_playwright
 # thread answering, close to the tray, a second start, and the page it shows while the service is down.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from studio_jobs import producer
+from artemis import producer
 
 APP = os.path.join(HERE, "..", "app")
 EXE = os.path.join(APP, "dist", "win-unpacked", "Artemis.exe")
