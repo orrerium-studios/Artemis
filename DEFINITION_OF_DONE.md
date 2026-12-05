@@ -6,11 +6,11 @@ A deliverable is done only when every step below has run, its gate report in `ga
 
 | Step | Tool | Output | Pass criterion |
 |---|---|---|---|
-| 1 | (the tool that produces the deliverable) | (the file it writes) | (the measured criterion) |
-| 2 Measure | (the measurement script, run on the finished file, with a known-good control measured the same way) | `gate\<name>_measure.json` | (every value inside its limit; the control proves the measure finds things) |
-| 3 Gate | `scripts\gate.py <name>` | `gate\<name>.json` | every check passes; exit 1 otherwise |
-| 4 JP views | JP, then `scripts\viewed.py <name> "<his words>"` | `gate\<name>.viewed.json` bound to the file's hash | JP's ruling recorded verbatim, memory updated |
-| 5 Install or release | `scripts\install.py <name>` | the destination | refuses a deliverable without a passing gate, a recorded view and unchanged hashes |
+| 1 Tests | `python -I scripts\run_tests.py` | its last line | `TESTS: <count> passed, 0 failed`, with `tests\test_producer_app.py` run against the window app `npm run build` made in `app` |
+| 2 Required checks | the job `test` of `ci` on GitHub | the run on the pull request's commit | passed; its link is the evidence |
+| 3 Install | studio-policy `deploy\pull_release.ps1`, running `install\install_release.ps1` and `install\smoke.py` | `%ProgramData%\OrreriumStudios\deploy\Artemis.log` | `smoke: passed`, and `py -3.13 -m artemis status` answers from the installed package |
+| 4 Measured run | the service after a pull request that closes an issue merges | the coordinator's ledger and the session it opens | Artemis starts the next group's session, titled as C129 sets |
+| 5 JP views | JP, in the window | his words in `docs\DECISIONS.md` | a change to how the window or the page looks reaches a release only after he has seen it |
 
 ## Automated tests
 

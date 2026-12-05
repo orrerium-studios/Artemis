@@ -4,6 +4,17 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-04
+
+### Added
+
+- 2026-12-04: Artemis moved here from studio-operations with its git history (studio-operations issue 116; The Twelve-Factor App, I. Codebase): the service, the coordinator, the page, the window app, their tests and the skill `associate-producer`. The package is `artemis`, run as `py -3.13 -m artemis <command>`, with its settings in `src/artemis/artemis.json`.
+- 2026-12-04: the data folder is `%LOCALAPPDATA%\OrreriumStudios\Artemis` (JP, 2026-12-04, `docs/DECISIONS.md`). The service moves the folder of studio-operations 1.26.0 and earlier there once at its start; loading the package moves nothing.
+- 2026-12-05: the settings view lists each model by its name and exact ID (Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5) and every effort level the Agent SDK takes (low, medium, high, xhigh, max), from `models` and `efforts` in `artemis.json` (JP, 2026-12-05: "I would like to be able to select which exact model and effort level.").
+- 2026-12-05: `py -3.13 -m artemis start <owner>/<name> #<number> [#<number> ...]` starts the session for issues that already exist and that JP decided "do", which claims them at once from its worktree; it opens no issue, so its pull request closes the issues JP named (C27, C28).
+- 2026-12-04: this project's own release and install: `.github/workflows/release.yml`, `deploy/package.json`, `install/install_release.ps1` and `install/smoke.py`, tested by `tests/test_install_release.py`.
+- 2026-12-05: `ci.yml` and `release.yml` run on the runner's own Python 3.13, `C:\artemis-runner\python313`, which `runner/register_runner.ps1` copies there, in place of `actions/setup-python`, as the studio's other self-hosted runners do; every step that ran on Python 3.10 runs on it.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added

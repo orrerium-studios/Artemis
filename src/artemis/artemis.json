@@ -1,0 +1,108 @@
+{
+ "producer": {
+  "port": 8765,
+  "poll_seconds": 30,
+  "event_pause_minutes": 30,
+  "timer_minutes": 0,
+  "nightly_hour": 22,
+  "name": "Artemis",
+  "agent": "associate-producer",
+  "focus": "ProjectBeam",
+  "stale_pull_days": 1,
+  "stale_issue_days": 2,
+  "sdk_version": "0.2.189",
+  "chat_turns": 50,
+  "effort": "",
+  "activity_runs": 50,
+  "model": "",
+  "max_turns": 60,
+  "timeout_minutes": 20,
+  "roots": [
+   "code-orrery"
+  ],
+  "lanes": {
+   "ProjectBeam-lanes": "ProjectBeam"
+  },
+  "add_dirs": [
+   "~/code-orrery",
+   "D:/ProjectBeam-lanes",
+   "%LOCALAPPDATA%/OrreriumStudios",
+   "~/.{assistant}/projects"
+  ],
+  "allowed_tools": [
+   "Read",
+   "Grep",
+   "Glob",
+   "Bash(py -3.13 -m studio_jobs record:*)",
+   "Bash(py -3.13 -m studio_jobs book:*)",
+   "PowerShell(py -3.13 -m studio_jobs record:*)",
+   "PowerShell(py -3.13 -m studio_jobs book:*)",
+   "Bash(git -C:*)",
+   "Bash(git fetch:*)",
+   "Bash(git show:*)",
+   "Bash(git log:*)",
+   "Bash(gh pr list:*)",
+   "Bash(gh pr view:*)",
+   "Bash(gh issue list:*)",
+   "Bash(gh issue view:*)",
+   "Bash(py -3.13 -m artemis message:*)",
+   "PowerShell(py -3.13 -m artemis message:*)",
+   "Bash(py -3.13 -m artemis start:*)",
+   "PowerShell(py -3.13 -m artemis start:*)",
+   "Edit(~/code-orrery/**/docs/DECISIONS.md)",
+   "Bash(gh pr create:*)",
+   "Bash(ffmpeg:*)",
+   "Bash(ffprobe:*)"
+  ],
+  "models": [
+   {
+    "id": "claude-fable-5-2",
+    "name": "Fable 5.2"
+   },
+   {
+    "id": "claude-opus-5-5",
+    "name": "Opus 5.5"
+   },
+   {
+    "id": "claude-sonnet-5-5",
+    "name": "Sonnet 5.5"
+   },
+   {
+    "id": "claude-haiku-5-5",
+    "name": "Haiku 5.5"
+   }
+  ],
+  "efforts": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ]
+ },
+ "coordinator": {
+  "base": "working",
+  "branch": "group-{issue}",
+  "merged_limit": 20,
+  "poll_minutes": 5,
+  "ledger": "coordinator.json",
+  "titles": "hooks/session_titles.json",
+  "recommendation": {
+   "note": "Issue 110 (C16): a sentence that matches `recommends` must also match 1 pattern of `standard` and 1 of `row`, or Artemis refuses it.",
+   "recommends": [
+    "\\bI would\\b",
+    "\\bI recommend",
+    "\\brecommend(s|ed|ation)?\\b",
+    "\\bwe should\\b"
+   ],
+   "standard": [
+    "\\([^()]*\\b(1[89]|20)\\d{2}\\b[^()]*\\)",
+    "\\b(ISO|IEC|IEEE|ITIL|NIST|RFC|OWASP|PMBOK|CWE|SemVer|Semantic Versioning|Keep a Changelog|Kanban Method|Scrum Guide|SARIF)\\b"
+   ],
+   "row": [
+    "DECISIONS\\.md:\\d+",
+    "\\brows? \\d+"
+   ]
+  }
+ }
+}

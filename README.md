@@ -2,6 +2,33 @@
 
 Orrerium Studios project, started 2026-12-04 from `project-template`.
 
+## What Artemis is
+
+The associate producer, which JP named Artemis, is an agent that tracks the studio beside him (studio-operations `docs\DECISIONS.md`, 2026-12-02; its own project since 2026-12-04, studio-operations issue 116). It has 3 parts.
+
+- **The service:** `py -3.13 -m artemis service`, which the scheduled task `\Orrerium\Associate producer` runs from the user's sign-in on. It takes in what every session does through 3 session hooks (`brief` at a session's start, `event` at each stop and end), wakes the agent when a wake is due (queued session work once the pause between wakes has passed, the nightly check, the daytime timer when it is on), keeps the picture the agent writes, hands each session its section of the picture as its brief, and serves the page on this PC at port 8765.
+- **The agent:** the definition `associate-producer` in the user's agents folder, run inside the service through the Agent SDK of the assistant's maker under the sign-in of the plan on the PC, with a fixed list of allowed tools and folders and a permission mode that refuses instead of asking. `py -3.13 -m artemis setup` installs the SDK.
+- **The window:** `app\`, an Electron app this project's release builds into `Artemis.exe` and the install places under `%LOCALAPPDATA%\Programs\Artemis`, 1 folder per version with the folder `current` pointed at the newest. It shows the service's page, sits in the tray when closed, and starts hidden at sign-in until the tray's checkbox turns that off.
+
+The page has 4 views: the conversation, which opens with what changed, what is stuck and where the work drifted from the plan, and holds the 1 question the question broker hands JP; the whole picture; the activity, each run with its cost; and the settings, where JP sets the model, the effort and the wake timings.
+
+Its data is in `%LOCALAPPDATA%\OrreriumStudios\Artemis\` (JP, 2026-12-04, `docs\DECISIONS.md`; the service moves the folder of studio-operations 1.26.0 and earlier, `%LOCALAPPDATA%\OrreriumStudios\studio-operations\producer\`, there once at its first start, and every other program uses the old folder until then): `picture.md`; `artemis.db`, the SQLite store of the event queue, the journal, the wake state, the conversation, the run records, the facts JP gave and the questions waiting for him; and `runs\`, 1 folder per run with its prompt, each message of the SDK, its answer and its record. The site's API key and secret for the book job are in Windows Credential Manager under `studio-operations`.
+
+The other commands: `wake [--reason <text>]` wakes it once, `ask <question>` puts 1 question to it, `status` prints the queue, the last wake and the day's spend, and `window` starts the installed app.
+
+Artemis is also the coordinator (studio-policy `docs/DECISIONS.md:176` and `:177`; `src\artemis\coordinator.py`). Every 5 minutes the service looks at each repository the routine covers. When a pull request into `working` that closed an issue has merged since its last look, it runs `open_steps.py next` for that repository. When no group is in progress, it makes a worktree on the branch `group-<first issue>` cut from `origin/working`. It then opens a terminal tab with a session titled as C129 sets, whose first message is the `open_steps.py claim` command for the group. Before the tab opens, it records the session's id, repository, issues, title, folder and branch in `coordinator.json` in its data folder. A repository is only marked on the first look, so nothing merged before that starts a session. `coordinate` runs 1 look by hand. `message <session id> <text>` queues a message that the session's Stop hook hands it when its turn ends. Every recommendation Artemis gives, in a wake, an answer or a message, names in the same sentence its industry standard and the decision log row it rests on. The rest are taken out and journaled, and a message holding one is refused whole (C16; the patterns are under `coordinator.recommendation` in `src\studio_jobs\studio_audit.json`).
+
+Its tests are `tests\test_producer.py` (the program, with a stand-in for the agent run), `tests\test_coordinator.py` (the coordinator and the check on recommendations), `tests\test_producer_ui.py` (the page in Microsoft Edge, with the WCAG 2.2 AA rules of axe-core) and `tests\test_producer_app.py` (the packaged program's real window).
+
+## Install and release
+
+Artemis's settings are `src\artemis\artemis.json`; the studio's own settings, the routine's helpers and the book job stay in studio-operations' package `studio-jobs`, which Artemis imports and which studio-operations' release installs. A published release of this repository builds, in `.github\workflows
+elease.yml`, the package with the wheel of `artemis` and the window app `app\Artemis.zip`. The scheduled task `OrreriumStudios Artemis release pull` runs studio-policy's `deploy\pull_release.ps1`, which installs it with `install\install_release.ps1` and checks it with `install\smoke.py`: the wheel into Python 3.13, the skill `associate-producer` into the user's skills folder, the window app into `%LOCALAPPDATA%\Programs\Artemis`, and the task `\Orrerium\Associate producer`, which runs `py -3.13 -m artemis service` from the user's sign-in on.
+
+Tests: `python -I scripts\run_tests.py`; `tests\test_install_release.py` runs the install and the smoke test against a virtual environment and stand-in folders.
+
+## Records
+
 | Folder or file | Holds |
 |---|---|
 | `review\` | Work in progress. Nothing here is approved. |
