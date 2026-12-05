@@ -13,7 +13,7 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 - 2026-12-05: the settings view lists each model by its name and exact ID (Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5) and every effort level the Agent SDK takes (low, medium, high, xhigh, max), from `models` and `efforts` in `artemis.json` (JP, 2026-12-05: "I would like to be able to select which exact model and effort level.").
 - 2026-12-05: `py -3.13 -m artemis start <owner>/<name> #<number> [#<number> ...]` starts the session for issues that already exist and that JP decided "do", which claims them at once from its worktree; it opens no issue, so its pull request closes the issues JP named (C27, C28).
 - 2026-12-04: this project's own release and install: `.github/workflows/release.yml`, `deploy/package.json`, `install/install_release.ps1` and `install/smoke.py`, tested by `tests/test_install_release.py`.
-- 2026-12-05: `ci.yml` and `release.yml` run on the runner's own Python 3.13, `C:\artemis-runner\python313`, which `runner/register_runner.ps1` copies there, in place of `actions/setup-python`, as the studio's other self-hosted runners do; every step that ran on Python 3.10 runs on it.
+- 2026-12-05: `ci.yml` and `release.yml` run on the runner's own Python 3.13, `C:\artemis-runner\python313`, which `runner/register_runner.ps1` copies there, in place of `actions/setup-python`, as the studio's other self-hosted runners do; every step that ran on Python 3.10 runs on it. Their bash steps name Git's bash by its full path, because the runner has no `bash` on its PATH.
 
 ## [0.1.0] - 2026-12-04
 

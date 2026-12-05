@@ -22,7 +22,7 @@ jobs:
       run: ${{ steps.read.outputs.run }}
     steps:
       - name: Runner Python, which register_runner.ps1 copies to C:/artemis-runner; the runner has no other Python
-        shell: bash
+        shell: C:/PROGRA~1/Git/bin/bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           echo 'C:\artemis-runner\python313' >> "$GITHUB_PATH"
           echo 'C:\artemis-runner\python313\Scripts' >> "$GITHUB_PATH"
@@ -30,7 +30,7 @@ jobs:
         run: python -c "import sys; assert sys.prefix.lower() == r'c:\artemis-runner\python313', sys.prefix; print(sys.version)"
       - name: Changed files
         id: read
-        shell: bash
+        shell: C:/PROGRA~1/Git/bin/bash.exe --noprofile --norc -eo pipefail {0}
         env:
           GH_TOKEN: ${{ github.token }}
         run: 'gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/scripts/changed_files.py?ref=$GITHUB_SHA" | python -I -'
@@ -53,14 +53,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Runner Python, which register_runner.ps1 copies to C:/artemis-runner; the runner has no other Python
-        shell: bash
+        shell: C:/PROGRA~1/Git/bin/bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           echo 'C:\artemis-runner\python313' >> "$GITHUB_PATH"
           echo 'C:\artemis-runner\python313\Scripts' >> "$GITHUB_PATH"
       - name: Python 3.13 from the runner
         run: python -c "import sys; assert sys.prefix.lower() == r'c:\artemis-runner\python313', sys.prefix; print(sys.version)"
       - name: Workflow files
-        shell: bash
+        shell: C:/PROGRA~1/Git/bin/bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           python -m pip install --quiet --disable-pip-version-check zizmor==1.32.0
           zizmor --offline .github
@@ -82,7 +82,7 @@ jobs:
         run: python scripts/release_issues.py --pull-request "$env:PULL_REQUEST"
       # Artemis's tests need Python 3.13 with studio-jobs, which it reads the studio's settings and the routine's helpers from, Playwright for the page and the window, and the built window app.
       - name: Install studio-jobs, artemis and the test tools
-        shell: bash
+        shell: C:/PROGRA~1/Git/bin/bash.exe --noprofile --norc -eo pipefail {0}
         env:
           GIT_CONFIG_COUNT: 1
           GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
@@ -91,7 +91,7 @@ jobs:
           python -m pip install --disable-pip-version-check "studio-jobs @ git+https://github.com/orrerium-studios/studio-operations@v1.26.0" playwright==1.65.2 axe-playwright-python==0.1.9
           python -m pip install --disable-pip-version-check --no-deps .
       - name: Build the window app
-        shell: bash
+        shell: C:/PROGRA~1/Git/bin/bash.exe --noprofile --norc -eo pipefail {0}
         working-directory: app
         run: |
           npm ci --no-audit --no-fund
