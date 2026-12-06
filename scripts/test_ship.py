@@ -25,7 +25,8 @@ LOG = "# Changelog\n\n## [Unreleased]\n\n## [2.8.0] - 2026-11-30\n\n### Added\n\
 class Fake:
     # A recorded GitHub: branch heads, required checks per branch, check runs per commit, tags and open-issue holds; it records every call that changes something.
 
-    def __init__(self, checks, need=("test",), work_need=("test",), tags=(), hold="", contained=True, workflows=None, refused=False, failed=(), waiting=0, branches=None, attempts=None):
+    def __init__(self, checks, need=("test",), work_need=("test",), tags=(), hold="", contained=True, workflows=None, refused=False, failed=(), waiting=0, branches=None, attempts=None, log=LOG):
+        self.log = log
         self.heads = {"main": "m" * 40, "working": "w" * 40}
         self.need = {"main": list(need), "working": list(work_need)}
         self.runs = checks
@@ -48,7 +49,7 @@ class Fake:
         return self.contained
 
     def file_at(self, sha, path):
-        return LOG
+        return self.log
 
     def rules(self, branch):
         return [{"type": "pull_request"}, {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": c} for c in self.need[branch]]}}]
@@ -119,6 +120,8 @@ def cases():
     version, notes = ship.changelog(LOG)
     case("the newest version heading and its text are read, not Unreleased", version == "2.8.0" and "a check" in notes and "2.7.0" not in notes, str((version, notes)))
     case("a changelog with no version heading names none", ship.changelog("# Changelog\n\n## [Unreleased]\n") == (None, ""))
+    pending = LOG.replace("## [Unreleased]\n\n", "## [Unreleased]\n\n### Fixed\n\n- a fix\n\n")
+    case("an empty Unreleased section lists no change, and one with an entry does (issue 25)", not ship.unreleased(LOG) and ship.unreleased(pending))
     case("a commit whose required checks all passed is passed", ship.gate(["test", "build"], {"test": "success", "build": "success"}) == ("passed", []))
     case("a failed required check outranks a missing one", ship.gate(["test", "build"], {"test": "failure"}) == ("failed", ["test"]))
     case("a required check that never ran is missing", ship.gate(["test", "build"], {"test": "success"}) == ("missing", ["build"]))
@@ -135,6 +138,8 @@ def cases():
     open(os.path.join(templated, ship.RELEASE_ISSUES), "w").close()
     os.chdir(plain)
     try:
+        hub = Fake({w: {"test": "success"}}, log=pending)
+        case("working whose Unreleased lists a change cuts and tags nothing, as the package build would refuse it (issue 25)", ship.step(hub, "studio-policy") == ("CHANGELOG.md on working lists changes under [Unreleased]; move them under a new version heading to ship them", "") and hub.done == [], str(hub.done))
         hub = Fake({w: {"test": "success"}}, tags={"v2.8.0"})
         case("a version already tagged ships nothing", ship.step(hub, "studio-policy") == ("v2.8.0 is released; nothing new to ship", "") and hub.done == [], str(hub.done))
         hub = Fake({w: {"test": "success"}})

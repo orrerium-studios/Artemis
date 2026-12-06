@@ -11,7 +11,10 @@ on:
       - main
       # The release pull request's own runs, from the branch release/<version> (project-template issue 77).
       - release/**
-  # The schedule resumes a step no event started, such as one after a run that failed (reconciliation loop, Kubernetes controller pattern).
+  # A release that open issues hold waits on an issue closing, so a closed issue starts the next step (JP, 2026-12-05, docs/DECISIONS.md; issue 22).
+  issues:
+    types: [closed]
+  # The schedule is a best-effort backup for a step no event started: GitHub delays or drops scheduled runs under load, and ran this 15-minute schedule every 5 to 9 hours in project-template (GitHub Docs, "Events that trigger workflows", schedule; issue 22).
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
@@ -22,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ship:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'issues' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: [self-hosted, artemis-build]
     timeout-minutes: 15
     permissions:
