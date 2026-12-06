@@ -1,0 +1,245 @@
+import ctypes
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
+
+# Usage: py -3.13 tests/test_producer_app.py, after `npm ci` and `npm run build` in app\
+# Starts the real packaged window program, app\dist\win-unpacked\Artemis.exe, against the real service with a stand-in for the agent run, and drives
+# its real window through the browser engine's own debugging port (Chrome DevTools Protocol): the page it opens with, a typed message, the window's
+# thread answering, close to the tray, a second start, and the page it shows while the service is down.
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+from artemis import producer
+
+APP = os.path.join(HERE, "..", "app")
+EXE = os.path.join(APP, "dist", "win-unpacked", "Artemis.exe")
+PICTURE = "# Studio\n- ProjectBeam: active (studio record line 13)\n\n# ProjectBeam\n## What changed\n- Moth wings locked (`approved/LEDGER.md:30`)\n"
+user = ctypes.windll.user32
+user.IsWindowVisible.argtypes = [ctypes.c_void_p]
+user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def agent(prompt, resume=None):
+    # Stands in for the agent run.
+    return {"text": "Aimia stands at **step 2**.", "cost_usd": 0.5, "usage": {"input_tokens": 10}, "turns": 2, "session": "run-1"}
+
+
+# True when this test runs in a signed-in session with a desktop; the check's runner is a service in session 0 and has none.
+SESSION = ctypes.c_ulong()
+ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(SESSION))
+DESKTOP = SESSION.value != 0
+WINDOWS = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+
+def window_state(pid):
+    # Whether the app's window exists, shows, and has a thread that answers a message within 2 seconds.
+    found = window_of(pid)
+    if not found:
+        return False, False, False
+    result = ctypes.c_size_t()
+    return True, bool(user.IsWindowVisible(found)), bool(user.SendMessageTimeoutW(found, 0, 0, 0, 2, 2000, ctypes.byref(result)))
+
+
+def window_of(pid):
+    # The window titled with the app's name that the started program owns. It is found by its program and not by its title alone, so a window of the same name that JP has open is never taken for it.
+    found = []
+
+    def each(handle, _):
+        owner, title = ctypes.c_ulong(), ctypes.create_unicode_buffer(64)
+        user.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(owner))
+        user.GetWindowTextW(ctypes.c_void_p(handle), title, 64)
+        if owner.value == pid and title.value == "Artemis":
+            found.append(handle)
+        return True
+
+    user.EnumWindows(WINDOWS(each), None)
+    return found[0] if found else None
+
+
+def present(page, selector, seconds=30):
+    # Waits until the page holds the element, asking the page at intervals. With no screen, as on the check's runner, the engine draws no frames, and a wait that follows the drawing never ends.
+    ends = time.time() + seconds
+    while time.time() < ends:
+        try:
+            if page.evaluate("selector => !!document.querySelector(selector)", selector):
+                return page
+        except PlaywrightError:
+            pass  # The window moved to another address while it was asked; the next ask reaches the new page.
+        time.sleep(0.2)
+    held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.id, document.getElementById('q').value, document.getElementById('send').disabled, document.getElementById('meta').textContent, document.getElementById('log').innerHTML]")
+    raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, heading line and log: {held}")
+
+
+def wait_for(check, seconds=20):
+    ends = time.time() + seconds
+    while time.time() < ends:
+        if check():
+            return True
+        time.sleep(0.25)
+    return False
+
+
+class AppCase(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue(os.path.isfile(EXE), f"{EXE} is not built: run npm ci and npm run build in app")
+        data, producer.DATA = producer.DATA, os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(setattr, producer, "DATA", data)
+        self.addCleanup(producer.WORKING.clear)
+        producer.write_atomic(producer.file("picture.md"), PICTURE)
+        self.port, self.debug, self.profile = free_port(), free_port(), tempfile.mkdtemp()
+        self.server, self.procs, self.last = None, [], None
+        self.play = sync_playwright().start()
+        self.addCleanup(self.stop)
+
+    def serve(self):
+        self.server = producer.serve(agent, port=self.port)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def launch(self, *extra):
+        env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/"}
+        proc = subprocess.Popen([EXE, f"--remote-debugging-port={self.debug}", f"--user-data-dir={self.profile}", *extra], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        return proc
+
+    def page(self):
+        # The real window's page, reached through the app's debugging port.
+        def ready():
+            try:
+                return bool(json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.debug}/json", timeout=2).read()))
+            except OSError:
+                return False
+        self.assertTrue(wait_for(ready), "the app did not open its debugging port")
+        found = []
+
+        def listed():
+            # The port can answer before the window's page exists, and a connection lists only the pages that existed when it was made, so each look connects anew.
+            browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug}")
+            if browser.contexts and browser.contexts[0].pages:
+                found.append(browser.contexts[0].pages[0])
+                return True
+            browser.close()
+            return False
+        self.assertTrue(wait_for(listed), "the app listed no page")
+        self.last = found[0]
+        return self.last
+
+    def state(self, pid):
+        # Whether the app's window exists, shows and answers. With no desktop, as on the check's runner, Windows reports no window as showing, so there a window that exists counts as showing; the 2 tests of hiding and showing run only where a desktop is.
+        exists, visible, answers = window_state(pid)
+        return exists, visible if DESKTOP else exists, answers
+
+    def stop(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                subprocess.run(["taskkill", "/pid", str(proc.pid), "/t", "/f"], capture_output=True)
+        self.play.stop()
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+
+    def test_the_real_window_opens_on_the_report_takes_a_typed_message_and_keeps_answering(self):
+        self.serve()
+        pid = self.launch().pid
+        page = self.page()
+        present(page, "#opening h1")
+        self.assertEqual(page.title(), "Artemis")
+        self.assertIn("Moth wings locked", page.inner_text("#opening"))
+        self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
+        page.fill("#q", "Where is Aimia?")
+        # With no desktop, as on the check's runner, a key press sent to the window is at times lost, so Enter is pressed until the page takes the message.
+        for _ in range(10):
+            page.keyboard.press("Enter")
+            if wait_for(lambda: page.input_value("#q") == "", seconds=2):
+                break
+        present(page, "#log .a strong")
+        self.assertEqual(page.inner_text("#log .a"), "Aimia stands at step 2.")
+        box = page.evaluate("(() => { const r = document.getElementById('q').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
+        self.assertEqual(box, [True, True])
+        # The page cannot reach Node, and the shell hands it 2 calls only: start the service, and the path of a dropped file (issue 113).
+        self.assertEqual(page.evaluate("[typeof require, typeof process, Object.keys(window.shell).join()]"), ["undefined", "undefined", "startService,pathOf"])
+        for _ in range(3):
+            self.assertEqual(self.state(pid), (True, True, True))
+            time.sleep(1)
+
+    def test_a_pasted_or_dropped_picture_lands_in_the_message_and_no_file_address_replaces_the_page(self):
+        # Issue 113. A picture made in the page has no path on disk, so the shell gives none and the page saves it through the service, as it does a paste.
+        self.serve()
+        self.launch()
+        page = self.page()
+        present(page, "#opening h1")
+        picture = "new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'shot.png', { type: 'image/png' })"
+        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.getElementById('q').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); }})()")
+        self.assertTrue(wait_for(lambda: "pasted-" in page.input_value("#q")), page.input_value("#q"))
+        pasted = page.input_value("#q").strip().strip('"')
+        self.assertEqual(os.path.dirname(pasted), producer.file("work"))
+        self.assertTrue(os.path.isfile(pasted))
+        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.body.dispatchEvent(new DragEvent('drop', {{ dataTransfer: dt, bubbles: true, cancelable: true }})); }})()")
+        self.assertTrue(wait_for(lambda: page.input_value("#q").count("pasted-") == 2), page.input_value("#q"))
+        self.assertEqual(len(os.listdir(producer.file("work"))), 2)
+        page.evaluate("location.href = 'file:///C:/Windows/win.ini'")
+        time.sleep(2)
+        self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"), page.url)
+        self.assertIn("pasted-", page.input_value("#q"))
+
+    @unittest.skipUnless(DESKTOP, "hiding and showing a window can be seen only in a session with a desktop")
+    def test_closing_keeps_it_in_the_tray_and_a_second_start_brings_the_same_window_back(self):
+        self.serve()
+        first = self.launch()
+        present(self.page(), "#opening h1")
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
+        user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+        user.PostMessageW(ctypes.c_void_p(window_of(first.pid)), 0x0010, 0, 0)
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[:2] == (True, False)), self.state(first.pid))
+        self.assertIsNone(first.poll())
+        second = self.launch()
+        self.assertEqual(second.wait(20), 0)
+        self.assertTrue(wait_for(lambda: self.state(first.pid) == (True, True, True)), self.state(first.pid))
+        self.assertIsNone(first.poll())
+
+    @unittest.skipUnless(DESKTOP, "hiding and showing a window can be seen only in a session with a desktop")
+    def test_started_hidden_it_sits_in_the_tray_and_opens_when_started_again(self):
+        self.serve()
+        first = self.launch("--hidden")
+        present(self.page(), "#opening h1")
+        time.sleep(1)
+        self.assertEqual(self.state(first.pid)[:2], (True, False))
+        self.launch().wait(20)
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
+        self.assertIsNone(first.poll())
+
+    def test_with_the_service_down_it_says_so_and_shows_the_page_once_the_service_answers(self):
+        pid = self.launch().pid
+        page = self.page()
+        present(page, "#start")
+        self.assertIn("service is not running", page.inner_text("h1"))
+        self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
+        self.serve()
+        present(page, "#opening h1")
+        self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"))
+
+    def test_the_app_carries_the_name_jp_gave_and_pinned_versions(self):
+        with open(os.path.join(APP, "package.json"), encoding="utf-8") as f:
+            package = json.load(f)
+        self.assertEqual(package["build"]["productName"], producer.CONFIG["name"])
+        for name, version in package["devDependencies"].items():
+            self.assertRegex(version, r"^\d+\.\d+\.\d+$", name)
+        self.assertTrue(os.path.isfile(os.path.join(APP, "package-lock.json")))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

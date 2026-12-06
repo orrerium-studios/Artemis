@@ -24,3 +24,10 @@ gate/locked_*.json
 # OS
 Thumbs.db
 .DS_Store
+# Python build output
+build/
+*.egg-info/
+dist/
+# The window app: packages npm installs and what the build writes
+app/node_modules/
+app/dist/

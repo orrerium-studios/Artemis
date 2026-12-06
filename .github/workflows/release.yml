@@ -1,0 +1,70 @@
+name: release
+# Builds the package of a published release and attaches it with its SHA-256, so the release pull on this PC installs it (studio-policy docs/DECISIONS.md:161); studio-policy's deploy/build_package.py builds it from deploy/package.json, the wheel of artemis and the window app.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: [self-hosted, artemis-build]
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, docs/DECISIONS.md). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+      - name: Git bash on the job's PATH
+        shell: cmd  # zizmor: ignore[misfeature]
+        run: |
+          where bash 2>nul | find /i "Git\bin" >nul && exit /b 0
+          for /f "delims=" %%G in ('where git') do for %%B in ("%%~dpG..\bin" "%%~dpG..\..\bin") do if exist "%%~B\bash.exe" (>>"%GITHUB_PATH%" echo %%~fB&exit /b 0)
+          exit /b 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Runner Python, which register_runner.ps1 copies to C:/artemis-runner; the runner has no other Python
+        run: |
+          echo 'C:\artemis-runner\python313' >> "$GITHUB_PATH"
+          echo 'C:\artemis-runner\python313\Scripts' >> "$GITHUB_PATH"
+      - name: Python 3.13 from the runner
+        run: python -c "import sys; assert sys.prefix.lower() == r'c:\artemis-runner\python313', sys.prefix; print(sys.version)"
+      - name: Stop unless the tag is on main
+        run: git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/main
+      - name: Fetch the package builder from studio-policy and build the wheel of artemis
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          git clone --quiet --depth 1 --branch main https://github.com/orrerium-studios/studio-policy.git "$RUNNER_TEMP/studio-policy"
+          python -m pip wheel --disable-pip-version-check --quiet --no-deps --wheel-dir dist/wheels .
+      - name: Build the window app and zip it
+        working-directory: app
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          python -c "import shutil; shutil.make_archive('../dist/Artemis', 'zip', 'dist/win-unpacked')"
+      - name: Build the package
+        run: |
+          built=(--built "app/Artemis.zip=dist/Artemis.zip")
+          for wheel in dist/wheels/*.whl; do built+=(--built "wheels/$(basename "$wheel")=$wheel"); done
+          python "$RUNNER_TEMP/studio-policy/deploy/build_package.py" --root . --version "${TAG#v}" --out dist "${built[@]}"
+      - name: Attach the package to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber
+      - name: Start the install on this PC
+        run: |
+          task="OrreriumStudios Artemis release pull"
+          if MSYS_NO_PATHCONV=1 schtasks.exe /run /tn "$task"; then
+            echo "Started the task '$task'."
+          else
+            echo "::warning::The task '$task' did not start from this account; it installs the release at its next run, within 15 minutes of being registered."
+          fi

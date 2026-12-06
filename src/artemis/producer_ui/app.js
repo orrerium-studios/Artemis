@@ -1,0 +1,152 @@
+// The associate producer's page. It listens to the service's event stream: the answer in flight is drawn from the stream as it is written,
+// and the page reads its whole state again only when the stream says something else changed.
+const $ = id => document.getElementById(id);
+const plain = text => { const e = document.createElement("span"); e.textContent = text; return e.innerHTML; };
+const send = (path, fields) => fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields || {}) });
+let seen = "", asking = 0, view = "talk", settingsLoaded = false, reads = 0;
+
+function atEnd() {
+  const box = $("scroll");
+  return box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+}
+
+function toEnd() {
+  const box = $("scroll");
+  box.scrollTop = box.scrollHeight;
+}
+
+function drawQuestion(q) {
+  if ((q ? q.id : 0) === asking) return;
+  asking = q ? q.id : 0;
+  const box = $("asked");
+  box.hidden = !q;
+  if (!q) { box.innerHTML = ""; return; }
+  box.innerHTML = "<h2>A question for you</h2><p>" + plain(q.question) + "</p>" + (q.why ? '<p class="wait">' + plain(q.why) + "</p>" : "") +
+    '<p id="choices"></p><form id="own"><label class="hide" for="words">Your answer in your own words</label><textarea id="words" placeholder="Or answer in your own words."></textarea><button>Answer</button><button type="button" class="plain" id="skip">Skip</button></form>' +
+    (q.waiting > 1 ? '<p class="wait">' + (q.waiting - 1) + " more waiting after this one.</p>" : "");
+  const answer = (words, skip) => send("/answer", skip ? { id: q.id, skip: 1 } : { id: q.id, words }).then(load);
+  for (const choice of q.choices) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "plain"; b.textContent = choice;
+    b.addEventListener("click", () => answer(choice));
+    $("choices").appendChild(b);
+  }
+  $("own").addEventListener("submit", event => { event.preventDefault(); const words = $("words").value.trim(); if (words) answer(words); });
+  $("skip").addEventListener("click", () => answer("", true));
+}
+
+async function load() {
+  // Reads of the state can cross: only the newest one asked for is drawn, so a slow earlier read never puts an older state back on the page.
+  const mine = ++reads;
+  const s = await (await fetch("/state")).json();
+  if (mine !== reads) return;
+  const stay = atEnd();
+  $("meta").textContent = s.meta;
+  $("opening").innerHTML = s.opening;
+  $("picture-body").innerHTML = s.picture || "<p>The picture is not written yet.</p>";
+  drawQuestion(s.question);
+  $("log").innerHTML = s.turns.map(t => '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>").join("") +
+    (s.working ? '<div class="q">' + s.working + '</div><div class="a wait" id="writing">' + (s.partial || "Reading the records.") + "</div>" : "");
+  $("send").disabled = !!s.working;
+  $("fresh").disabled = !!s.working;
+  if ((s.turns.length || s.working) && stay) toEnd();
+  if (view === "activity") loadActivity();
+}
+
+function pulse(p) {
+  // The answer in flight comes straight from the stream; anything else that changed is read with the whole state.
+  const key = [p.working, p.turns, p.wake, p.questions].join("|");
+  if (key !== seen) { seen = key; load(); return; }
+  const writing = $("writing");
+  if (writing && p.working && p.partial_html) {
+    const stay = atEnd();
+    writing.innerHTML = p.partial_html;
+    writing.classList.remove("wait");
+    if (stay) toEnd();
+  }
+}
+
+function listen() {
+  const stream = new EventSource("/events");
+  stream.onmessage = event => pulse(JSON.parse(event.data));
+  stream.onerror = () => { $("meta").textContent = document.title + " is not answering: the service is not running."; seen = ""; };
+}
+
+async function loadActivity() {
+  const a = await (await fetch("/activity")).json();
+  $("days").tBodies[0].innerHTML = a.days.map(d => "<tr><td>" + plain(d.day) + "</td><td>" + d.runs + "</td><td>" + d.cost_usd.toFixed(2) + "</td></tr>").join("");
+  $("runs").tBodies[0].innerHTML = a.runs.map(r => "<tr><td>" + plain(r.at.replace("T", " ").slice(0, 19)) + "</td><td>" + plain(r.kind) + "</td><td>" + (r.seconds ?? "") + "</td><td>" + (r.turns ?? "") + "</td><td>" +
+    (r.cost_usd == null ? "" : r.cost_usd.toFixed(2)) + "</td><td" + (r.error ? ' class="failed">' + plain(r.error) : ">done") + "</td></tr>").join("") || '<tr><td colspan="6">No run is recorded yet.</td></tr>';
+}
+
+async function loadSettings() {
+  const s = await (await fetch("/settings")).json();
+  // Each model by its name and exact ID, and each effort level, from the service; the first option of each list is the default.
+  $("model").length = 1;
+  for (const m of s.choices.models) $("model").add(new Option(m.name + " (" + m.id + ")", m.id));
+  $("effort").length = 1;
+  for (const e of s.choices.efforts) $("effort").add(new Option(e, e));
+  const known = [...$("model").options].some(option => option.value === s.model);
+  $("model").value = known ? s.model : "";
+  $("model-other").value = known ? "" : s.model;
+  $("effort").value = s.effort;
+  for (const name of ["event_pause_minutes", "timer_minutes", "nightly_hour"]) $(name).value = s[name];
+  settingsLoaded = true;
+}
+
+function show(name) {
+  view = name;
+  for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
+  for (const button of document.querySelectorAll("nav button")) button.dataset.view === name ? button.setAttribute("aria-current", "page") : button.removeAttribute("aria-current");
+  if (name === "activity") loadActivity();
+  if (name === "settings" && !settingsLoaded) loadSettings();
+}
+
+for (const button of document.querySelectorAll("nav button")) button.addEventListener("click", () => show(button.dataset.view));
+$("form").addEventListener("submit", event => {
+  event.preventDefault();
+  const q = $("q").value.trim();
+  if (q && !$("send").disabled) { $("q").value = ""; $("send").disabled = true; send("/chat", { q }).then(() => { load().then(toEnd); }); }
+});
+$("q").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); } });
+$("fresh").addEventListener("click", () => send("/new").then(load));
+// A file dropped anywhere on the window puts its full path in the message box; a pasted picture is saved to the work folder and its path is put in the message (issue 113).
+function addPath(path) {
+  const box = $("q"), start = box.selectionStart, end = box.selectionEnd;
+  const before = box.value.slice(0, start), after = box.value.slice(end);
+  const piece = (before && !/\s$/.test(before) ? " " : "") + '"' + path + '"' + (after && !/^\s/.test(after) ? " " : "");
+  box.value = before + piece + after;
+  box.selectionStart = box.selectionEnd = (before + piece).length;
+  box.focus();
+}
+async function upload(picture) {
+  const reply = await fetch("/paste", { method: "POST", headers: { "Content-Type": picture.type }, body: picture });
+  const text = await reply.text();
+  if (reply.ok) addPath(text); else $("meta").textContent = text;
+}
+document.addEventListener("dragover", event => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; });
+document.addEventListener("drop", event => {
+  event.preventDefault();
+  if (view !== "talk") show("talk");
+  for (const file of event.dataTransfer.files) {
+    const path = window.shell && window.shell.pathOf ? window.shell.pathOf(file) : "";
+    if (path) addPath(path); else if (file.type.startsWith("image/")) upload(file);
+  }
+});
+document.addEventListener("paste", event => {
+  const pictures = [...event.clipboardData.items].filter(item => item.kind === "file" && item.type.startsWith("image/"));
+  if (!pictures.length) return;
+  event.preventDefault();
+  if (view !== "talk") show("talk");
+  for (const item of pictures) upload(item.getAsFile());
+});
+$("settings-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = Object.fromEntries(new FormData(event.target));
+  fields.model = (fields.model_other || "").trim() || fields.model;
+  delete fields.model_other;
+  const reply = await send("/settings", fields);
+  $("saved").textContent = await reply.text();
+});
+load().then(listen);
+$("q").focus();
