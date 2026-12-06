@@ -21,6 +21,13 @@ jobs:
     outputs:
       run: ${{ steps.read.outputs.run }}
     steps:
+      # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, docs/DECISIONS.md). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+      - name: Git bash on the job's PATH
+        shell: cmd  # zizmor: ignore[misfeature]
+        run: |
+          where bash 2>nul | find /i "Git\bin" >nul && exit /b 0
+          for /f "delims=" %%G in ('where git') do for %%B in ("%%~dpG..\bin" "%%~dpG..\..\bin") do if exist "%%~B\bash.exe" (>>"%GITHUB_PATH%" echo %%~fB&exit /b 0)
+          exit /b 1
       - name: Runner Python, which register_runner.ps1 copies to C:/artemis-runner; the runner has no other Python
         shell: bash
         run: |
@@ -49,6 +56,13 @@ jobs:
     runs-on: [self-hosted, artemis-build]
     timeout-minutes: 30
     steps:
+      # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, docs/DECISIONS.md). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+      - name: Git bash on the job's PATH
+        shell: cmd  # zizmor: ignore[misfeature]
+        run: |
+          where bash 2>nul | find /i "Git\bin" >nul && exit /b 0
+          for /f "delims=" %%G in ('where git') do for %%B in ("%%~dpG..\bin" "%%~dpG..\..\bin") do if exist "%%~B\bash.exe" (>>"%GITHUB_PATH%" echo %%~fB&exit /b 0)
+          exit /b 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -96,5 +110,17 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+      # studio_jobs, which the tests import, loads git_check, names and studioissues from the studio hooks folder the global git config names, as studio-operations' ci sets it on its runner. The folder holds no hook script that git runs.
+      - name: The studio hooks folder for the tests
+        shell: bash
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          rm -rf "$RUNNER_TEMP/studio-policy"
+          git clone --quiet --depth 1 --branch main https://github.com/orrerium-studios/studio-policy.git "$RUNNER_TEMP/studio-policy"
+          cp "$RUNNER_TEMP/studio-policy/hooks/tool.example.json" "$RUNNER_TEMP/studio-policy/hooks/tool.json"
+          git config --global core.hooksPath "$(cygpath -m "$RUNNER_TEMP/studio-policy/git-hooks")"
       - name: Tests
         run: python -I scripts/run_tests.py
