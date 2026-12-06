@@ -19,7 +19,7 @@ jobs:
         shell: cmd  # zizmor: ignore[misfeature]
         run: |
           where bash 2>nul | find /i "Git\bin" >nul && exit /b 0
-          for /f "delims=" %%G in ('where git') do for %%B in ("%%~dpG..\bin" "%%~dpG..\..\bin") do if exist "%%~B\bash.exe" (echo %%~fB>>"%GITHUB_PATH%" & exit /b 0)
+          for /f "delims=" %%G in ('where git') do for %%B in ("%%~dpG..\bin" "%%~dpG..\..\bin") do if exist "%%~B\bash.exe" (>>"%GITHUB_PATH%" echo %%~fB&exit /b 0)
           exit /b 1
       - id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
