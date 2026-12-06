@@ -110,5 +110,16 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+      # studio_jobs, which the tests import, loads git_check, names and studioissues from the studio hooks folder the global git config names, as studio-operations' ci sets it on its runner. The folder holds no hook script that git runs.
+      - name: The studio hooks folder for the tests
+        shell: bash
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          rm -rf "$RUNNER_TEMP/studio-policy"
+          git clone --quiet --depth 1 --branch main https://github.com/orrerium-studios/studio-policy.git "$RUNNER_TEMP/studio-policy"
+          git config --global core.hooksPath "$(cygpath -m "$RUNNER_TEMP/studio-policy/git-hooks")"
       - name: Tests
         run: python -I scripts/run_tests.py
