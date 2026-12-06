@@ -32,6 +32,16 @@ def changelog(text):
     return found.group(1), rest[:following.start() if following else len(rest)].strip()
 
 
+def unreleased(text):
+    # True when the [Unreleased] section of a Keep a Changelog file lists a change, which studio-policy deploy/build_package.py refuses to package (issue 25).
+    found = re.search(r"^## \[Unreleased\]", text, re.M)
+    if not found:
+        return False
+    rest = text[found.end():]
+    following = re.search(r"^## \[", rest, re.M)
+    return bool(rest[:following.start() if following else len(rest)].strip())
+
+
 def required(rules):
     # The check names a branch's rules require, from GitHub's answer for the branch's rules.
     return sorted({c["context"] for r in rules if r.get("type") == "required_status_checks" for c in r["parameters"]["required_status_checks"]})
@@ -230,7 +240,10 @@ def step(hub, title):
         if waiting:
             return waiting, ""
     else:
-        version, notes = changelog(hub.file_at(work, "CHANGELOG.md"))
+        log = hub.file_at(work, "CHANGELOG.md")
+        if unreleased(log):
+            return "CHANGELOG.md on working lists changes under [Unreleased]; move them under a new version heading to ship them", ""
+        version, notes = changelog(log)
         if version is None:
             return "CHANGELOG.md on working names no version", ""
         tag = f"v{version}"
