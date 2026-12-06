@@ -22,7 +22,7 @@ jobs:
         shell: cmd  # zizmor: ignore[misfeature]
         run: |
           where bash 2>nul | find /i "Git\bin" >nul && exit /b 0
-          for /f "delims=" %%G in ('where git') do (echo %%~dpG..\bin>>"%GITHUB_PATH%" & exit /b 0)
+          for /f "delims=" %%G in ('where git') do for %%B in ("%%~dpG..\bin" "%%~dpG..\..\bin") do if exist "%%~B\bash.exe" (echo %%~fB>>"%GITHUB_PATH%" & exit /b 0)
           exit /b 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
