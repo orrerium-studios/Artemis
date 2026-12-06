@@ -120,6 +120,7 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/studio-policy"
           git clone --quiet --depth 1 --branch main https://github.com/orrerium-studios/studio-policy.git "$RUNNER_TEMP/studio-policy"
+          cp "$RUNNER_TEMP/studio-policy/hooks/tool.example.json" "$RUNNER_TEMP/studio-policy/hooks/tool.json"
           git config --global core.hooksPath "$(cygpath -m "$RUNNER_TEMP/studio-policy/git-hooks")"
       - name: Tests
         run: python -I scripts/run_tests.py
