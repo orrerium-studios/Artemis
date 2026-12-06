@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-05: every job that runs bash first puts the bash of the Git on the PATH on its own PATH through `GITHUB_PATH` when no Git bash is there, so the jobs no longer fail with `bash: command not found` on the runner `artemis-build` (JP, 2026-12-05, `docs/DECISIONS.md`; issues 7 and 9).
+
 ## [1.0.0] - 2026-12-04
 
 ### Added

@@ -14,6 +14,13 @@ jobs:
       contents: read
       issues: write
     steps:
+      # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, docs/DECISIONS.md). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+      - name: Git bash on the job's PATH
+        shell: cmd  # zizmor: ignore[misfeature]
+        run: |
+          where bash 2>nul | find /i "Git\bin" >nul && exit /b 0
+          for /f "delims=" %%G in ('where git') do (echo %%~dpG..\bin>>"%GITHUB_PATH%" & exit /b 0)
+          exit /b 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
