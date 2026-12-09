@@ -671,7 +671,20 @@ class ProducerCase(unittest.TestCase):
         seen = producer.activity()
         self.assertEqual([(run["kind"], run["cost_usd"], run["error"]) for run in seen["runs"]][::-1], [("wake", 0.5, None), ("ask", 0.25, None), ("ask", None, "RuntimeError: limit reached")])
         self.assertEqual(len(seen["days"]), 7)
-        self.assertEqual((seen["days"][0]["runs"], seen["days"][0]["cost_usd"], seen["days"][1]["runs"]), (2, 0.75, 0))
+        self.assertEqual((seen["days"][0]["runs"], seen["days"][0]["cost_usd"], seen["days"][1]["runs"]), (3, 0.75, 0))
+
+    def test_the_spend_shown_adds_up_every_run_whatever_its_kind(self):
+        # Issue 46: a review of the questions waiting for JP is a run with a cost, and the day's spend and the 7-day activity show it beside the wakes and the chat.
+        producer.wake("events", Runner(cost=0.5))
+        producer.store().ask({"fact_key": "aimia.master", "question": "Is Aimia's master locked?", "choices": [], "why": "", "decisions": ["the next render"], "score": 1}, producer.stamp())
+        producer.review(Runner("Not in the records.", cost=1.25))
+        producer.chat("Where is Aimia?", Runner("At step 3.", cost=0.25))
+        kinds = sorted(run["kind"] for run in producer.store().runs(10))
+        self.assertEqual(kinds, ["chat", "review", "wake"])
+        spent = round(sum(run["cost_usd"] for run in producer.store().runs(10)), 2)
+        self.assertEqual(producer.spend_today(), (3, spent))
+        self.assertEqual((producer.activity()["days"][0]["runs"], producer.activity()["days"][0]["cost_usd"]), (3, spent))
+        self.assertIn(f"Today: 3 runs, {spent} US dollars.", producer.status())
 
     def test_the_page_is_served_from_its_own_files_and_no_other_file_of_the_folder(self):
         base, _ = self.served(Runner())
