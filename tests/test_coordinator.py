@@ -24,6 +24,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.root = os.path.realpath(tempfile.mkdtemp())
         self.patch(producer, "DATA", self.root)
+        self.patch(producer, "POLL", os.path.join(self.root, "Artemis", "poll.json"))
         self.patch(producer, "places", lambda project, folder=None: "")
         self.patch(producer, "stale", lambda moment=None: [])
         self.patch(producer, "plans", lambda: [])
@@ -162,6 +163,49 @@ class CoordinateCase(Case):
         self.assertEqual(producer.look_over(last, start + datetime.timedelta(minutes=1)), last)
         producer.look_over(last, start + datetime.timedelta(minutes=coordinator.SPEC["poll_minutes"]))
         self.assertEqual(len(looks), 2)
+
+    def test_a_poll_that_changed_nothing_rewrites_the_poll_record(self):
+        # Issue 31: studio-policy's guard reads the record's time of change as the time of Artemis's last poll (studio-policy docs/DECISIONS.md:210).
+        self.patch(coordinator, "coordinate", lambda: [])
+        start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
+        producer.look_over(None, start)
+        with open(producer.POLL, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["polled"], producer.stamp(start))
+        os.utime(producer.POLL, (0, 0))
+        later = start + datetime.timedelta(minutes=coordinator.SPEC["poll_minutes"])
+        producer.look_over(start, later)
+        self.assertGreater(os.path.getmtime(producer.POLL), 0)
+        with open(producer.POLL, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["polled"], producer.stamp(later))
+
+    def test_a_failed_poll_does_not_rewrite_the_poll_record(self):
+        def fail():
+            raise RuntimeError("GitHub gave no answer")
+        self.patch(coordinator, "coordinate", fail)
+        start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
+        producer.look_over(None, start)
+        self.assertFalse(os.path.exists(producer.POLL))
+        os.makedirs(os.path.dirname(producer.POLL), exist_ok=True)
+        with open(producer.POLL, "w", encoding="utf-8") as f:
+            f.write('{"polled": "before"}\n')
+        os.utime(producer.POLL, (0, 0))
+        producer.look_over(None, start)
+        self.assertEqual(os.path.getmtime(producer.POLL), 0)
+        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["coordinate_failed", "coordinate_failed"])
+
+    def test_a_poll_record_that_cannot_be_written_does_not_stop_the_service(self):
+        self.patch(coordinator, "coordinate", lambda: [])
+        os.makedirs(producer.POLL)  # A folder in the record's place makes the write fail.
+        start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
+        self.assertEqual(producer.look_over(None, start), start)
+        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["poll_record_failed"])
+
+    def test_no_poll_record_is_written_before_the_old_data_folder_is_moved(self):
+        # Writing the record would make the new data folder, and the service's start then would never move the old one there.
+        self.patch(coordinator, "coordinate", lambda: [])
+        self.patch(producer, "OLD_DATA", self.root)
+        producer.look_over(None, datetime.datetime(2026, 12, 9, 2, 30).astimezone())
+        self.assertFalse(os.path.exists(producer.POLL))
 
 
 class StartCase(Case):

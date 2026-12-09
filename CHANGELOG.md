@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-09: the service rewrites `%LOCALAPPDATA%\OrreriumStudios\Artemis\poll.json` at the end of each coordinator poll that did not fail, with the poll's time in it, so studio-policy's guard can tell when Artemis is not functioning: its service not running or no poll recorded in 15 minutes (issue 31; studio-policy `docs/DECISIONS.md:210`). A failed poll leaves the record as it was, a record that cannot be written is journaled as `poll_record_failed` and the service goes on, and no record is written while the service still uses the old data folder, so the record never makes the new folder before the move. The service that runs on this PC today is studio-operations', which takes the same change in its issue 141.
+
 ## [1.0.1] - 2026-12-05
 
 ### Fixed

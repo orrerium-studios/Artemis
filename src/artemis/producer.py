@@ -30,6 +30,8 @@ CONFIG = AUDIT["producer"]
 # Artemis's data folder, 1 folder per app under the company folder (JP, 2026-12-04, Artemis `docs/DECISIONS.md`); the folder of studio-operations 1.26.0 and earlier is moved here once.
 OLD_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
 NEW_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "Artemis")
+# Artemis's poll record: the service rewrites it at the end of each coordinator poll that did not fail, and studio-policy's guard counts Artemis as not functioning when its time of change is more than 15 minutes old (JP, 2026-12-09, studio-policy docs/DECISIONS.md:210: "Not running or no poll"; issue 31). It is written only once the data folder is the new one, so it never makes the new folder before the old one is moved there.
+POLL = os.path.join(NEW_DATA, "poll.json")
 
 
 def data_folder(old=None, new=None):
@@ -1025,7 +1027,7 @@ def service(runner=None, rounds=None, pause=None):
 
 
 def look_over(looked, moment=None):
-    # Runs the coordinator's look over the repositories once its interval has passed since the last, and returns when it last looked; a look that fails is journaled and the service goes on.
+    # Runs the coordinator's look over the repositories once its interval has passed since the last, and returns when it last looked; a look that fails is journaled and the service goes on. A look that did not fail is recorded in POLL, whether or not it changed anything.
     from artemis import coordinator
     moment = moment or now()
     if looked and (moment - looked).total_seconds() < coordinator.SPEC["poll_minutes"] * 60:
@@ -1034,6 +1036,13 @@ def look_over(looked, moment=None):
         coordinator.coordinate()
     except Exception as error:  # The coordinator's look must not stop the service.
         journal([{"at": stamp(), "kind": "coordinate_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+        return moment
+    if os.path.normcase(DATA) == os.path.normcase(OLD_DATA):
+        return moment
+    try:
+        write_atomic(POLL, json.dumps({"polled": stamp(moment), "recorded": stamp()}) + "\n")
+    except OSError as error:  # A poll record that cannot be written must not stop the service.
+        journal([{"at": stamp(), "kind": "poll_record_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
     return moment
 
 
