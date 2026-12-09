@@ -16,7 +16,7 @@ permissions:
 jobs:
   # Reads the changed files with no checkout: scripts/changed_files.py answers whether the jobs that check code run.
   changes:
-    runs-on: [self-hosted, artemis-build]
+    runs-on: [self-hosted, ArtemisBuild]
     timeout-minutes: 10
     outputs:
       run: ${{ steps.read.outputs.run }}
@@ -28,13 +28,13 @@ jobs:
           where bash 2>nul | find /i "Git\bin" >nul && exit /b 0
           for /f "delims=" %%G in ('where git') do for %%B in ("%%~dpG..\bin" "%%~dpG..\..\bin") do if exist "%%~B\bash.exe" (>>"%GITHUB_PATH%" echo %%~fB&exit /b 0)
           exit /b 1
-      - name: Runner Python, which register_runner.ps1 copies to C:/artemis-runner; the runner has no other Python
+      - name: Runner Python, which register_runner.ps1 copies to C:/Runners/Artemis; the runner has no other Python
         shell: bash
         run: |
-          echo 'C:\artemis-runner\python313' >> "$GITHUB_PATH"
-          echo 'C:\artemis-runner\python313\Scripts' >> "$GITHUB_PATH"
+          echo 'C:\Runners\Artemis\python313' >> "$GITHUB_PATH"
+          echo 'C:\Runners\Artemis\python313\Scripts' >> "$GITHUB_PATH"
       - name: Python 3.13 from the runner
-        run: python -c "import sys; assert sys.prefix.lower() == r'c:\artemis-runner\python313', sys.prefix; print(sys.version)"
+        run: python -c "import sys; assert sys.prefix.lower() == r'c:\Runners\Artemis\python313', sys.prefix; print(sys.version)"
       - name: Changed files
         id: read
         shell: bash
@@ -53,7 +53,7 @@ jobs:
     needs: changes
     # Skipped only when the job changes answered that records alone changed, and GitHub reports a skipped job's required check as passed; a job changes that failed runs it.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
-    runs-on: [self-hosted, artemis-build]
+    runs-on: [self-hosted, ArtemisBuild]
     timeout-minutes: 30
     steps:
       # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, docs/DECISIONS.md). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
@@ -66,13 +66,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Runner Python, which register_runner.ps1 copies to C:/artemis-runner; the runner has no other Python
+      - name: Runner Python, which register_runner.ps1 copies to C:/Runners/Artemis; the runner has no other Python
         shell: bash
         run: |
-          echo 'C:\artemis-runner\python313' >> "$GITHUB_PATH"
-          echo 'C:\artemis-runner\python313\Scripts' >> "$GITHUB_PATH"
+          echo 'C:\Runners\Artemis\python313' >> "$GITHUB_PATH"
+          echo 'C:\Runners\Artemis\python313\Scripts' >> "$GITHUB_PATH"
       - name: Python 3.13 from the runner
-        run: python -c "import sys; assert sys.prefix.lower() == r'c:\artemis-runner\python313', sys.prefix; print(sys.version)"
+        run: python -c "import sys; assert sys.prefix.lower() == r'c:\Runners\Artemis\python313', sys.prefix; print(sys.version)"
       - name: Workflow files
         shell: bash
         run: |
