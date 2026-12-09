@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -305,6 +306,32 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(state["turns"], [{"q": "Where is &lt;Aimia&gt;?", "a": "<table><tr><th>Bug</th><th>Step</th></tr>\n<tr><td>Aimia</td><td>rig</td></tr>\n</table>"}])
         self.assertEqual(self.post(base + "/new").status, 200)
         self.assertEqual(self.state(base)["turns"], [])
+
+    def test_new_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
+        # Issue 36: a server that answers with request data unread makes Windows reset the connection, so /new must read the body before its 409. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        class Slow(Runner):
+            def __call__(self, prompt, resume=None):
+                gate.wait(10)
+                return super().__call__(prompt, resume)
+
+        base, server = self.served(Slow("Done.", session="run-1"))
+        self.assertEqual(self.post(base + "/chat", "Where is it?").status, 202)
+        body = urllib.parse.urlencode({"q": "Again?"}).encode()
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as conn:
+            conn.sendall(b"POST /new HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n")
+            conn.settimeout(1)
+            with self.assertRaises(socket.timeout, msg="/new answered before it read the request"):
+                conn.recv(1024)
+            conn.settimeout(10)
+            conn.sendall(body)
+            answer = b""
+            while chunk := conn.recv(4096):
+                answer += chunk
+        self.assertTrue(answer.startswith(b"HTTP/1.1 409"), answer)
+        self.assertTrue(answer.endswith(b"A turn is still running."), answer)
 
     def test_a_turn_that_fails_is_shown_as_the_answer_and_frees_the_window(self):
         base, _ = self.served(Runner(error=RuntimeError("limit reached")))
