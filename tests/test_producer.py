@@ -395,7 +395,11 @@ class ProducerCase(unittest.TestCase):
             if result is not None:
                 yield ResultMessage(**result)
 
-        kit.ToolAgentOptions, kit.query = ToolAgentOptions, query
+        class HookMatcher:
+            def __init__(self, matcher=None, hooks=()):
+                self.matcher, self.hooks = matcher, list(hooks)
+
+        kit.ToolAgentOptions, kit.query, kit.HookMatcher = ToolAgentOptions, query, HookMatcher
 
         def sdk():
             if missing:
@@ -421,11 +425,11 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(options["env"], {producer.RUN_MARK: "1"})
         self.assertTrue(os.path.isdir(options["cwd"]))
         allowed = options["allowed_tools"]
-        # The 1 file a run may edit is a decision log, to file a ruling JP states (issue 113).
-        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/code-orrery/**/docs/DECISIONS.md)"])
+        # The 1 file a run may edit is the decision log of a ruling worktree, to file a ruling JP states (issues 113 and 44); tests/test_tool_guard.py holds every rule to the instructions.
+        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/code-orrery/*-ruling-*/docs/DECISIONS.md)"])
         self.assertEqual([tool for tool in allowed if tool in ("Bash", "PowerShell")], [])
         # On JP's word a run starts a session, files a ruling through a pull request and cuts a video into stills (issue 113).
-        for tool in ("Bash(py -3.13 -m artemis start:*)", "Bash(gh pr " + "create:*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
+        for tool in ("Bash(py -3.13 -m artemis start:*)", "Bash(gh pr " + "create --repo * --base working --head ruling-*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
             self.assertIn(tool, allowed)
         for words in ("artemis start <owner>/<name>", "worktree add -b ruling-", "--base working", "-frames:v 12", "Read a picture by its path"):
             self.assertIn(words, told)
@@ -451,6 +455,9 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(len(kit.runs), 2)
         self.assertEqual(kit.runs[0][0], "the prompt")
         self.assertEqual(kit.runs[0][1]["permission_mode"], "dontAsk")
+        # Every tool call of every run passes the tool guard first (issue 44).
+        (matcher,) = kit.runs[0][1]["hooks"]["PreToolUse"]
+        self.assertEqual((matcher.matcher, matcher.hooks), (None, [producer.tool_guard.hook]))
 
     def test_a_run_that_ends_in_an_error_or_with_no_result_raises(self):
         self.engine({"is_error": True, "result": "limit reached", "total_cost_usd": 0, "usage": {}, "num_turns": 1, "session_id": "run-1"})
