@@ -709,9 +709,9 @@ def opening(picture):
 
 
 def spend_today():
-    # Adds up what today's wakes and questions cost, from the journal.
-    runs = store().journal_of_day(now().date().isoformat(), ("wake", "ask"))
-    return len(runs), round(sum(entry.get("cost_usd") or 0 for entry in runs), 2)
+    # Adds up what today's runs cost, every kind of run in the runs table (issue 46).
+    runs = store().runs_of_day(now().date().isoformat())
+    return len(runs), round(sum(run["cost_usd"] or 0 for run in runs), 2)
 
 
 # The name JP gave the associate producer (docs/DECISIONS.md, 2026-12-02), shown on its page; the window app carries the same name as its program's name, and a test holds the 2 together.
@@ -765,8 +765,8 @@ def activity():
     days = []
     for back in range(7):
         day = (today - datetime.timedelta(days=back)).isoformat()
-        runs = store().journal_of_day(day, ("wake", "ask"))
-        days.append({"day": day, "runs": len(runs), "cost_usd": round(sum(entry.get("cost_usd") or 0 for entry in runs), 2)})
+        runs = store().runs_of_day(day)
+        days.append({"day": day, "runs": len(runs), "cost_usd": round(sum(run["cost_usd"] or 0 for run in runs), 2)})
     return {"days": days, "runs": [{name: run[name] for name in ("id", "at", "kind", "seconds", "turns", "cost_usd", "error")} for run in store().runs(CONFIG["activity_runs"])]}
 
 

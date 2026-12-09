@@ -75,10 +75,6 @@ class Store:
     def journal_tail(self, count):
         return [json.loads(row["body"]) for row in reversed(self.rows("select body from journal order by id desc limit ?", (count,)))]
 
-    def journal_of_day(self, day, kinds):
-        marks = ",".join("?" * len(kinds))
-        return [json.loads(row["body"]) for row in self.rows(f"select body from journal where at like ? and kind in ({marks}) order by id", (day + "%", *kinds))]
-
     def get(self, key, default):
         found = self.rows("select value from state where key = ?", (key,))
         return json.loads(found[0]["value"]) if found else default
@@ -92,6 +88,10 @@ class Store:
 
     def runs(self, limit):
         return [{**row, "usage": json.loads(row["usage"] or "null")} for row in self.rows("select * from runs order by rowid desc limit ?", (limit,))]
+
+    def runs_of_day(self, day):
+        # Every run of the day, whatever its kind, so the shown spend attributes every cost (FinOps Framework, cost allocation; issue 46).
+        return self.rows("select id, kind, cost_usd from runs where at like ? order by rowid", (day + "%",))
 
     def set_fact(self, key, label, value, state, source, at):
         # Holds 1 fact: `known` when JP said it, `unknown` when he skipped the question, so it is worked without and not asked again.
