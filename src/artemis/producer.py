@@ -926,6 +926,8 @@ def site(runner=None):
         return StreamingResponse(stream(), media_type="text/event-stream", headers={**fresh, "X-Accel-Buffering": "no"})
 
     async def new(request):
+        # The request is read before any answer: a server that closes a connection with request data unread makes Windows reset it, and the client gets WinError 10053 in place of the 409 (issue 36, as studio-operations issue 134 fixed in its copy).
+        await request.body()
         if WORKING:
             return PlainTextResponse("A turn is still running.", 409)
         save("chat", {})
