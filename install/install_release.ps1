@@ -1,9 +1,9 @@
 # Puts one built Artemis release in place: the wheel of artemis into Python 3.13, the skill associate-producer into one user's profile, the window app under the user's programs and, unless -NoTasks, the task \Orrerium\Associate producer that runs the service.
-# Usage: install_release.ps1 -Config <settings file of the release pull>, which studio-policy's deploy\pull_release.ps1 runs as SYSTEM from the package's install folder; or install_release.ps1 -Wheels <folder> for the signed-in user
+# Usage: install_release.ps1 -Config <settings file of the release pull>, which StudioPolicy's deploy\pull_release.ps1 runs as SYSTEM from the package's install folder; or install_release.ps1 -Wheels <folder> for the signed-in user
 param(
     # The settings file deploy\register_task.ps1 wrote for this project: python, user, user_profile, documents and local_app_data.
     [string]$Config,
-    # The Python 3.13 the package is installed into; studio-operations' release has put studio-jobs there.
+    # The Python 3.13 the package is installed into; StudioOperations' release has put studio-jobs there.
     [string]$Python,
     # The account the service runs as.
     [string]$User,
@@ -40,7 +40,7 @@ if ($Config) {
     if (-not $UserProfile) { $UserProfile = $settings.user_profile }
     if (-not $LocalAppData) { $LocalAppData = $settings.local_app_data }
     foreach ($key in 'user', 'user_profile', 'local_app_data') {
-        if (-not $settings.$key) { throw "$Config holds no $key. Register the project again with the deploy\register_task.ps1 of studio-policy 2.9.0 or later." }
+        if (-not $settings.$key) { throw "$Config holds no $key. Register the project again with the deploy\register_task.ps1 of StudioPolicy 2.9.0 or later." }
     }
 }
 if (-not $Python) { $Python = (& py -3.13 -c 'import sys; print(sys.executable)').Trim(); Assert-Exit 'finding Python 3.13' }
@@ -57,7 +57,7 @@ $own = @(Get-ChildItem -LiteralPath $Wheels -File -Filter '*.whl' | Where-Object
 if ($own.Count -ne 1) { throw "$Wheels holds $($own.Count) wheels of artemis, not 1." }
 $version = [regex]::Match($own[0].Name, '^artemis-(\d+\.\d+\.\d+)-').Groups[1].Value
 Write-Host "Installing Artemis $version into $Python"
-# Only Artemis's own wheel, with no index and no dependencies: studio-jobs, starlette and uvicorn come with studio-operations' release.
+# Only Artemis's own wheel, with no index and no dependencies: studio-jobs, starlette and uvicorn come with StudioOperations' release.
 & $Python -I -m pip install --disable-pip-version-check --quiet --no-index --no-deps --force-reinstall $own[0].FullName
 Assert-Exit 'pip install'
 
@@ -135,7 +135,7 @@ Write-Host "Window app $appName $version installed to $target; the Start menu en
 
 if ($NoTasks) { Write-Host 'The scheduled task is left as it is'; exit 0 }
 
-# Registers the task that runs the service from the user's sign-in on, then starts the service again so it runs the version just installed. The service of studio-operations 1.26.0 and earlier, `studio_jobs.producer`, is stopped as well, and the new one moves its data folder at its first start.
+# Registers the task that runs the service from the user's sign-in on, then starts the service again so it runs the version just installed. The service of StudioOperations 1.26.0 and earlier, `studio_jobs.producer`, is stopped as well, and the new one moves its data folder at its first start.
 $pyw = (Get-Command pyw.exe -ErrorAction Stop).Source
 $action = New-ScheduledTaskAction -Execute $pyw -Argument '-3.13 -m artemis service' -WorkingDirectory $temp
 $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited

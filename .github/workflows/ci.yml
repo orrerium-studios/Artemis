@@ -102,7 +102,7 @@ jobs:
           GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
-          python -m pip install --disable-pip-version-check "studio-jobs @ git+https://github.com/orrerium-studios/studio-operations@v1.26.0" playwright==1.65.2 axe-playwright-python==0.1.9
+          python -m pip install --disable-pip-version-check "studio-jobs @ git+https://github.com/orrerium-studios/StudioOperations@v1.26.0" playwright==1.65.2 axe-playwright-python==0.1.9
           python -m pip install --disable-pip-version-check --no-deps .
       - name: Build the window app
         shell: bash
@@ -110,7 +110,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
-      # studio_jobs, which the tests import, loads git_check, names and studioissues from the studio hooks folder the global git config names, as studio-operations' ci sets it on its runner. The folder holds no hook script that git runs.
+      # studio_jobs, which the tests import, loads git_check, names and studioissues from the studio hooks folder the global git config names, as StudioOperations' ci sets it on its runner. The folder holds no hook script that git runs.
       - name: The studio hooks folder for the tests
         shell: bash
         env:
@@ -118,9 +118,9 @@ jobs:
           GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
-          rm -rf "$RUNNER_TEMP/studio-policy"
-          git clone --quiet --depth 1 --branch main https://github.com/orrerium-studios/studio-policy.git "$RUNNER_TEMP/studio-policy"
-          cp "$RUNNER_TEMP/studio-policy/hooks/tool.example.json" "$RUNNER_TEMP/studio-policy/hooks/tool.json"
-          git config --global core.hooksPath "$(cygpath -m "$RUNNER_TEMP/studio-policy/git-hooks")"
+          rm -rf "$RUNNER_TEMP/StudioPolicy"
+          git clone --quiet --depth 1 --branch main https://github.com/orrerium-studios/StudioPolicy.git "$RUNNER_TEMP/StudioPolicy"
+          cp "$RUNNER_TEMP/StudioPolicy/hooks/tool.example.json" "$RUNNER_TEMP/StudioPolicy/hooks/tool.json"
+          git config --global core.hooksPath "$(cygpath -m "$RUNNER_TEMP/StudioPolicy/git-hooks")"
       - name: Tests
         run: python -I scripts/run_tests.py

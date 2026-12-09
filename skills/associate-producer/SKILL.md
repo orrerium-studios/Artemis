@@ -46,7 +46,7 @@ The record is generated. It is never edited, and nothing in it is copied into me
 | Work finished | The pull request that closes its issues |
 | A ruling JP made | A row in `docs\DECISIONS.md` of the repository it governs, in the same response, his words verbatim, with 1 of the 4 status words |
 | A question only JP can answer | An issue assigned to `kindaginga` that names its decision log rows as `DECISIONS.md:<line>` |
-| A project becomes active or parked, on JP's ruling | `weekly.open_projects` or `routine.parked` in studio-operations `src\studio_jobs\studio_audit.json`, through a pull request |
+| A project becomes active or parked, on JP's ruling | `weekly.open_projects` or `routine.parked` in StudioOperations `src\studio_jobs\studio_audit.json`, through a pull request |
 | Commits that are not on GitHub | The session that owns the branch pushes it; this role reports the branch and its count to JP |
 
 ## 4. What the record cannot see

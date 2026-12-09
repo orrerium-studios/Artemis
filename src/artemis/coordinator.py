@@ -6,7 +6,7 @@ import subprocess
 import uuid
 
 # Usage: py -3.13 -m artemis coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text>
-# Artemis as JP's coordinator (studio-policy docs/DECISIONS.md:176 and :177; issues 109 and 110): after a group's pull request merges, Artemis alone
+# Artemis as JP's coordinator (StudioPolicy docs/DECISIONS.md:176 and :177; issues 109 and 110): after a group's pull request merges, Artemis alone
 # starts the session for that repository's next group, and it can message a working session. This is the service delivery manager role of the
 # Kanban Method (Anderson, Kanban, 2010): one role pulls the next item when capacity frees. Every recommendation Artemis gives names, in the same
 # sentence, the industry standard it comes from and the decision log row it rests on (C16); `refused` names each one that does not.
@@ -17,7 +17,7 @@ NO_WINDOW = producer.NO_WINDOW
 
 
 def ledger_path():
-    # The file that records every session Artemis started, by session id. studio-policy's guard reads it to tell a session Artemis started from any other.
+    # The file that records every session Artemis started, by session id. StudioPolicy's guard reads it to tell a session Artemis started from any other.
     return producer.file(SPEC["ledger"])
 
 
@@ -82,7 +82,7 @@ def strip_refused(text):
 
 # The coordinator role of issue 109.
 def project_name(slug):
-    # The name a session of the repository is titled by: the first name studio-policy's hooks/session_titles.json lists for it (C129).
+    # The name a session of the repository is titled by: the first name StudioPolicy's hooks/session_titles.json lists for it (C129).
     from studio_jobs import jobs
     with open(os.path.join(os.path.dirname(jobs.HOOKS), *SPEC["titles"].split("/")), encoding="utf-8") as f:
         projects = json.load(f)["projects"]
@@ -122,7 +122,7 @@ def brief(slug, issues, claim):
     # The first message of the session Artemis starts: what it is, the claim it runs at once (C28) and how its work lands.
     listed = ", ".join(f"#{number}" for number, _ in issues)
     return (
-        f"Artemis started this session for {slug}, group {listed}, as studio-policy docs/DECISIONS.md:177 sets. "
+        f"Artemis started this session for {slug}, group {listed}, as StudioPolicy docs/DECISIONS.md:177 sets. "
         f"Claim the group at once from this worktree, before any other step: `{claim}`. "
         f"Then read each issue with `gh issue view <number> --repo {slug}` and work the group in 1 pull request into working whose text closes each of its issues. "
         "Start and propose no other session (C29)."
@@ -130,9 +130,10 @@ def brief(slug, issues, claim):
 
 
 def worktree(repo, branch):
-    # Makes the worktree the session works in, beside the repository's checkout, on a new branch cut from origin/working (C84), and returns its folder.
+    # Makes the worktree the session works in, in the studio's Worktrees folder as <Repository><Branch> in PascalCase (JP, 2026-12-09,
+    # StudioPolicy docs/DECISIONS.md; issue 254), on a new branch cut from origin/working (C84), and returns its folder.
     from studio_jobs import jobs
-    folder = f"{repo}-{branch}"
+    folder = os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
     jobs.git_ok(repo, "fetch", "--quiet", "origin", SPEC["base"])
     jobs.git_ok(repo, "worktree", "add", "-b", branch, folder, f"origin/{SPEC['base']}")
     return folder
@@ -158,7 +159,7 @@ def start(repo, slug, issues, opener=None):
 
 
 def claim_args(slug, numbers):
-    # The claim of studio-policy's installed open steps program for these issues (C28).
+    # The claim of StudioPolicy's installed open steps program for these issues (C28).
     from studio_jobs import jobs
     return ["py", "-3.13", jobs.open_steps_script(), "claim", "--repo", slug, "--issue", *[str(number) for number in numbers]]
 

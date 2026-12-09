@@ -310,11 +310,11 @@ def main():
             "",
             "| Date | JP's words | Ruling | Status |",
             "|---|---|---|---|",
-            "| 2026-10-24 | \"orrerium-studios\" | studio-operations and the other repositories are owned on GitHub by orrerium-studios | COMPLETE |",
-            "| 2026-11-12 | \"Private\" | The GitHub repository of studio-operations is private | COMPLETE |",
-            "| 2026-11-13 | \"Yes\" | studio-operations runs its checks on GitHub | COMPLETE |",
+            "| 2026-10-24 | \"orrerium-studios\" | StudioOperations and the other repositories are owned on GitHub by orrerium-studios | COMPLETE |",
+            "| 2026-11-12 | \"Private\" | The GitHub repository of StudioOperations is private | COMPLETE |",
+            "| 2026-11-13 | \"Yes\" | StudioOperations runs its checks on GitHub | COMPLETE |",
         ]) + "\n", encoding="utf-8")
-        asked = "Decide whether studio-operations gets a repository on GitHub"
+        asked = "Decide whether StudioOperations gets a repository on GitHub"
         views = lambda state: [call for call in state["calls"] if call[:2] == ["issue", "view"]]
         done, state = run([dict(issue(5, OWNER), title=asked, body="The log holds DECISIONS.md:5.")], "enforce", cwd=logged)
         case("enforce takes the owner's assignment back from an issue that does not name each decision log row holding every word of its title, and names the missing row on it", done.returncode == 0 and holders(state) == {5: []} and len(state["issues"][0]["comments"]) == 1 and "DECISIONS.md:6" in state["issues"][0]["comments"][0] and "DECISIONS.md:5" not in state["issues"][0]["comments"][0] and "DECISIONS.md:7" not in state["issues"][0]["comments"][0], done.stdout + done.stderr + str(state["issues"][0]))
@@ -347,7 +347,7 @@ def main():
 
     workflow = (ROOT / ".github" / "workflows" / "open-steps.yml").read_text(encoding="utf-8")
     case("the workflow runs enforce on GitHub each time an issue is assigned or closed, with a token that may write issues and nothing else", re.search(r"^on:\n  issues:\n    types: \[assigned, closed\]\n", workflow, re.M) is not None and re.search(r"^permissions: \{\}$", workflow, re.M) is not None and re.search(r"^    permissions:\n      contents: read\n      issues: write\n", workflow, re.M) is not None and "python scripts/open_steps.py enforce --repo" in workflow, workflow)
-    # The cases on studio-policy's release package and standards run where that repository's standards file is.
+    # The cases on StudioPolicy's release package and standards run where that repository's standards file is.
     if not (ROOT / "standards.template.md").is_file():
         print(f"open steps: {sum(RESULTS)} of {len(RESULTS)} passed")
         sys.exit(0 if all(RESULTS) else 1)

@@ -1,5 +1,5 @@
 name: auto-merge
-# Turns on auto-merge with a merge commit for each pull request that is not a draft as it opens, so it merges once its required checks pass (studio-policy docs/DECISIONS.md:185; GitHub documentation, "Automatically merging a pull request"; project-template issue 80). It acts with the ship App's token, so the merge starts the next workflows. A release pull request from release/<version> is left to ship, which tags the release as it merges.
+# Turns on auto-merge with a merge commit for each pull request that is not a draft as it opens, so it merges once its required checks pass (StudioPolicy docs/DECISIONS.md:185; GitHub documentation, "Automatically merging a pull request"; ProjectTemplate issue 80). It acts with the ship App's token, so the merge starts the next workflows. A release pull request from release/<version> is left to ship, which tags the release as it merges.
 on:
   pull_request:
     types:

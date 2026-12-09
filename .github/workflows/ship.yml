@@ -1,5 +1,5 @@
 name: ship
-# Ships the next release once working passes every check main requires (JP, 2026-11-30, studio-policy docs/DECISIONS.md:154); scripts/ship.py takes 1 step per run, and its merges and pull requests start the next runs because it acts with the ship App's token (project-template issue 73).
+# Ships the next release once working passes every check main requires (JP, 2026-11-30, StudioPolicy docs/DECISIONS.md:154); scripts/ship.py takes 1 step per run, and its merges and pull requests start the next runs because it acts with the ship App's token (ProjectTemplate issue 73).
 on:
   workflow_run:  # zizmor: ignore[dangerous-triggers]
     workflows:
@@ -9,12 +9,12 @@ on:
     branches:
       - working
       - main
-      # The release pull request's own runs, from the branch release/<version> (project-template issue 77).
+      # The release pull request's own runs, from the branch release/<version> (ProjectTemplate issue 77).
       - release/**
   # A release that open issues hold waits on an issue closing, so a closed issue starts the next step (JP, 2026-12-05, docs/DECISIONS.md; issue 22).
   issues:
     types: [closed]
-  # The schedule is a best-effort backup for a step no event started: GitHub delays or drops scheduled runs under load, and ran this 15-minute schedule every 5 to 9 hours in project-template (GitHub Docs, "Events that trigger workflows", schedule; issue 22).
+  # The schedule is a best-effort backup for a step no event started: GitHub delays or drops scheduled runs under load, and ran this 15-minute schedule every 5 to 9 hours in ProjectTemplate (GitHub Docs, "Events that trigger workflows", schedule; issue 22).
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:

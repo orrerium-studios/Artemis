@@ -5,7 +5,7 @@ import sqlite3
 
 # The associate producer's store: 1 SQLite file beside its picture that holds the event queue, the journal, the wake state, the conversation,
 # the record of each run, the facts JP has given and the questions waiting for him (docs/DECISIONS.md, 2026-12-02 rebuild row). The fact store
-# and the question broker follow Project Glass Spear's `context.py` and `broker.py`: no step asks JP anything directly; a wake names the facts
+# and the question broker follow GlassSpear's `context.py` and `broker.py`: no step asks JP anything directly; a wake names the facts
 # it is missing and the decisions each one changes, and the broker drops what is held or waiting, ranks the rest and hands JP 1 question.
 SCHEMA = """
 create table if not exists events (id integer primary key, body text not null);

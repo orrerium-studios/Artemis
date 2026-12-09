@@ -11,5 +11,5 @@
  },
  "install": ["install/install_release.ps1"],
  "smoke": ["install/smoke.py"],
- "note": "The release package studio-policy's deploy/build_package.py builds and its deploy/pull_release.ps1 installs on this PC. files: copied into the install folder as they are, at the same paths as here. The release workflow adds the window app and the wheel of artemis under wheels/. install: the script the release pull runs with -Config <settings file> once the files are in place. smoke: the script it then runs with the configured Python."
+ "note": "The release package StudioPolicy's deploy/build_package.py builds and its deploy/pull_release.ps1 installs on this PC. files: copied into the install folder as they are, at the same paths as here. The release workflow adds the window app and the wheel of artemis under wheels/. install: the script the release pull runs with -Config <settings file> once the files are in place. smoke: the script it then runs with the configured Python."
 }

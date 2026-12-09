@@ -8,7 +8,7 @@ version = "1.0.1"
 description = "Artemis, the associate producer of the studio: its service, its coordinator and the page of its window."
 requires-python = ">=3.13"
 authors = [{ name = "Orrerium Studios" }]
-# studio-jobs is installed by the release of studio-operations, which brings starlette and uvicorn; Artemis's own wheel is installed with no dependencies.
+# studio-jobs is installed by the release of StudioOperations, which brings starlette and uvicorn; Artemis's own wheel is installed with no dependencies.
 dependencies = ["studio-jobs>=1.26.0", "starlette==1.10.0", "uvicorn==0.55.0"]
 
 [tool.setuptools.packages.find]

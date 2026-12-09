@@ -139,49 +139,49 @@ def cases():
     os.chdir(plain)
     try:
         hub = Fake({w: {"test": "success"}}, log=pending)
-        case("working whose Unreleased lists a change cuts and tags nothing, as the package build would refuse it (issue 25)", ship.step(hub, "studio-policy") == ("CHANGELOG.md on working lists changes under [Unreleased]; move them under a new version heading to ship them", "") and hub.done == [], str(hub.done))
+        case("working whose Unreleased lists a change cuts and tags nothing, as the package build would refuse it (issue 25)", ship.step(hub, "StudioPolicy") == ("CHANGELOG.md on working lists changes under [Unreleased]; move them under a new version heading to ship them", "") and hub.done == [], str(hub.done))
         hub = Fake({w: {"test": "success"}}, tags={"v2.8.0"})
-        case("a version already tagged ships nothing", ship.step(hub, "studio-policy") == ("v2.8.0 is released; nothing new to ship", "") and hub.done == [], str(hub.done))
+        case("a version already tagged ships nothing", ship.step(hub, "StudioPolicy") == ("v2.8.0 is released; nothing new to ship", "") and hub.done == [], str(hub.done))
         hub = Fake({w: {"test": "success"}})
-        message, tag = ship.step(hub, "studio-policy")
-        case("working with every check main requires passed is cut to release/2.8.0, merged from it, tagged and released, and the branch goes", tag == "v2.8.0" and hub.done == [("cut", "release/2.8.0", "w"), ("pull request", "main", "release/2.8.0", "Release studio-policy 2.8.0"), ("merge", 112, "w"), ("release", "v2.8.0", "studio-policy 2.8.0", True), ("delete", "release/2.8.0")], str(hub.done))
+        message, tag = ship.step(hub, "StudioPolicy")
+        case("working with every check main requires passed is cut to release/2.8.0, merged from it, tagged and released, and the branch goes", tag == "v2.8.0" and hub.done == [("cut", "release/2.8.0", "w"), ("pull request", "main", "release/2.8.0", "Release StudioPolicy 2.8.0"), ("merge", 112, "w"), ("release", "v2.8.0", "StudioPolicy 2.8.0", True), ("delete", "release/2.8.0")], str(hub.done))
         r = "r" * 40
         hub = Fake({w: {"test": "success"}, r: {"test": "success"}}, refused=True)
-        ship.step(hub, "studio-policy")
+        ship.step(hub, "StudioPolicy")
         hub.heads["working"] = "x" * 40
         hub.done = []
-        message, tag = ship.step(hub, "studio-policy")
-        case("a merge into working after the cut leaves the release pull request's head unchanged", hub.branches == {"release/2.8.0": w} and hub.done == [("pull request", "main", "release/2.8.0", "Release studio-policy 2.8.0")] and "waits" in message, message + str(hub.done))
+        message, tag = ship.step(hub, "StudioPolicy")
+        case("a merge into working after the cut leaves the release pull request's head unchanged", hub.branches == {"release/2.8.0": w} and hub.done == [("pull request", "main", "release/2.8.0", "Release StudioPolicy 2.8.0")] and "waits" in message, message + str(hub.done))
         hub = Fake({r: {"test": "success"}}, branches={"release/2.8.0": r, "release/2.7.0": "o" * 40}, tags={"v2.7.0"})
         hub.heads["working"] = "x" * 40
-        message, tag = ship.step(hub, "studio-policy")
-        case("an open release branch ships its own commit, not working's, and a tagged one is passed over", tag == "v2.8.0" and hub.done == [("pull request", "main", "release/2.8.0", "Release studio-policy 2.8.0"), ("merge", 112, "r"), ("release", "v2.8.0", "studio-policy 2.8.0", True), ("delete", "release/2.8.0")], str(hub.done))
+        message, tag = ship.step(hub, "StudioPolicy")
+        case("an open release branch ships its own commit, not working's, and a tagged one is passed over", tag == "v2.8.0" and hub.done == [("pull request", "main", "release/2.8.0", "Release StudioPolicy 2.8.0"), ("merge", 112, "r"), ("release", "v2.8.0", "StudioPolicy 2.8.0", True), ("delete", "release/2.8.0")], str(hub.done))
         hub = Fake({w: {"test": "failure"}}, attempts={"test": 1})
-        message, tag = ship.step(hub, "studio-policy")
+        message, tag = ship.step(hub, "StudioPolicy")
         case("a required check that failed on its first attempt has its failed jobs rerun and the step waits", tag == "" and "reran" in message and hub.done == [("rerun failed", 100)], message + str(hub.done))
         hub = Fake({w: {"test": "failure"}}, attempts={"test": 2})
         try:
-            ship.step(hub, "studio-policy")
+            ship.step(hub, "StudioPolicy")
             raised = False
         except RuntimeError as error:
             raised = "again after 1 rerun" in str(error)
         case("a required check that failed on attempt 2 stops the ship with an error and nothing reruns", raised and hub.done == [], str(hub.done))
         case("a skipped required check counts as passed, as GitHub counts it", ship.gate(["test", "build"], {"test": "success", "build": "skipped"}) == ("passed", []))
         hub = Fake({w: {"test": "success"}}, need=("test", "build"))
-        message, tag = ship.step(hub, "ProjectBeam")
+        message, tag = ship.step(hub, "Beam")
         case("a check main requires that never ran on working is started there and nothing merges", tag == "" and hub.done == [("dispatch", "build.yml", "working")], str(hub.done))
         hub = Fake({w: {"test": "success", "build": "in_progress"}}, need=("test", "build"))
-        case("a required check still running holds the merge", ship.step(hub, "ProjectBeam")[1] == "" and hub.done == [], str(hub.done))
+        case("a required check still running holds the merge", ship.step(hub, "Beam")[1] == "" and hub.done == [], str(hub.done))
         hub = Fake({w: {"test": "failure"}})
         try:
-            ship.step(hub, "studio-policy")
+            ship.step(hub, "StudioPolicy")
             raised = False
         except RuntimeError as error:
             raised = "failed the check(s) test" in str(error)
         case("a failed required check stops the ship with an error and nothing merges", raised and hub.done == [], str(hub.done))
         hub = Fake({w: {"test": "success"}}, need=("test", "lint"))
         try:
-            ship.step(hub, "studio-policy")
+            ship.step(hub, "StudioPolicy")
             raised = False
         except RuntimeError as error:
             raised = "lint" in str(error)
@@ -191,31 +191,31 @@ def cases():
     os.chdir(templated)
     try:
         hub = Fake({w: {"test": "success"}}, hold="#34 is open")
-        message, tag = ship.step(hub, "project-template")
-        case("an open issue the release does not close holds it after the pull request opens", tag == "" and "#34 is open" in message and hub.done == [("cut", "release/2.8.0", "w"), ("pull request", "main", "release/2.8.0", "Release project-template 2.8.0")], str(hub.done))
+        message, tag = ship.step(hub, "ProjectTemplate")
+        case("an open issue the release does not close holds it after the pull request opens", tag == "" and "#34 is open" in message and hub.done == [("cut", "release/2.8.0", "w"), ("pull request", "main", "release/2.8.0", "Release ProjectTemplate 2.8.0")], str(hub.done))
         hub = Fake({w: {"test": "success"}, m: {}})
-        message, tag = ship.step(hub, "project-template")
+        message, tag = ship.step(hub, "ProjectTemplate")
         case("a shipped release starts the checks working requires on main's new commit", tag == "v2.8.0" and hub.done[-1] == ("dispatch", "ci.yml", "main"), str(hub.done))
         hub = Fake({m: {}}, contained=False)
-        message, tag = ship.step(hub, "project-template")
+        message, tag = ship.step(hub, "ProjectTemplate")
         case("main not yet merged back starts working's checks on main first", hub.done == [("dispatch", "ci.yml", "main")] and tag == "", str(hub.done))
         hub = Fake({m: {"test": "success"}}, contained=False)
-        message, tag = ship.step(hub, "project-template")
+        message, tag = ship.step(hub, "ProjectTemplate")
         case("main with its checks passed is merged back into working before any new release", hub.done == [("pull request", "working", "main", "Merge main back into working"), ("merge", 112, "m")], str(hub.done))
         hub = Fake({m: {"test": "success"}}, contained=False, refused=True, waiting=1)
-        message, tag = ship.step(hub, "project-template")
+        message, tag = ship.step(hub, "ProjectTemplate")
         case("a merge back the rules still refuse waits, reruns the run waiting for approval and raises nothing", tag == "" and "waits" in message and hub.done == [("pull request", "working", "main", "Merge main back into working"), ("rerun", 1, "m")], message + str(hub.done))
         hub = Fake({w: {"test": "success"}}, refused=True)
-        message, tag = ship.step(hub, "project-template")
+        message, tag = ship.step(hub, "ProjectTemplate")
         case("a release the rules still refuse waits and releases nothing", tag == "" and "waits" in message and not any(d[0] == "release" for d in hub.done), message + str(hub.done))
         hub = Fake({w: {"test": "success"}}, refused=True, waiting=1)
-        message, tag = ship.step(hub, "project-template")
+        message, tag = ship.step(hub, "ProjectTemplate")
         case("a release the rules refuse after its hold cleared reruns its stale pull request run", tag == "" and ("rerun", 1, "w") in hub.done, message + str(hub.done))
         sent = []
-        github = ship.GitHub("orrerium-studios/project-template")
+        github = ship.GitHub("orrerium-studios/ProjectTemplate")
         github.api = lambda path: [{"workflow_runs": [{"check_suite_id": 7}]}] if "event=pull_request" in path else [{"check_runs": [{"name": "test", "check_suite": {"id": 7}, "conclusion": "failure"}, {"name": "test", "check_suite": {"id": 8}, "conclusion": "success"}]}]
         kept = github.checks("w" * 40)
-        github = ship.GitHub("orrerium-studios/project-template")
+        github = ship.GitHub("orrerium-studios/ProjectTemplate")
         github.checks = lambda sha: [{"name": "build", "check_suite": {"id": 9}, "conclusion": "failure", "started_at": "2026-12-04T06:36:00Z", "id": 3}, {"name": "test", "check_suite": {"id": 8}, "conclusion": "success", "started_at": "2026-12-04T06:30:00Z", "id": 2}]
         github.api = lambda path: [{"workflow_runs": [{"id": 41, "check_suite_id": 9, "run_attempt": 1}, {"id": 40, "check_suite_id": 8, "run_attempt": 1}]}]
         case("a failed check is traced to its workflow run and that run's attempt", github.failed_runs("m" * 40, ["build"]) == [(41, 1)] and github.failed_runs("m" * 40, ["lint"]) == [], str(github.failed_runs("m" * 40, ["build"])))
@@ -225,49 +225,49 @@ def cases():
     os.chdir(plain)
     try:
         hub = Fake({w: {"test": "success"}}, contained=False)
-        case("a repository with no open-issue check never merges main back", ship.step(hub, "studio-policy")[1] == "v2.8.0" and not any(d[0] == "dispatch" for d in hub.done), str(hub.done))
+        case("a repository with no open-issue check never merges main back", ship.step(hub, "StudioPolicy")[1] == "v2.8.0" and not any(d[0] == "dispatch" for d in hub.done), str(hub.done))
     finally:
         os.chdir(home)
     os.chdir(plain)
     try:
         hub = Fake({w: {"test": "failure"}})
         try:
-            ship.main(["--repo", "orrerium-studios/studio-policy", "--output", ""], hub)
+            ship.main(["--repo", "orrerium-studios/StudioPolicy", "--output", ""], hub)
             raised = False
         except RuntimeError:
             raised = True
         case("a failed step opens 1 issue naming the ruling and the run still fails", raised and hub.done == [("issue", "Failed ship", True)], str(hub.done))
         hub = Fake({w: {"test": "failure"}}, failed=[60])
         try:
-            ship.main(["--repo", "orrerium-studios/studio-policy", "--output", ""], hub)
+            ship.main(["--repo", "orrerium-studios/StudioPolicy", "--output", ""], hub)
         except RuntimeError:
             pass
         case("a failed step with a failure issue already open opens no second one", hub.done == [], str(hub.done))
         hub = Fake({w: {"test": "success"}}, failed=[60, 61])
-        ship.main(["--repo", "orrerium-studios/studio-policy", "--output", ""], hub)
+        ship.main(["--repo", "orrerium-studios/StudioPolicy", "--output", ""], hub)
         case("a run that completes its step closes every open failure issue", ("close", 60) in hub.done and ("close", 61) in hub.done and hub.failed == [], str(hub.done))
         hub = Fake({w: {"test": "success"}}, failed=[60])
         sent = []
-        hub_gh = ship.GitHub("orrerium-studios/studio-policy")
+        hub_gh = ship.GitHub("orrerium-studios/StudioPolicy")
         hub_gh.gh = lambda *args: (_ for _ in ()).throw(RuntimeError("gh pr failed: GraphQL: Repository rule violations found Required status check \"test\" is expected."))
         case("a merge GitHub's rules refuse reads as not merged", hub_gh.merge(59, "m" * 40) is False)
         sent = []
-        github = ship.GitHub("orrerium-studios/studio-policy")
+        github = ship.GitHub("orrerium-studios/StudioPolicy")
         github.gh = lambda *args: sent.append(args) or ""
         github.issue("Failed ship", "body")
         labels = [sent[0][i + 1] for i, word in enumerate(sent[0]) if word == "--label"] if sent else []
         case("the failure issue carries the label bug and not release-blocker, so it cannot hold the release that would close it", labels == ["bug"], str(sent))
         out = os.path.join(plain, "output.txt")
         hub = Fake({w: {"test": "success"}})
-        ship.main(["--repo", "orrerium-studios/studio-policy", "--output", out], hub)
-        case("a shipped release writes its tag to the run's output and is titled by the repository's name", open(out, encoding="utf-8").read() == "tag=v2.8.0\n" and ("release", "v2.8.0", "studio-policy 2.8.0", True) in hub.done, str(hub.done))
+        ship.main(["--repo", "orrerium-studios/StudioPolicy", "--output", out], hub)
+        case("a shipped release writes its tag to the run's output and is titled by the repository's name", open(out, encoding="utf-8").read() == "tag=v2.8.0\n" and ("release", "v2.8.0", "StudioPolicy 2.8.0", True) in hub.done, str(hub.done))
     finally:
         os.chdir(home)
     saved = ship.step
     try:
         taken = []
         ship.step = lambda hub, title: taken.append(1) or ("started ci.yml on main for test", "")
-        ship.main(["--repo", "orrerium-studios/project-template", "--output", ""], Fake({}))
+        ship.main(["--repo", "orrerium-studios/ProjectTemplate", "--output", ""], Fake({}))
         case("a run takes 1 step and never waits on the run it started", len(taken) == 1, f"{len(taken)} steps")
     finally:
         ship.step = saved

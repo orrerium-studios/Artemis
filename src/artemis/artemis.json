@@ -7,7 +7,7 @@
   "nightly_hour": 22,
   "name": "Artemis",
   "agent": "associate-producer",
-  "focus": "ProjectBeam",
+  "focus": "Beam",
   "stale_pull_days": 1,
   "stale_issue_days": 2,
   "sdk_version": "0.2.189",
@@ -18,14 +18,14 @@
   "max_turns": 60,
   "timeout_minutes": 20,
   "roots": [
-   "code-orrery"
+   "CodeOrrery"
   ],
   "lanes": {
-   "ProjectBeam-lanes": "ProjectBeam"
+   "BeamLanes": "Beam"
   },
   "add_dirs": [
-   "~/code-orrery",
-   "D:/ProjectBeam-lanes",
+   "~/CodeOrrery",
+   "D:/BeamLanes",
    "%LOCALAPPDATA%/OrreriumStudios",
    "~/.{assistant}/projects"
   ],
@@ -49,7 +49,7 @@
    "PowerShell(py -3.13 -m artemis message:*)",
    "Bash(py -3.13 -m artemis start:*)",
    "PowerShell(py -3.13 -m artemis start:*)",
-   "Edit(~/code-orrery/**/docs/DECISIONS.md)",
+   "Edit(~/CodeOrrery/**/docs/DECISIONS.md)",
    "Bash(gh pr create:*)",
    "Bash(ffmpeg:*)",
    "Bash(ffprobe:*)"
