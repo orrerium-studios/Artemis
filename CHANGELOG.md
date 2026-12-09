@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-09: the test of the attended projects reads the studio's repositories from the installed studio-jobs, so it passes with studio-jobs 1.27.0, whose list includes Artemis, as with 1.26.0 (issue 33).
+
 ## [1.0.1] - 2026-12-05
 
 ### Fixed
