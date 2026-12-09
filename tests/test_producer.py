@@ -761,7 +761,10 @@ class ProducerCase(unittest.TestCase):
         costs = {"key": "glassspear.release_date", "question": "When does it release?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: release"], "decisions": ["what I report"]}
         played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
         phone = {"key": "studiooperations.phone_plan", "question": "When is the phone plan due?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: phone"], "decisions": ["what I plan next"]}
-        self.assertEqual(producer.attended(), ["ProjectBeam", "studio-policy", "studio-operations", "studio-issues", "project-template", "frappe-stack", "user-folder"])
+        # The studio's repositories come from the installed studio-jobs, whose list grows by release (issue 33), so the expected list is read from the same settings.
+        studio = [os.path.basename(one) for one in producer.AUDIT["weekly"]["open_projects"]] + list(producer.AUDIT["routine"]["also_covered"])
+        self.assertTrue({"studio-policy", "studio-operations", "user-folder"} <= set(studio))
+        self.assertEqual(producer.attended(), ["ProjectBeam"] + studio)
         runner = Runner(self.needs(costs, played, phone))
         done = producer.wake("events", runner)
         # The studio's own repositories stay in its attention beside the project in focus.
