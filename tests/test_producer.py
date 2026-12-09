@@ -53,7 +53,7 @@ class ProducerCase(unittest.TestCase):
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
 
-    def hook(self, kind, session="s1", cwd=r"C:\Users\jp\CodeOrrery\Games\Beam"):
+    def hook(self, kind, session="s1", cwd=r"C:\Users\jp\Orrery\Games\Beam"):
         return producer.hook_event(json.dumps({"hook_event_name": kind, "session_id": session, "cwd": cwd, "transcript_path": r"C:\t\s1.jsonl"}))
 
     def test_a_hook_event_is_queued_in_the_store(self):
@@ -152,13 +152,13 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.due(state, [], producer.now().replace(hour=23)), "")
 
     def test_a_folder_is_named_to_its_project(self):
-        self.assertEqual(producer.project_of(r"C:\Users\jp\CodeOrrery\Games\Beam\worktrees\x"), "Beam")
+        self.assertEqual(producer.project_of(r"C:\Users\jp\Orrery\Games\Beam\worktrees\x"), "Beam")
         self.assertEqual(producer.project_of(r"D:\BeamLanes\lane-k"), "Beam")
         self.assertEqual(producer.project_of(r"C:\Users\jp\code\elsewhere"), "")
 
     def test_a_session_is_briefed_with_its_projects_section_only(self):
         producer.wake("events", Runner())
-        text = producer.brief(r"C:\Users\jp\CodeOrrery\Games\Beam\worktrees\x")
+        text = producer.brief(r"C:\Users\jp\Orrery\Games\Beam\worktrees\x")
         self.assertIn("Brief from the associate producer", text)
         self.assertIn("for Beam", text)
         self.assertIn("Aimia: master locked", text)
@@ -167,20 +167,20 @@ class ProducerCase(unittest.TestCase):
 
     def test_a_worktree_folder_beside_a_project_gets_that_projects_brief(self):
         producer.wake("events", Runner())
-        text = producer.brief(r"C:\Users\jp\CodeOrrery\StudioOperations-producer")
+        text = producer.brief(r"C:\Users\jp\Orrery\StudioOperations-producer")
         self.assertIn("for StudioOperations", text)
         self.assertIn("Version 1.15.0", text)
 
     def test_a_folder_outside_the_studio_or_with_no_picture_gets_no_brief(self):
-        self.assertEqual(producer.brief(r"C:\Users\jp\CodeOrrery\Games\Beam"), "")
+        self.assertEqual(producer.brief(r"C:\Users\jp\Orrery\Games\Beam"), "")
         producer.wake("events", Runner())
         self.assertEqual(producer.brief(r"C:\Users\jp\code\elsewhere"), "")
-        self.assertEqual(producer.brief(r"C:\Users\jp\CodeOrrery\Studio\FrappeStack"), "")
+        self.assertEqual(producer.brief(r"C:\Users\jp\Orrery\Studio\FrappeStack"), "")
 
     def test_a_long_brief_is_cut_at_the_limit_of_a_hooks_text(self):
         long = PICTURE.replace("- Aimia: master locked (`approved/LEDGER.md:11`)", "\n".join(f"- line {n} of the section" for n in range(1200)))
         producer.wake("events", Runner(long))
-        text = producer.brief(r"C:\Users\jp\CodeOrrery\Games\Beam")
+        text = producer.brief(r"C:\Users\jp\Orrery\Games\Beam")
         self.assertLessEqual(len(text), producer.BRIEF_CAP)
         self.assertTrue(text.endswith("(The brief is cut here at the limit of a hook's text.)"))
 
@@ -395,7 +395,7 @@ class ProducerCase(unittest.TestCase):
         self.assertTrue(os.path.isdir(options["cwd"]))
         allowed = options["allowed_tools"]
         # The 1 file a run may edit is a decision log, to file a ruling JP states (issue 113).
-        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/CodeOrrery/**/docs/DECISIONS.md)"])
+        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/Orrery/**/docs/DECISIONS.md)"])
         self.assertEqual([tool for tool in allowed if tool in ("Bash", "PowerShell")], [])
         # On JP's word a run starts a session, files a ruling through a pull request and cuts a video into stills (issue 113).
         for tool in ("Bash(py -3.13 -m artemis start:*)", "Bash(gh pr " + "create:*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
