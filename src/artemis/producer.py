@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window
+# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | report | setup | window
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
@@ -798,6 +798,8 @@ def activity():
 
 def view():
     # What the page shows, as 1 JSON object: the status line, the opening report, the question the broker hands JP, the picture, the conversation, and the question in flight with the answer as far as it is written.
+    # The opening is the newest morning report (issue 90), and the picture's opening only until the service has written the first report.
+    from artemis import report
     picture = read_picture()
     runs, cost = spend_today()
     written = load("state", {}).get("last_wake", "not yet")
@@ -805,7 +807,7 @@ def view():
     return {
         "meta": f"Picture written {written}. Today: {runs} runs, {cost} US dollars. Events waiting: {len(pending())}.",
         "written": written,
-        "opening": to_html(opening(picture)),
+        "opening": to_html(report.latest() or opening(picture)),
         "question": {"id": asked["id"], "question": asked["question"], "choices": asked["choices"], "why": asked["why"], "decisions": asked["decisions"], "waiting": len(store().questions("open"))} if asked else None,
         "picture": to_html(picture),
         "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in load("chat", {}).get("turns", [])],
@@ -1141,6 +1143,10 @@ def service(runner=None, rounds=None, pause=None):
     try:
         while rounds is None or done < rounds:
             last, looked = looked, look_over(looked)
+            if looked != last:
+                # After a pass, the morning report is built again from the records once it is older than its interval (issue 90).
+                from artemis import report
+                report.refresh()
             if looked != last and sessions.RUNNING:
                 # After each look over the repositories, the sessions whose issues are all closed are archived (issue 69).
                 try:
@@ -1328,12 +1334,16 @@ def main(args=None):
         service()
     elif job == "status":
         print(status())
+    elif job == "report":
+        # The morning report, built from the records, written to report.md in the data folder and printed for the start of day (issue 90).
+        from artemis import report
+        report.show()
     elif job == "setup":
         print(setup())
     elif job == "window":
         window()
     else:
-        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window")
+        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | report | setup | window")
 
 
 if __name__ == "__main__":

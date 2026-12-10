@@ -55,6 +55,12 @@ class ProducerCase(unittest.TestCase):
         for name in self.real:
             self.addCleanup(setattr, producer, name, self.real[name])
         producer.stale, producer.plans = lambda moment=None: [], lambda: []
+        # The service's pass runs the supervisor and then builds the morning report (issue 90): no test of the service runs either against the real
+        # repositories, GitHub or sessions; tests/test_supervisor.py and tests/test_report.py test them with their stand-ins.
+        from artemis import report, supervisor
+        for owner, name, value in ((supervisor, "supervise", lambda: []), (report, "refresh", lambda moment=None: False)):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
 

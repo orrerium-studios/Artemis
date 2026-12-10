@@ -129,6 +129,30 @@
   "issue_limit": 300,
   "attempts": 3
  },
+ "planner": {
+  "note": "Issue 91. files: the records of a project that state its goal and plan, read from its checkout when present. file_chars: the characters of each file the model is handed; it may read the rest. issue_limit: the issues read per state. closed_shown: the closed issues the model is shown, newest first, so it names no gap already decided. It runs at producer.nightly_hour. {RULES} in files stands for the project's rules file.",
+  "files": [
+   "README.md",
+   "DEFINITION_OF_DONE.md",
+   "ROADMAP.md",
+   "docs/ROADMAP.md",
+   "docs/PLAN.md",
+   "docs/DESIGN.md",
+   "{RULES}"
+  ],
+  "file_chars": 12000,
+  "issue_limit": 300,
+  "closed_shown": 100
+ },
+ "report": {
+  "note": "Issue 90. file: the morning report in the data folder. rebuild_minutes: the least time between 2 builds by the service, so its passes do not spend GitHub's rate limit. github_limit: the issues or pull requests read per list. starts_kept: the starts of day kept to find the previous one. poll_stale_minutes: the age of the last pass at which Artemis's service counts as not functioning (C29). runs_read: Artemis's own runs read for the plan usage.",
+  "file": "report.md",
+  "rebuild_minutes": 30,
+  "github_limit": 100,
+  "starts_kept": 30,
+  "poll_stale_minutes": 15,
+  "runs_read": 500
+ },
  "knowledge": {
   "note": "Issues 71 and 75. file: the index in the data folder, rebuilt whole from the records. repository_domains and domain_words: the domains an entry belongs to, by its repository and by its words (the domain register of issue 74 replaces them). entry_chars: the characters kept of a paragraph or an issue. issue_limit: the issues read per repository. stop_words: words no search matches on. candidates: the rulings and rules a question is checked against. quote_words: the fewest words a quote of a record must hold. answer_seconds: the longest a check may take before the question goes to JP. review_candidates and review_query_chars: the records a turn's calls are checked against and the length of the search.",
   "file": "knowledge.db",
