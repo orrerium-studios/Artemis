@@ -140,7 +140,10 @@ $pyw = (Get-Command pyw.exe -ErrorAction Stop).Source
 $action = New-ScheduledTaskAction -Execute $pyw -Argument '-3.13 -m artemis service' -WorkingDirectory $temp
 $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
 $taskSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskPath '\Orrerium\' -TaskName 'Associate producer' -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) -Principal $principal -Settings $taskSettings -Description 'Runs Artemis, the associate producer service: serves its page on this PC and wakes the agent on the sessions'' events.' -Force | Out-Null
+# Task Scheduler restarts a task only when it fails to start, not when its program ends later (issue 63), so the sign-in trigger also repeats every 5 minutes with no end: with -MultipleInstances IgnoreNew a running service is left alone and a stopped one starts again (Microsoft Learn, Task Scheduler, "Repetition" and "MultipleInstancesPolicy").
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
+$trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
+Register-ScheduledTask -TaskPath '\Orrerium\' -TaskName 'Associate producer' -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Description 'Runs Artemis, the associate producer service: serves its page on this PC and wakes the agent on the sessions'' events.' -Force | Out-Null
 if (-not (Get-ScheduledTask -TaskPath '\Orrerium\' -TaskName 'Associate producer' -ErrorAction SilentlyContinue)) { throw 'The scheduled task \Orrerium\Associate producer was not registered.' }
 Stop-ScheduledTask -TaskPath '\Orrerium\' -TaskName 'Associate producer' -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" | Where-Object { $_.CommandLine -like '*studio_jobs.producer service*' -or $_.CommandLine -like '*-m artemis service*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false }

@@ -1,5 +1,6 @@
 # Runs install/install_release.ps1 and install/smoke.py on a package built from this checkout, into a virtual environment and stand-in user folders, with -NoTasks, so no real folder and no scheduled task is touched.
 # Usage: py -3.13 tests/test_install_release.py (Windows; the virtual environment sees the studio-jobs this Python has)
+import importlib.util
 import json
 import os
 import pathlib
@@ -27,12 +28,39 @@ def said(done):
     return (done.stdout + done.stderr).strip()
 
 
+def smoke_checks(path):
+    # The task and port checks of smoke.py, on stand-in readings of Windows, so the scheduled task and the port of this PC are not read (issue 45).
+    spec = importlib.util.spec_from_file_location("smoke", path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    old = "C:\\WINDOWS\\pyw.exe -3.13 -m studio_jobs.producer service"
+    new = "C:\\WINDOWS\\pyw.exe -3.13 -m artemis service"
+    case("the task check fails when the task is not registered", smoke.task_problems(None) == [f"the task {smoke.TASK} is not registered"])
+    case("the task check fails when the task runs the StudioOperations service", len(smoke.task_problems([old])) == 1 and "studio_jobs.producer" in smoke.task_problems([old])[0])
+    case("the task check passes when the task runs -m artemis service", smoke.task_problems([new]) == [] and smoke.task_problems(new) == [])
+    held = {"pid": 4242, "state": "Running", "command": "\"C:\\Python313\\pythonw.exe\" -m studio_jobs.producer service"}
+    case("the port check fails when another program holds the page's port", len(smoke.port_problems(8765, held)) == 1 and "4242" in smoke.port_problems(8765, held)[0])
+    case("the port check fails when the program on the port cannot be read", len(smoke.port_problems(8765, dict(held, command=""))) == 1)
+    case("the port check passes when Artemis's service holds the port", smoke.port_problems(8765, dict(held, command="\"C:\\Python313\\pythonw.exe\" -m artemis service")) == [])
+    case("the port check fails when the task runs and nothing answers on the port", len(smoke.port_problems(8765, {"pid": None, "state": "Running"})) == 1)
+    case("the port check passes with nothing on the port while the task waits for its user's sign-in", smoke.port_problems(8765, {"pid": None, "state": "Ready"}) == [])
+    readings = iter([{"actions": [new], "state": "Running", "pid": None, "command": ""}, {"actions": [new], "state": "Running", "pid": 7, "command": "pythonw.exe -m artemis service"}])
+    case("the service check waits for the service the install just started", smoke.service_problems(8765, read=lambda port: next(readings), wait=5, pause=0) == [])
+    stale = smoke.service_problems(8765, read=lambda port: {"actions": [old], "state": "Running", "pid": 4242, "command": old.replace("pyw.exe -3.13", "pythonw.exe")}, wait=0, pause=0)
+    case("the service check reports both the task and the port when the old service runs (issue 45)", len(stale) == 2, str(stale))
+
+
 def main():
-    plan = json.loads((ROOT / "deploy" / "package.json").read_text(encoding="utf-8"))
+    plan =json.loads((ROOT / "deploy" / "package.json").read_text(encoding="utf-8"))
     version = next(line.split('"')[1] for line in (ROOT / "pyproject.toml").read_text(encoding="utf-8").splitlines() if line.startswith("version"))
     case("every file deploy/package.json lists is in the repository", not [rel for rel in plan["files"] if not (ROOT / rel).is_file()])
     case("the install script and the smoke test are among its files", plan["install"][0] in plan["files"] and plan["smoke"][0] in plan["files"])
     case("deploy/package.json names the window app as a built file", "app/Artemis.zip" in plan.get("built", {}))
+    # Issue 63: Task Scheduler restarts a task only when it fails to start, so the service task's sign-in trigger repeats every 5 minutes with no end. The script's own trigger lines are run, with no task registered, and the trigger they build is read.
+    script_text = (ROOT / "install" / "install_release.ps1").read_text(encoding="utf-8")
+    trigger_lines = [line for line in script_text.splitlines() if line.startswith("$trigger")]
+    built_trigger = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "$User = \"$env:USERDOMAIN\\$env:USERNAME\"; " + "; ".join(trigger_lines) + "; 'interval=' + $trigger.Repetition.Interval + ' duration=[' + $trigger.Repetition.Duration + '] ' + $trigger.CimClass.CimClassName"])
+    case("the service task's sign-in trigger repeats every 5 minutes with no end, and the task is registered with it", "interval=PT5M duration=[] MSFT_TaskLogonTrigger" in built_trigger.stdout and "-Trigger $trigger " in script_text and "-MultipleInstances IgnoreNew" in script_text, said(built_trigger))
     work = pathlib.Path(tempfile.mkdtemp(prefix="artemis-install-"))
     try:
         package = work / "package"
@@ -91,12 +119,21 @@ def main():
         case("a later install keeps an earlier version whose program is open, removes one that is not, and leaves the current version in place", later.returncode == 0 and (apps / "0.0.1" / "Artemis.exe").is_file() and not (apps / "0.0.2").exists() and (apps / "current" / "Artemis.exe").is_file(), said(later))
 
         smoke_env = dict(os.environ, STUDIO_DEPLOY_CONFIG=str(config))
-        smoke = run([python, package / "install" / "smoke.py"], env=smoke_env, cwd=work)
-        case("smoke.py passes on the install", smoke.returncode == 0 and "smoke: passed" in smoke.stdout, said(smoke))
+        smoke_run = [python, package / "install" / "smoke.py", "--no-tasks"]
+        smoke = run(smoke_run, env=smoke_env, cwd=work)
+        case("smoke.py --no-tasks passes on an install made with -NoTasks", smoke.returncode == 0 and "smoke: passed" in smoke.stdout, said(smoke))
         os.rename(entry, str(entry) + ".away")
-        no_entry = run([python, package / "install" / "smoke.py"], env=smoke_env, cwd=work)
+        no_entry = run(smoke_run, env=smoke_env, cwd=work)
         os.rename(str(entry) + ".away", entry)
         case("smoke.py fails when the Start menu entry of the window app is missing", no_entry.returncode == 1 and "Artemis.lnk is missing" in no_entry.stdout, said(no_entry))
+        current = apps / "current"
+        run(["cmd.exe", "/c", "rmdir", current])
+        pointed = run(["cmd.exe", "/c", "mklink", "/J", current, apps / "0.0.1"])
+        elsewhere = run(smoke_run, env=smoke_env, cwd=work)
+        run(["cmd.exe", "/c", "rmdir", current])
+        run(["cmd.exe", "/c", "mklink", "/J", current, apps / version])
+        case("smoke.py fails when the folder current leads to another version's program (issue 45)", pointed.returncode == 0 and elsewhere.returncode == 1 and "current leads to" in elsewhere.stdout and "0.0.1" in elsewhere.stdout, said(pointed) + said(elsewhere))
+        smoke_checks(package / "install" / "smoke.py")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"install release: {sum(RESULTS)} of {len(RESULTS)} passed")

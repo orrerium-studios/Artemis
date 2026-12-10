@@ -1,0 +1,255 @@
+# Artemis runs every working session itself through the Agent SDK, in its own window (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md:220: "Seems like
+# that is what I have been aiming for"; issue 69). Each session's permission requests and questions reach the SDK's permission callback, which puts
+# them into the question broker at once, names the session, the tool and its exact input, and waits until JP answers in the window; his answer goes
+# back to that session (human-in-the-loop approval through the permission callback; orchestrator-workers, "Building effective agents").
+# The sessions run in 1 event loop on a thread of their own, so the service's page and its wakes go on while a session waits for JP.
+import asyncio
+import json
+import os
+import threading
+import uuid
+
+from artemis import producer, producer_store
+
+# The seconds between 2 looks at the broker for JP's answer: well inside the second issue 69 measures.
+LOOK = 0.1
+# The steps of a session the window holds in memory; every step is also written to the session's own record.
+KEPT_STEPS = 200
+# The variable each session's programs see, which names the session Artemis runs, so StudioPolicy's guard leaves its questions to Artemis.
+MARK = "ARTEMIS_SESSION"
+
+
+def detail(tool, data):
+    # The exact thing a session asks to do, as JP reads it in the window: the command for a shell, the file for a file tool, else the whole input.
+    for key in ("command", "file_path", "notebook_path", "url", "pattern"):
+        if isinstance(data.get(key), str) and data[key].strip():
+            return data[key]
+    return json.dumps(data, ensure_ascii=False, default=str)[:2000]
+
+
+def allowed(words):
+    # JP's answer to a permission request allows it when it starts with "allow" or "yes"; any other words deny it and go back to the session as his reason.
+    return (words or "").strip().lower().startswith(("allow", "yes"))
+
+
+class Session:
+    # 1 working session: its issue, its folder, its state, the steps it took and the SDK client that runs it.
+    def __init__(self, keeper, name, folder, session_id, slug=None, issues=None):
+        self.keeper, self.name, self.folder, self.id = keeper, name, folder, session_id
+        self.slug, self.issues = slug, list(issues or [])
+        self.state, self.steps, self.client, self.asked = "starting", [], None, []
+        self.record = os.path.join(producer.file("sessions"), f"{session_id}.jsonl")
+        os.makedirs(os.path.dirname(self.record), exist_ok=True)
+
+    def step(self, kind, text, **more):
+        # Records 1 step, in memory for the window and in the session's own record on disk.
+        entry = {"at": producer.stamp(), "kind": kind, "text": str(text)[:4000], **more}
+        self.steps = (self.steps + [entry])[-KEPT_STEPS:]
+        with open(self.record, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+
+    async def wait(self, one):
+        # Waits for JP's answer to 1 question in the broker; returns his words, or None when he skipped it.
+        while True:
+            found = producer_store.asked(producer.store(), one)
+            if found is None:
+                return None
+            if found["status"] != "open":
+                producer.journal([{"at": producer.stamp(), "kind": "session answer", "id": one, "session": self.id, "status": found["status"]}])
+                return found["answer"] if found["status"] == "answered" else None
+            await asyncio.sleep(LOOK)
+
+    def put(self, question, choices):
+        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
+        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp())
+        self.asked.append(one)
+        producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
+        return one
+
+    async def permission(self, tool, data, context):
+        # The SDK's permission callback: every question and every permission request of this session waits here for JP's answer in the window.
+        types = producer.sdk()
+        before, self.state = self.state, "waiting on JP"
+        try:
+            if tool == "AskUserQuestion":
+                questions = [q for q in data.get("questions") or [] if isinstance(q, dict)]
+                ids = [self.put(q.get("question") or "", [o.get("label") for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]) for q in questions]
+                self.step("question", " | ".join(q.get("question") or "" for q in questions), ids=ids)
+                answers = {}
+                for q, one in zip(questions, ids):
+                    words = await self.wait(one)
+                    answers[q.get("question") or ""] = words if words is not None else "JP skipped this question; work without it."
+                self.step("answer", json.dumps(answers, ensure_ascii=False))
+                return types.PermissionResultAllow(updated_input={**data, "answers": answers})
+            asking = getattr(context, "title", None) or f"use {tool}"
+            one = self.put(f"{self.name} asks to {asking}:\n{detail(tool, data)}", ["Allow", "Deny"])
+            self.step("permission", f"{tool}: {detail(tool, data)}", id=one)
+            words = await self.wait(one)
+            if words is not None and allowed(words):
+                self.step("allowed", words)
+                return types.PermissionResultAllow(updated_input=data)
+            reason = f"JP denied this in Artemis's window: {words}" if words is not None else "JP skipped this request in Artemis's window; do not run it."
+            self.step("denied", reason)
+            return types.PermissionResultDeny(message=reason)
+        finally:
+            self.state = before if before != "waiting on JP" else "working"
+
+    async def seen(self, message):
+        # Records each message of the SDK as a step: the model's text, each tool call, each result and the end of a turn.
+        kind = type(message).__name__
+        if kind == "AssistantMessage":
+            for block in getattr(message, "content", None) or []:
+                name = type(block).__name__
+                if name == "TextBlock" and getattr(block, "text", "").strip():
+                    self.step("text", block.text)
+                elif name == "ToolUseBlock":
+                    self.step("tool", f"{block.name}: {detail(block.name, getattr(block, 'input', {}) or {})}")
+        elif kind == "ResultMessage":
+            self.state = "idle"
+            self.step("turn ended", getattr(message, "result", "") or "", cost_usd=getattr(message, "total_cost_usd", None))
+            producer.journal([{"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}])
+
+    def options(self, kit):
+        # The session's options: its own folder, the settings and hooks of the user, the project and the PC, as a session JP starts has them, and this permission callback. It runs under the id Artemis recorded, so StudioPolicy's guard can match its mark to its id and to Artemis's ledger.
+        hold = {"PreToolUse": [kit.HookMatcher(matcher=None, hooks=[self.keep_open])]}
+        return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
+            cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],
+            env={MARK: self.id}, extra_args={"name": self.name, "session-id": self.id},
+        )
+
+    async def keep_open(self, data, tool_use_id, context):
+        # A PreToolUse hook that changes nothing; the SDK's documentation sets 1 so the stream stays open for the permission callback.
+        return {"continue_": True}
+
+    async def run(self, prompt, client=None):
+        # Starts the session on its first message and records every message until it is stopped.
+        kit = producer.sdk()
+        self.client = client or getattr(kit, producer.assistant().capitalize() + "SDKClient")(options=self.options(kit))
+        try:
+            await self.client.connect()
+            self.state = "working"
+            self.step("started", prompt)
+            await self.client.query(prompt)
+            async for message in self.client.receive_messages():
+                await self.seen(message)
+        except asyncio.CancelledError:
+            if self.state != "archived":
+                self.state = "stopped"
+            raise
+        except Exception as error:  # A session that fails is recorded and shown; the others and the service go on.
+            self.state = "failed"
+            self.step("failed", f"{type(error).__name__}: {error}")
+            producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:500]}])
+
+    async def send(self, text):
+        # Sends JP's or Artemis's message to the session as its next turn.
+        self.state = "working"
+        self.step("message", text)
+        await self.client.query(text)
+
+    async def stop(self):
+        # Stops the session: interrupts its turn and closes its program.
+        try:
+            await self.client.interrupt()
+        finally:
+            await self.client.disconnect()
+            self.state = "stopped"
+            self.step("stopped", "")
+
+    def view(self):
+        # What the window shows of the session.
+        return {"id": self.id, "name": self.name, "slug": self.slug, "issues": self.issues, "folder": self.folder, "state": self.state, "steps": self.steps[-50:]}
+
+
+class Sessions:
+    # Every working session Artemis runs, in 1 event loop on a thread of its own.
+    def __init__(self, client_factory=None):
+        self.loop = asyncio.new_event_loop()
+        self.live, self.tasks, self.factory = {}, {}, client_factory
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True, name="artemis-sessions")
+        self.thread.start()
+
+    def open(self, folder, name, session_id=None, prompt="", slug=None, issues=None):
+        # Opens 1 session; the coordinator calls this in place of a terminal tab (its opener), with the folder, the title, the id and the first message.
+        if session_id and not slug:
+            # The coordinator records each session it starts, with its repository and issues, before it opens it.
+            from artemis import coordinator
+            entry = next((one for one in coordinator.read_ledger()["started"] if one.get("session_id") == session_id), {})
+            slug, issues = entry.get("repo"), entry.get("issues")
+        session = Session(self, name, folder, session_id or str(uuid.uuid4()), slug, issues)
+        self.live[session.id] = session
+        client = self.factory(session) if self.factory else None
+        self.tasks[session.id] = asyncio.run_coroutine_threadsafe(session.run(prompt, client), self.loop)
+        producer.journal([{"at": producer.stamp(), "kind": "session started", "session": session.id, "title": name, "folder": folder}])
+        return session.id
+
+    def send(self, session_id, text, timeout=30):
+        # Sends a message to 1 session; False when Artemis runs no session by that id.
+        session = self.live.get(session_id)
+        if not session or session.client is None:
+            return False
+        asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
+        return True
+
+    def stop(self, session_id, timeout=30):
+        # Stops 1 session; False when Artemis runs no session by that id.
+        session = self.live.get(session_id)
+        if not session:
+            return False
+        if session.client is not None:
+            asyncio.run_coroutine_threadsafe(session.stop(), self.loop).result(timeout)
+        self.tasks[session_id].cancel()
+        return True
+
+    def close(self, timeout=30):
+        # Stops every session and the loop that runs them, as the service stops.
+        for session_id, session in list(self.live.items()):
+            if session.state != "stopped":
+                try:
+                    self.stop(session_id, timeout)
+                except Exception as error:  # 1 session that fails to stop does not keep the others running.
+                    producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": session_id, "error": f"stop: {type(error).__name__}: {error}"[:500]}])
+        for task in self.tasks.values():
+            task.cancel()
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(timeout)
+        self.loop.close()
+
+    def view(self):
+        # Every session Artemis runs, for the window.
+        return [session.view() for session in self.live.values()]
+
+    def tidy(self, closed=None):
+        # Archives each idle session whose issues are all closed: stops it and marks it archived, so its window entry and its record say so (C29). Returns the ids archived.
+        closed = closed or issue_closed
+        done = []
+        for session in list(self.live.values()):
+            if session.state != "idle" or not session.slug or not session.issues:
+                continue
+            if not all(closed(session.slug, number) for number in session.issues):
+                continue
+            session.state = "archived"
+            self.stop(session.id)
+            session.state = "archived"
+            session.step("archived", f"issues {', '.join('#' + str(n) for n in session.issues)} of {session.slug} are closed")
+            producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": session.id, "title": session.name, "repo": session.slug, "issues": session.issues}])
+            done.append(session.id)
+        return done
+
+
+def issue_closed(slug, number):
+    # Whether GitHub reports the issue closed; an issue GitHub cannot be asked about counts as open, so no session is archived on a failed look.
+    held = producer.gh_json("issue", "view", str(number), "--repo", slug, "--json", "state")
+    return isinstance(held, dict) and held.get("state") == "CLOSED"
+
+
+# The sessions of the service on this PC; the service sets it at its start.
+RUNNING = None
+
+
+def running():
+    # The sessions the service runs, made on first use.
+    global RUNNING
+    if RUNNING is None:
+        RUNNING = Sessions()
+    return RUNNING

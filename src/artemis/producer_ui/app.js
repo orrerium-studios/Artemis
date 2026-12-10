@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const plain = text => { const e = document.createElement("span"); e.textContent = text; return e.innerHTML; };
 const send = (path, fields) => fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields || {}) });
-let seen = "", asking = 0, view = "talk", settingsLoaded = false, reads = 0;
+let seen = "", asking = 0, view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "";
 
 function atEnd() {
   const box = $("scroll");
@@ -56,6 +56,8 @@ async function load() {
 function pulse(p) {
   // The answer in flight comes straight from the stream; anything else that changed is read with the whole state.
   const key = [p.working, p.turns, p.wake, p.questions].join("|");
+  const marks = JSON.stringify(p.sessions || []);
+  if (marks !== sessionsSeen) { sessionsSeen = marks; if (view === "sessions") loadSessions(); }
   if (key !== seen) { seen = key; load(); return; }
   const writing = $("writing");
   if (writing && p.working && p.partial_html) {
@@ -70,6 +72,23 @@ function listen() {
   const stream = new EventSource("/events");
   stream.onmessage = event => pulse(JSON.parse(event.data));
   stream.onerror = () => { $("meta").textContent = document.title + " is not answering: the service is not running."; seen = ""; };
+}
+
+async function loadSessions() {
+  // Every session Artemis runs (issue 69): its title, its state, its newest steps, and a message or a stop from JP.
+  const list = await (await fetch("/sessions")).json();
+  const body = $("sessions-body");
+  if (!list.length) { body.innerHTML = "<p>" + plain(document.title) + " runs no session.</p>"; return; }
+  body.innerHTML = list.map(one =>
+    '<article class="card" data-id="' + plain(one.id) + '"><h2>' + plain(one.name) + '</h2><p class="wait">' + plain(one.state) + " in " + plain(one.folder) + "</p>" +
+    "<ol>" + one.steps.slice(-12).map(s => "<li><b>" + plain(s.kind) + "</b> " + plain(s.text).slice(0, 400) + "</li>").join("") + "</ol>" +
+    '<form class="tell"><label class="hide" for="m-' + plain(one.id) + '">Message to this session</label><textarea id="m-' + plain(one.id) + '" placeholder="Tell this session."></textarea><button>Send</button><button type="button" class="plain stop">Stop</button></form></article>'
+  ).join("");
+  for (const card of body.querySelectorAll("article")) {
+    const id = card.dataset.id;
+    card.querySelector("form").addEventListener("submit", event => { event.preventDefault(); const words = card.querySelector("textarea").value.trim(); if (words) send("/sessions/message", { id, words }).then(loadSessions); });
+    card.querySelector(".stop").addEventListener("click", () => send("/sessions/stop", { id }).then(loadSessions));
+  }
 }
 
 async function loadActivity() {
@@ -99,6 +118,7 @@ function show(name) {
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
   for (const button of document.querySelectorAll("nav button")) button.dataset.view === name ? button.setAttribute("aria-current", "page") : button.removeAttribute("aria-current");
   if (name === "activity") loadActivity();
+  if (name === "sessions") loadSessions();
   if (name === "settings" && !settingsLoaded) loadSettings();
 }
 

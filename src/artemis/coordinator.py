@@ -164,13 +164,17 @@ def claim_args(slug, numbers):
     return ["py", "-3.13", jobs.open_steps_script(), "claim", "--repo", slug, "--issue", *[str(number) for number in numbers]]
 
 
+# The opener the service sets at its start: Artemis's own sessions, run through the Agent SDK in its window, in place of a terminal tab (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md:220; issue 69). A program with no service, such as a test, leaves it unset.
+OPENER = None
+
+
 def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None):
     # Records the session in the ledger under a new session id, written before the session exists, then opens it.
     entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp()}
     held = read_ledger()
     held["started"].append(entry)
     write_ledger(held)
-    (opener or launch)(folder, name, entry["session_id"], prompt)
+    (opener or OPENER or launch)(folder, name, entry["session_id"], prompt)
     return entry
 
 
@@ -240,19 +244,23 @@ def open_and_start(slug, issue_title, body, opener=None, steps=None):
 
 
 def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
-    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", no group of the repository may be in progress (C27), and the session claims them at once from its worktree (C28), as the next group's session does.
+    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82), and the session claims them at once from its worktree (C28), as the next group's session does.
     from studio_jobs import jobs
     found = (steps or jobs.open_steps)(slug)
-    if found.get("error") or found.get("progress"):
-        raise RuntimeError(f"Not started: {found.get('error') or 'a group of ' + slug + ' is in progress'}, and 1 group is in progress per repository (C27).")
-    issues = []
+    if found.get("error"):
+        raise RuntimeError(f"Not started: {found['error']}.")
+    issues, all_found = [], True
     for number in numbers:
         held = (viewer or (lambda n: producer.gh_json("issue", "view", str(n), "--repo", slug, "--json", "number,title,state,labels")))(number)
         if not isinstance(held, dict) or held.get("state") != "OPEN":
             raise RuntimeError(f"Not started: #{number} of {slug} is not an open issue.")
-        if "do" not in [label.get("name", "").lower() for label in held.get("labels", [])]:
+        labels = [label.get("name", "").lower() for label in held.get("labels", [])]
+        if "do" not in labels:
             raise RuntimeError(f"Not started: #{number} of {slug} is not decided \"do\" (C130).")
+        all_found = all_found and "found" in labels
         issues.append((number, held["title"]))
+    if found.get("progress") and not all_found:
+        raise RuntimeError(f"Not started: a group of {slug} is in progress, and 1 group is in progress per repository unless every issue named carries the label found (C27, C28).")
     title(slug, issues)  # A repository with no name in the session titles list stops here, before anything changes (C129).
     entry = start(repository_of(slug), slug, issues, opener)
     producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])

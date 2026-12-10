@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "artemis"
-version = "1.0.1"
+version = "1.3.0"
 description = "Artemis, the associate producer of the studio: its service, its coordinator and the page of its window."
 requires-python = ">=3.13"
 authors = [{ name = "Orrerium Studios" }]

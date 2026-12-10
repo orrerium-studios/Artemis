@@ -12,6 +12,7 @@
   <span class="role">associate producer</span>
   <nav aria-label="Views">
     <button type="button" data-view="talk" aria-current="page">Conversation</button>
+    <button type="button" data-view="sessions">Sessions</button>
     <button type="button" data-view="picture">Picture</button>
     <button type="button" data-view="activity">Activity</button>
     <button type="button" data-view="settings">Settings</button>
@@ -31,6 +32,9 @@
       <button id="send">Send</button>
       <button type="button" class="plain" id="fresh">New conversation</button>
     </form>
+  </section>
+  <section id="sessions" aria-label="Sessions" hidden>
+    <div class="scroll" tabindex="0" role="region" aria-label="The sessions {name} runs"><div id="sessions-body" aria-live="polite"><p>{name} runs no session.</p></div></div>
   </section>
   <section id="picture" aria-label="Picture" hidden>
     <div class="scroll" tabindex="0" role="region" aria-label="The whole picture of the studio"><div id="picture-body"></div></div>
