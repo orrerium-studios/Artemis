@@ -302,6 +302,17 @@ class StartExistingCase(StartCase):
             self.begin(181)
         self.assertEqual((self.opened, coordinator.read_ledger()["started"]), ([], []))
 
+    def test_found_issues_start_while_another_group_is_in_progress_and_others_do_not(self):
+        # Issue 82: C28 lets a claim of issues that all carry found go ahead while another group is in progress, so their session starts too.
+        self.steps = {"progress": ["#5 Group five"], "next": [], "error": ""}
+        self.issues[190] = {"state": "OPEN", "title": "Handed off", "labels": [{"name": "do"}, {"name": "found"}, {"name": "handoff"}]}
+        self.issues[191] = {"state": "OPEN", "title": "Also handed off", "labels": [{"name": "do"}, {"name": "found"}]}
+        entry = self.begin(190, 191)
+        self.assertEqual(entry["issues"], [190, 191])
+        with self.assertRaisesRegex(RuntimeError, "in progress"):
+            self.begin(190, 181)
+        self.assertEqual(len(self.opened), 1)
+
     def test_the_command_line_takes_issue_numbers(self):
         seen = []
         self.patch(coordinator, "start_existing", lambda slug, numbers: seen.append((slug, numbers)) or {"title": "studio-policy: #181 A", "session_id": "id-2", "folder": "C:/w", "branch": "group-181"})
