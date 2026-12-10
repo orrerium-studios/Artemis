@@ -13,7 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 sys.path.insert(0, HERE)
-from artemis import coordinator, producer
+from artemis import coordinator, producer, supervisor
 from studio_jobs import jobs
 from test_producer import PICTURE, Runner
 
@@ -106,60 +106,20 @@ class MessageCase(Case):
         self.assertEqual(producer.stop_message(json.dumps({"hook_event_name": "SessionEnd", "session_id": "s1"})), "")
 
 
-class CoordinateCase(Case):
+class PollCase(Case):
+    # The service runs the supervisor once per interval and records each pass that did not fail (issues 31 and 88).
     def setUp(self):
         super().setUp()
         self.merged, self.opened, self.made = [], [], []
         self.steps = {"progress": [], "next": ["next: #121, #122 (defects)", "  #121 First defect", "  #122 Second defect"], "error": ""}
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
-        self.patch(coordinator, "merged_groups", lambda slug, since: [pull for pull in self.merged if pull["mergedAt"] > since])
         self.patch(coordinator, "shared_milestone", lambda slug, issues: None)
         self.patch(coordinator, "project_name", lambda slug: "StudioOperations")
         self.patch(coordinator, "worktree", lambda repo, branch: self.made.append(branch) or f"{repo}-{branch}")
 
-    def look(self):
-        return coordinator.coordinate(["C:/code/StudioOperations"], lambda slug: self.steps, lambda *args: self.opened.append(args))
-
-    def merge(self, number, at):
-        self.merged.append({"number": number, "mergedAt": at, "closingIssuesReferences": [{"number": 1}]})
-
-    def test_the_first_look_only_marks_the_repository(self):
-        self.merge(110, "2020-01-01T00:00:00Z")
-        self.assertEqual(self.look(), [])
-        self.assertIn("orrerium-studios/StudioOperations", coordinator.read_ledger()["seen"])
-        self.assertEqual(self.opened, [])
-
-    def test_after_a_groups_merge_it_starts_the_next_groups_session_once(self):
-        coordinator.write_ledger({"seen": {"orrerium-studios/StudioOperations": "2026-12-04T00:00:00Z"}, "started": []})
-        self.merge(120, "2026-12-04T01:00:00Z")
-        done = self.look()
-        entry = done[0]["started"]
-        self.assertEqual(entry["issues"], [121, 122])
-        self.assertEqual(entry["title"], "StudioOperations: #121 First defect")
-        self.assertEqual(self.made, ["group-121"])
-        folder, name, session_id, prompt = self.opened[0]
-        self.assertEqual((name, session_id), (entry["title"], entry["session_id"]))
-        self.assertIn("claim --repo orrerium-studios/StudioOperations --issue 121 122", prompt)
-        self.assertEqual(coordinator.read_ledger()["started"], [entry])
-        self.merge(123, "2026-12-04T02:00:00Z")
-        self.look()
-        self.assertEqual(len(self.opened), 1)
-
-    def test_no_session_starts_while_a_group_is_in_progress(self):
-        coordinator.write_ledger({"seen": {"orrerium-studios/StudioOperations": "2026-12-04T00:00:00Z"}, "started": []})
-        self.steps = {"progress": ["#130 Work"], "next": [], "error": ""}
-        self.merge(120, "2026-12-04T01:00:00Z")
-        self.assertEqual(self.look()[0]["started"], None)
-        self.assertEqual(self.opened, [])
-
-    def test_a_merge_that_closed_no_issue_starts_nothing(self):
-        real = coordinator.merged_groups
-        self.patch(producer, "gh_json", lambda *words: [{"number": 5, "mergedAt": "2026-12-04T01:00:00Z", "closingIssuesReferences": []}])
-        self.assertEqual(real("orrerium-studios/StudioOperations", "2026-12-04T00:00:00Z"), [])
-
     def test_the_service_looks_once_per_interval(self):
         looks = []
-        self.patch(coordinator, "coordinate", lambda: looks.append(1))
+        self.patch(supervisor, "supervise", lambda: looks.append(1))
         start = datetime.datetime(2026, 12, 4, 10).astimezone()
         last = producer.look_over(None, start)
         self.assertEqual(producer.look_over(last, start + datetime.timedelta(minutes=1)), last)
@@ -168,7 +128,7 @@ class CoordinateCase(Case):
 
     def test_a_poll_that_changed_nothing_rewrites_the_poll_record(self):
         # Issue 31: StudioPolicy's guard reads the record's time of change as the time of Artemis's last poll (StudioPolicy docs/DECISIONS.md:210).
-        self.patch(coordinator, "coordinate", lambda: [])
+        self.patch(supervisor, "supervise", lambda: [])
         start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
         producer.look_over(None, start)
         with open(producer.POLL, encoding="utf-8") as f:
@@ -183,7 +143,7 @@ class CoordinateCase(Case):
     def test_a_failed_poll_does_not_rewrite_the_poll_record(self):
         def fail():
             raise RuntimeError("GitHub gave no answer")
-        self.patch(coordinator, "coordinate", fail)
+        self.patch(supervisor, "supervise", fail)
         start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
         producer.look_over(None, start)
         self.assertFalse(os.path.exists(producer.POLL))
@@ -196,7 +156,7 @@ class CoordinateCase(Case):
         self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["coordinate_failed", "coordinate_failed"])
 
     def test_a_poll_record_that_cannot_be_written_does_not_stop_the_service(self):
-        self.patch(coordinator, "coordinate", lambda: [])
+        self.patch(supervisor, "supervise", lambda: [])
         os.makedirs(producer.POLL)  # A folder in the record's place makes the write fail.
         start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
         self.assertEqual(producer.look_over(None, start), start)
@@ -204,7 +164,7 @@ class CoordinateCase(Case):
 
     def test_no_poll_record_is_written_before_the_old_data_folder_is_moved(self):
         # Writing the record would make the new data folder, and the service's start then would never move the old one there.
-        self.patch(coordinator, "coordinate", lambda: [])
+        self.patch(supervisor, "supervise", lambda: [])
         self.patch(producer, "OLD_DATA", self.root)
         producer.look_over(None, datetime.datetime(2026, 12, 9, 2, 30).astimezone())
         self.assertFalse(os.path.exists(producer.POLL))

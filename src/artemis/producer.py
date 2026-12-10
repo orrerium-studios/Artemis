@@ -1169,13 +1169,13 @@ def service(runner=None, rounds=None, pause=None):
 
 
 def look_over(looked, moment=None):
-    # Runs the coordinator's look over the repositories once its interval has passed since the last, and returns when it last looked; a look that fails is journaled and the service goes on. A look that did not fail is recorded in POLL, whether or not it changed anything.
-    from artemis import coordinator
+    # Runs the supervisor's pass over the repositories once its interval has passed since the last, and returns when it last looked; a pass that fails is journaled and the service goes on. A pass that did not fail is recorded in POLL, whether or not it changed anything.
+    from artemis import coordinator, supervisor
     moment = moment or now()
     if looked and (moment - looked).total_seconds() < coordinator.SPEC["poll_minutes"] * 60:
         return looked
     try:
-        coordinator.coordinate()
+        supervisor.supervise()
     except Exception as error:  # The coordinator's look must not stop the service.
         journal([{"at": stamp(), "kind": "coordinate_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
         return moment
@@ -1255,8 +1255,8 @@ def main(args=None):
         if handed:
             print(handed)
     elif job == "coordinate":
-        from artemis import coordinator
-        print(json.dumps(coordinator.coordinate(), indent=1, default=str))
+        from artemis import supervisor
+        print(json.dumps(supervisor.supervise(), indent=1, default=str))
     elif job == "start" and len(args) > 2 and all(re.fullmatch(r"#\d+", one) for one in args[2:]):
         # Issues that already exist, by their numbers: `start <owner>/<name> #<number> [#<number> ...]`.
         from artemis import coordinator

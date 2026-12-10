@@ -27,7 +27,7 @@ def read_ledger():
             held = json.load(f)
     except (OSError, ValueError):
         held = {}
-    return {"seen": held.get("seen") or {}, "started": held.get("started") or []}
+    return {**held, "seen": held.get("seen") or {}, "started": held.get("started") or []}
 
 
 def write_ledger(held):
@@ -125,6 +125,9 @@ def brief(slug, issues, claim):
         f"Artemis started this session for {slug}, group {listed}, as StudioPolicy docs/DECISIONS.md:177 sets. "
         f"Claim the group at once from this worktree, before any other step: `{claim}`. "
         f"Then read each issue with `gh issue view <number> --repo {slug}` and work the group in 1 pull request into working whose text closes each of its issues. "
+        "Stay on this group until its pull request merges or it is blocked (JP, 2026-12-10, Artemis docs/DECISIONS.md, compartments). "
+        "A problem you find outside this group, or one that blocks it, you open at once with `open_steps.py open --hand-off` and do not fix here: Artemis starts it as its own session. "
+        "When this group is blocked, end your turn with a line that starts `BLOCKED:` and names what blocks it. "
         "Start and propose no other session (C29)."
     )
 
@@ -170,7 +173,8 @@ OPENER = None
 
 def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None):
     # Records the session in the ledger under a new session id, written before the session exists, then opens it.
-    entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp()}
+    # A session run in Artemis's window through the Agent SDK is marked, so the supervisor resumes it after a restart (issue 88).
+    entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp(), "sdk": bool(opener or OPENER), "state": "running"}
     held = read_ledger()
     held["started"].append(entry)
     write_ledger(held)
@@ -265,46 +269,6 @@ def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
     entry = start(repository_of(slug), slug, issues, opener)
     producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
     return entry
-
-
-def merged_groups(slug, since):
-    # The pull requests into the development line merged after `since` that closed at least 1 issue: the end of a group (C27).
-    found = producer.gh_json("pr", "list", "--repo", slug, "--state", "merged", "--base", SPEC["base"], "--limit", str(SPEC["merged_limit"]), "--json", "number,mergedAt,closingIssuesReferences")
-    return [pull for pull in found if pull.get("mergedAt", "") > since and pull.get("closingIssuesReferences")]
-
-
-def coordinate(repos=None, steps=None, opener=None):
-    # 1 look over the repositories the routine covers. A repository seen for the first time is only marked, so no group merged before Artemis watched starts a session. After a group's merge, Artemis reads `open_steps.py next` and starts the session for the group it prints, once per group.
-    from studio_jobs import jobs
-    held = read_ledger()
-    steps = steps or jobs.open_steps
-    done = []
-    for repo in jobs.routine_repositories() if repos is None else repos:
-        slug = jobs.github_slug(repo)
-        if not slug:
-            continue
-        since = held["seen"].get(slug)
-        if not since:
-            held["seen"][slug] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            continue
-        merged = merged_groups(slug, since)
-        if not merged:
-            continue
-        held["seen"][slug] = max(pull["mergedAt"] for pull in merged)
-        write_ledger(held)
-        found = steps(slug)
-        issues = [] if found.get("error") or found.get("progress") else next_group(found.get("next") or [])
-        numbers = [number for number, _ in issues]
-        if not issues or any(entry["repo"] == slug and entry["issues"] == numbers for entry in held["started"]):
-            done.append({"repo": slug, "merged": [pull["number"] for pull in merged], "started": None, "why": found.get("error") or ("in progress" if found.get("progress") else "no group waiting or already started")})
-            continue
-        entry = start(repo, slug, issues, opener)
-        held = read_ledger()
-        done.append({"repo": slug, "merged": [pull["number"] for pull in merged], "started": entry})
-    write_ledger(held)
-    if done:
-        producer.journal([{"at": producer.stamp(), "kind": "coordinate", **one} for one in done])
-    return done
 
 
 def message(session_id, text):
