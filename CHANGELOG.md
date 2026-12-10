@@ -4,6 +4,8 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
 ### Added
 
 - 2026-12-09: Artemis runs each working session the coordinator starts itself, through the Agent SDK, in place of a terminal tab (studio-policy `docs/DECISIONS.md:220`; orchestrator-workers, "Building effective agents"). The SDK's permission callback puts each question (AskUserQuestion) and each permission request of a session into the question broker the moment it is asked, naming the session, the tool and its exact input, and the session waits there for JP's answer: an answer starting "Allow" or "Yes" allows a request, any other words deny it and go back to the session as his reason, and a skip denies it. The window's new **Sessions** view lists each session with its state and its newest steps, sends it a message and stops it, through the new routes `/sessions`, `/sessions/message` and `/sessions/stop`; every step is also written to `sessions\<session id>.jsonl` in the data folder (issue 69).
