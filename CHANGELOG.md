@@ -7,10 +7,12 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 ### Security
 
 - 2026-12-09: the unattended agent runs only the commands and edits its instructions name (issue 44; OWASP Top 10 for LLM Applications 2025, LLM01 Prompt Injection and LLM06 Excessive Agency). Its allowed tools name each git subcommand on its own in place of `git -C:*`, allow commit, push and worktree add only in the shape filing a ruling takes, open a pull request only from a `ruling-` branch into `working`, and edit only `~/code-orrery/*-ruling-*/docs/DECISIONS.md`, never a main checkout's decision log. Because a `*` in an allowed tool rule matches any text, spaces included, every tool call also passes `src/artemis/tool_guard.py`, a PreToolUse hook of each run that reads the command word by word and refuses what the instructions forbid, such as `git -C x push --force origin log --oneline`. `tests/test_tool_guard.py` fails when any allowed tool rule, with the guard, permits such a call.
+- 2026-12-09: the page refuses with 403 every request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` (OWASP, DNS rebinding) and every request whose `Origin` is present and is not the page's own (OWASP CSRF Prevention Cheat Sheet, "Verifying Origin With Standard Headers"), so a web page open in JP's browser can no longer start a turn through `/chat` or read `/state` and `/picture.md`; the window app and the command line still pass (issue 43).
 
 ### Fixed
 
 - 2026-12-09: the test of the attended projects reads the studio's repositories from the installed studio-jobs, so it passes with studio-jobs 1.27.0, whose list includes Artemis, as with 1.26.0 (issue 33).
+- 2026-12-09: the day's spend that the page and `status` show, and the 7-day activity, add up every run in the `runs` table whatever its kind, so the reviews of the questions waiting for JP, which the journal-based count of wakes and questions left out, are counted (FinOps Framework, cost allocation; issue 46).
 
 ## [1.0.1] - 2026-12-05
 

@@ -1,4 +1,5 @@
 import datetime
+import http.client
 import json
 import os
 import socket
@@ -321,7 +322,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.post(base + "/chat", "Where is it?").status, 202)
         body = urllib.parse.urlencode({"q": "Again?"}).encode()
         with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as conn:
-            conn.sendall(b"POST /new HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n")
+            conn.sendall(b"POST /new HTTP/1.1\r\nHost: 127.0.0.1:" + str(server.server_address[1]).encode() + b"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n")
             conn.settimeout(1)
             with self.assertRaises(socket.timeout, msg="/new answered before it read the request"):
                 conn.recv(1024)
@@ -332,6 +333,37 @@ class ProducerCase(unittest.TestCase):
                 answer += chunk
         self.assertTrue(answer.startswith(b"HTTP/1.1 409"), answer)
         self.assertTrue(answer.endswith(b"A turn is still running."), answer)
+
+    def test_every_route_refuses_a_foreign_origin_and_a_foreign_host(self):
+        # Issue 43: any web page in JP's browser could send to the page, and through DNS rebinding read it. Every route of the app is sent a foreign Host, a foreign Origin and both; the test fails when any 1 is served, and a route added later is covered with no change here.
+        runner = Runner("Served.")
+        base, server = self.served(runner)
+        port = server.server_address[1]
+        own = f"127.0.0.1:{port}"
+        tried = 0
+        for route in producer.site(port=port).routes:
+            path = route.path.replace("{name}", "app.css")
+            self.assertNotIn("{", path, f"{route.path} has a path parameter this test does not fill")
+            for method in sorted(route.methods - {"HEAD"}):
+                for headers in ({"Host": "evil.example"}, {"Host": f"evil.example:{port}"}, {"Host": "127.0.0.1"}, {"Host": own, "Origin": "http://evil.example"}, {"Host": own, "Origin": "null"}, {"Host": "evil.example", "Origin": "http://evil.example"}, {"Host": own, "Origin": f"http://localhost:{port}"}):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    self.addCleanup(conn.close)
+                    conn.request(method, path, body=b"q=Where+is+it%3F&id=1&words=yes" if method == "POST" else None, headers={**headers, "Content-Type": "application/x-www-form-urlencoded"})
+                    answer = conn.getresponse()
+                    self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
+                    answer.read()
+                    tried += 1
+        self.assertEqual(tried, 7 * 13)
+        self.assertEqual(runner.prompts, [], "a refused request reached a handler")
+        self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
+        # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
+        for host in (own, f"localhost:{port}"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/answer", body=b"id=x", headers={"Host": host, "Origin": f"http://{host}", "Content-Type": "application/x-www-form-urlencoded"})
+            answer = conn.getresponse()
+            self.assertEqual((answer.status, answer.read()), (400, b"An answer names the question's id and holds words, or skips."))
+        self.assertEqual(urllib.request.urlopen(base + "/picture.md", timeout=10).status, 200)
 
     def test_a_turn_that_fails_is_shown_as_the_answer_and_frees_the_window(self):
         base, _ = self.served(Runner(error=RuntimeError("limit reached")))
@@ -678,7 +710,20 @@ class ProducerCase(unittest.TestCase):
         seen = producer.activity()
         self.assertEqual([(run["kind"], run["cost_usd"], run["error"]) for run in seen["runs"]][::-1], [("wake", 0.5, None), ("ask", 0.25, None), ("ask", None, "RuntimeError: limit reached")])
         self.assertEqual(len(seen["days"]), 7)
-        self.assertEqual((seen["days"][0]["runs"], seen["days"][0]["cost_usd"], seen["days"][1]["runs"]), (2, 0.75, 0))
+        self.assertEqual((seen["days"][0]["runs"], seen["days"][0]["cost_usd"], seen["days"][1]["runs"]), (3, 0.75, 0))
+
+    def test_the_spend_shown_adds_up_every_run_whatever_its_kind(self):
+        # Issue 46: a review of the questions waiting for JP is a run with a cost, and the day's spend and the 7-day activity show it beside the wakes and the chat.
+        producer.wake("events", Runner(cost=0.5))
+        producer.store().ask({"fact_key": "aimia.master", "question": "Is Aimia's master locked?", "choices": [], "why": "", "decisions": ["the next render"], "score": 1}, producer.stamp())
+        producer.review(Runner("Not in the records.", cost=1.25))
+        producer.chat("Where is Aimia?", Runner("At step 3.", cost=0.25))
+        kinds = sorted(run["kind"] for run in producer.store().runs(10))
+        self.assertEqual(kinds, ["chat", "review", "wake"])
+        spent = round(sum(run["cost_usd"] for run in producer.store().runs(10)), 2)
+        self.assertEqual(producer.spend_today(), (3, spent))
+        self.assertEqual((producer.activity()["days"][0]["runs"], producer.activity()["days"][0]["cost_usd"]), (3, spent))
+        self.assertIn(f"Today: 3 runs, {spent} US dollars.", producer.status())
 
     def test_the_page_is_served_from_its_own_files_and_no_other_file_of_the_folder(self):
         base, _ = self.served(Runner())
