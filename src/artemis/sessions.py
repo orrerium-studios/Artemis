@@ -110,11 +110,11 @@ class Session:
             producer.journal([{"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}])
 
     def options(self, kit):
-        # The session's options: its own folder, the settings and hooks of the user, the project and the PC, as a session JP starts has them, and this permission callback.
+        # The session's options: its own folder, the settings and hooks of the user, the project and the PC, as a session JP starts has them, and this permission callback. It runs under the id Artemis recorded, so studio-policy's guard can match its mark to its id and to Artemis's ledger.
         hold = {"PreToolUse": [kit.HookMatcher(matcher=None, hooks=[self.keep_open])]}
         return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
             cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],
-            env={MARK: self.id}, extra_args={"name": self.name},
+            env={MARK: self.id}, extra_args={"name": self.name, "session-id": self.id},
         )
 
     async def keep_open(self, data, tool_use_id, context):

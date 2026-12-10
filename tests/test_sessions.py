@@ -208,7 +208,7 @@ class SessionsCase(unittest.TestCase):
         self.assertEqual(given["cwd"], self.root)
         self.assertEqual(given["setting_sources"], ["user", "project", "local"])
         self.assertEqual(given["env"], {sessions.MARK: "id-1"})
-        self.assertEqual(given["extra_args"], {"name": "Artemis: #7 A session"})
+        self.assertEqual(given["extra_args"], {"name": "Artemis: #7 A session", "session-id": "id-1"})
         self.assertEqual(given["can_use_tool"], session.permission)
         self.assertEqual(len(given["hooks"]["PreToolUse"]), 1)
 
