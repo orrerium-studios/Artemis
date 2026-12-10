@@ -872,9 +872,38 @@ def save_pasted(kind, data):
     return path, ""
 
 
-def site(runner=None):
-    # The service's web application, on Starlette (ASGI): the page, its state, the event stream the page listens to, and the 4 things JP can send: a message, an answer to the broker's question, a new conversation, and a question from the command line.
+class OwnPageOnly:
+    # Refuses with 403 every request not meant for this page (issue 43). Binding to 127.0.0.1 does not stop a browser from sending to it, so:
+    # - a Host other than 127.0.0.1:<port> or localhost:<port> is refused, which stops DNS rebinding (OWASP, DNS rebinding); Starlette's TrustedHostMiddleware is not used, since it drops the port and answers 400;
+    # - an Origin that is present and is not the page's own is refused, on every method, so a foreign page cannot send a form to /chat with no preflight (OWASP CSRF Prevention Cheat Sheet, "Verifying Origin With Standard Headers").
+    # The page, the window app and the command line send no Origin or the page's own, and pass.
+    def __init__(self, app, port):
+        self.app, self.hosts = app, {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope["headers"]}
+        host, origin = headers.get("host", ""), headers.get("origin")
+        if host not in self.hosts:
+            problem = "Refused: this page answers only requests addressed to 127.0.0.1 or localhost at its own port."
+        elif origin is not None and origin != f"http://{host}":
+            problem = "Refused: this page answers only requests from its own page."
+        else:
+            return await self.app(scope, receive, send)
+        # The request is read before the answer, as /new does, so Windows does not reset the connection in place of the 403 (issue 36).
+        message = {"more_body": True}
+        while message.get("more_body") and message.get("type") != "http.disconnect":
+            message = await receive()
+        body = problem.encode("utf-8")
+        await send({"type": "http.response.start", "status": 403, "headers": [(b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+def site(runner=None, port=None):
+    # The service's web application, on Starlette (ASGI): the page, its state, the event stream the page listens to, and the 4 things JP can send: a message, an answer to the broker's question, a new conversation, and a question from the command line. It answers only at the port it is served on: CONFIG's, unless the caller names the one it bound.
     from starlette.applications import Starlette
+    from starlette.middleware import Middleware
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
     from starlette.routing import Route
@@ -962,7 +991,7 @@ def site(runner=None):
         Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
-    ])
+    ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
 
 
 class Served:
@@ -972,7 +1001,7 @@ class Served:
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.socket.bind(("127.0.0.1", CONFIG["port"] if port is None else port))
         self.server_address = self.socket.getsockname()
-        self.server = uvicorn.Server(uvicorn.Config(site(runner), log_config=None, lifespan="off", timeout_graceful_shutdown=1))
+        self.server = uvicorn.Server(uvicorn.Config(site(runner, self.server_address[1]), log_config=None, lifespan="off", timeout_graceful_shutdown=1))
         self.running, self.ended = threading.Event(), threading.Event()
 
     def serve_forever(self):

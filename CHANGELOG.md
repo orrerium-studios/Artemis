@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Security
+
+- 2026-12-09: the page refuses with 403 every request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` (OWASP, DNS rebinding) and every request whose `Origin` is present and is not the page's own (OWASP CSRF Prevention Cheat Sheet, "Verifying Origin With Standard Headers"), so a web page open in JP's browser can no longer start a turn through `/chat` or read `/state` and `/picture.md`; the window app and the command line still pass (issue 43).
+
 ### Fixed
 
 - 2026-12-09: the test of the attended projects reads the studio's repositories from the installed studio-jobs, so it passes with studio-jobs 1.27.0, whose list includes Artemis, as with 1.26.0 (issue 33).
