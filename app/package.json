@@ -1,6 +1,6 @@
 {
   "name": "associate-producer-window",
-  "version": "1.0.1",
+  "version": "1.2.1",
   "description": "The associate producer's window: a desktop shell around the page its service serves on this PC.",
   "private": true,
   "main": "main.js",
