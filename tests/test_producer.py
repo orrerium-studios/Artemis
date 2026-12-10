@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -51,6 +52,44 @@ class ProducerCase(unittest.TestCase):
             setattr(owner, name, value)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
+
+    def windowless(self, fixed):
+        # Runs a write to stdout and stderr in pythonw.exe, started by Windows PowerShell's Start-Process so it has no standard handles, as the
+        # task starts the service; `fixed` calls producer.standard_streams first. Returns what the program wrote to its result file.
+        pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        self.assertTrue(os.path.isfile(pythonw), pythonw)
+        script, result = os.path.join(self.root, "windowless.py"), os.path.join(self.root, f"windowless-{fixed}.txt")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(
+                "import sys\n"
+                f"sys.path.insert(0, {os.path.join(HERE, '..', 'src')!r})\n"
+                "out = open(sys.argv[1], 'w', encoding='utf-8')\n"
+                "try:\n"
+                "    if sys.argv[2] == 'True':\n"
+                "        from artemis import producer\n"
+                "        producer.standard_streams()\n"
+                "    sys.stderr.write('a progress bar\\n')\n"
+                "    sys.stdout.write('a line\\n')\n"
+                "    out.write('written')\n"
+                "except Exception as error:\n"
+                "    out.write(type(error).__name__ + ': ' + str(error))\n"
+                "out.close()\n"
+            )
+        quoted = lambda text: "'" + text.replace("'", "''") + "'"
+        command = f"Start-Process -Wait -FilePath {quoted(pythonw)} -ArgumentList {quoted(chr(34) + script + chr(34))},{quoted(chr(34) + result + chr(34))},{quoted(str(fixed))}"
+        powershell = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        done = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(result, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_the_service_writes_to_stdout_and_stderr_under_pythonw(self):
+        # The service runs under pythonw.exe, where a library's progress bar failed the meaning model's download (issue 110).
+        self.assertEqual(self.windowless(True), "written")
+
+    def test_known_bad_pythonw_without_standard_streams_fails_a_write(self):
+        # The control: with no call to standard_streams, the same write fails as fastembed's download did in the service.
+        self.assertEqual(self.windowless(False), "AttributeError: 'NoneType' object has no attribute 'write'")
 
     def test_markdown_renders_as_headings_lists_and_code(self):
         out = producer.to_html("# Studio\n- **Beam**: `active` <b>\n\ntext & more")

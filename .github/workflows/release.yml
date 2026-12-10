@@ -37,13 +37,14 @@ jobs:
         run: python -c "import sys; assert sys.prefix.lower() == r'c:\runners\artemis\python313', sys.prefix; print(sys.version)"
       - name: Stop unless the tag is on working, the only long-lived branch (C12)
         run: git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/working
-      - name: Fetch the package builder from StudioPolicy and build the wheel of artemis
+      - name: Fetch the package builder from StudioPolicy, write the release's version into the build files (issue 112) and build the wheel of artemis
         env:
           GIT_CONFIG_COUNT: 1
           GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
           git clone --quiet --depth 1 --branch working https://github.com/orrerium-studios/StudioPolicy.git "$RUNNER_TEMP/StudioPolicy"
+          python scripts/stamp_version.py "${TAG#v}"
           python -m pip wheel --disable-pip-version-check --quiet --no-deps --wheel-dir dist/wheels .
           python -m pip download --disable-pip-version-check --quiet --only-binary=:all: --dest dist/wheels -c install/meaning-constraints.txt fastembed==0.9.1
       - name: Build the window app and zip it
