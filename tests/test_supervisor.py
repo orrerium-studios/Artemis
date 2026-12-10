@@ -8,7 +8,7 @@ import unittest
 # Artemis's supervisor (issue 88) in a data folder of its own, with stand-ins for GitHub, open_steps.py, the sessions and the PC, so no test starts a session.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import coordinator, producer, producer_store, sessions, supervisor
+from artemis import coordinator, planner, producer, producer_store, sessions, supervisor
 from studio_jobs import jobs
 
 REPOS = ["C:/s/StudioPolicy", "C:/s/Beam", "C:/s/ProtoZoa"]
@@ -53,6 +53,8 @@ class Case(unittest.TestCase):
         self.patch(producer, "DATA", self.root)
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
         self.patch(supervisor, "started_elsewhere", lambda: set())
+        # No test pass starts a real night of forward planning.
+        self.patch(planner, "start_if_due", lambda moment=None: None)
         self.awake = []
         self.patch(supervisor, "keep_awake", self.awake.append)
         self.running, self.started, self.load = Running(), [], 10

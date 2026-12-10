@@ -128,5 +128,20 @@
   ],
   "issue_limit": 300,
   "attempts": 3
+ },
+ "planner": {
+  "note": "Issue 91. files: the records of a project that state its goal and plan, read from its checkout when present. file_chars: the characters of each file the model is handed; it may read the rest. issue_limit: the issues read per state. closed_shown: the closed issues the model is shown, newest first, so it names no gap already decided. It runs at producer.nightly_hour. {RULES} in files stands for the project's rules file.",
+  "files": [
+   "README.md",
+   "DEFINITION_OF_DONE.md",
+   "ROADMAP.md",
+   "docs/ROADMAP.md",
+   "docs/PLAN.md",
+   "docs/DESIGN.md",
+   "{RULES}"
+  ],
+  "file_chars": 12000,
+  "issue_limit": 300,
+  "closed_shown": 100
  }
 }
