@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window
+# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
@@ -852,12 +852,25 @@ def ask_jp(session, title, question, choices, wait=True, poll=2.0):
     journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
     if not wait:
         return one, None
+    return one, wait_jp(one, poll)
+
+
+def wait_jp(one, poll=2.0):
+    # Waits for JP's answer to a question already in the broker, such as one studio-policy's guard put there for a session, and returns his words, or None when he skipped it (issue 55). A question the broker does not hold raises KeyError.
     while True:
         found = producer_store.asked(store(), one)
-        if found and found["status"] != "open":
-            journal([{"at": stamp(), "kind": "session answer", "id": one, "session": session, "status": found["status"]}])
-            return one, found["answer"]
+        if not found:
+            raise KeyError(one)
+        if found["status"] != "open":
+            journal([{"at": stamp(), "kind": "session answer", "id": one, "key": found["fact_key"], "status": found["status"]}])
+            return found["answer"]
         time.sleep(poll)
+
+
+def next_asked():
+    # The question the broker hands JP next, as the window app reads it to tell him a new one arrived: its id, its words and where it came from, or None (issue 55).
+    asked = producer_store.next_question(store())
+    return {"id": asked["id"], "question": asked["question"], "why": asked["why"]} if asked else None
 
 
 def ask(question, runner=None):
@@ -934,6 +947,9 @@ def site(runner=None, port=None):
     async def state(request):
         return JSONResponse(await run_in_threadpool(view), headers=fresh)
 
+    async def question(request):
+        return JSONResponse(await run_in_threadpool(next_asked), headers=fresh)
+
     async def asset(request):
         # The page's own 2 files, and no other file of the folder.
         name = request.path_params["name"]
@@ -1004,7 +1020,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -1113,6 +1129,11 @@ def stop_message(text):
     return json.dumps({"decision": "block", "reason": waiting}) if waiting else ""
 
 
+def said(one, answer):
+    # The line a session reads when JP has answered its question, or skipped it.
+    return f"JP answered question {one}: {answer}" if answer is not None else f"JP skipped question {one}; work without it."
+
+
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     job = args[0] if args else ""
@@ -1172,7 +1193,17 @@ def main(args=None):
         if not given.get("session") or not words:
             sys.exit("Usage: py -3.13 -m artemis ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question>")
         one, answer = ask_jp(given["session"], given.get("title", ""), " ".join(words), choices, wait=not given.get("no_wait"))
-        print(f"Asked JP as question {one} in the {TITLE} window." if given.get("no_wait") else f"JP answered question {one}: {answer}" if answer is not None else f"JP skipped question {one}; work without it.")
+        print(f"Asked JP as question {one} in the {TITLE} window." if given.get("no_wait") else said(one, answer))
+    elif job == "wait-jp":
+        # `wait-jp <id> [<id>...]`: waits for JP's answer to each question named, in turn, and prints it (issue 55).
+        ids = [word.lstrip("#") for word in args[1:]]
+        if not ids or not all(word.isdigit() for word in ids):
+            sys.exit("Usage: py -3.13 -m artemis wait-jp <id> [<id>...]")
+        for one in ids:
+            try:
+                print(said(int(one), wait_jp(int(one))), flush=True)
+            except KeyError:
+                print(f"No question {one} waits in the {TITLE} window.", flush=True)
     elif job == "ask":
         print(ask(" ".join(args[1:])))
     elif job == "service":
@@ -1187,7 +1218,7 @@ def main(args=None):
     elif job == "window":
         window()
     else:
-        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window")
+        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window")
 
 
 if __name__ == "__main__":
