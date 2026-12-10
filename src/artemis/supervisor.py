@@ -124,12 +124,125 @@ def backoff_until(limit, reset):
     return stamp(now() + datetime.timedelta(minutes=steps[count]))
 
 
-def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None):
+# Follow-through (docs/PLAN.md, part 3; issue 89): a session of Artemis whose turn ended with its issues open is sent what remains, a failed check
+# goes back to it, a session that stopped or failed is resumed, and after the attempts the settings allow with no progress the item is blocked with
+# its reason and reaches JP (Google SRE: retry with a limit, then escalate; JP, 2026-12-10, docs/DECISIONS.md, retries). A session that ends its
+# turn with a line starting BLOCKED: waits on what it names, and resumes when that issue closes; the repository of that issue goes first (Kanban,
+# the expedite class).
+BLOCKED = re.compile(r"^\s*BLOCKED:\s*(.+)$", re.M)
+BLOCKER = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
+FAILED = ("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
+
+
+def pull_of(slug, branch):
+    # The pull request of the session's branch, as its number, state, head and checks ("pass", "fail" or "pending", with the names that failed); None when it has none or GitHub cannot be read.
+    found = producer.gh_json("pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json", "number,state,headRefOid,statusCheckRollup")
+    if not isinstance(found, list) or not found:
+        return None
+    pull = found[0]
+    checks = pull.get("statusCheckRollup") or []
+    failed = sorted({check.get("name") or check.get("context") or "" for check in checks if (check.get("conclusion") or check.get("state") or "").upper() in FAILED})
+    pending = any((check.get("status") or "COMPLETED").upper() != "COMPLETED" or (check.get("state") or "").upper() in ("PENDING", "EXPECTED") for check in checks)
+    state = "fail" if failed else "pending" if pending or not checks else "pass"
+    return {"number": pull["number"], "state": pull.get("state"), "head": pull.get("headRefOid"), "checks": state, "failed": failed}
+
+
+def last_turn(session):
+    # The text of the session's last turn, from its steps.
+    for step in reversed(getattr(session, "steps", []) or []):
+        if step.get("kind") == "turn ended":
+            return step.get("text") or ""
+    return ""
+
+
+def block(entry, running, reason, on=None):
+    # Marks the item blocked with its reason, stops its session, and puts the reason in JP's window at once (T7).
+    from artemis import producer_store
+    entry["state"], entry["blocked"] = "blocked", reason
+    if on:
+        entry["blocked_on"] = on
+    session = running.live.get(entry["session_id"])
+    if session is not None and getattr(session, "state", None) in ACTIVE and hasattr(running, "stop"):
+        try:
+            running.stop(entry["session_id"])
+        except Exception as error:  # A session that cannot stop is still marked blocked.
+            producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": entry["session_id"], "error": f"stop: {type(error).__name__}: {error}"[:500]}])
+    if not on:
+        producer_store.ask_for_session(producer.store(), entry["session_id"], entry["title"], f"{entry['title']} is blocked: {reason}", ["Seen"], producer.stamp())
+    return {"repo": entry["repo"], "session": entry["session_id"], "did": "blocked", "why": reason}
+
+
+def nudge(entry, running, text):
+    # 1 attempt: sends the session what remains, or blocks the item once the attempts are spent.
+    entry["attempts"] = int(entry.get("attempts") or 0) + 1
+    if entry["attempts"] > SPEC["attempts"]:
+        return block(entry, running, f"{SPEC['attempts']} attempts made no progress; the last: {text}")
+    running.send(entry["session_id"], text)
+    return {"repo": entry["repo"], "session": entry["session_id"], "did": "sent", "attempt": entry["attempts"], "text": text}
+
+
+def follow(held, running, lister, puller):
+    # 1 pass of follow-through over Artemis's own sessions; returns what it did and the repositories whose issues block a session, to go first.
+    done, expedite = [], []
+    for entry in held["started"]:
+        if not entry.get("sdk"):
+            continue
+        if entry.get("state") == "blocked" and entry.get("blocked_on"):
+            slug, number = entry["blocked_on"]
+            issues = lister(slug)
+            if issues is not None and number not in {issue["number"] for issue in issues}:
+                entry["state"], entry["attempts"] = "running", 0
+                entry.pop("blocked", None), entry.pop("blocked_on", None)
+                running.resume(entry)
+                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"{slug}#{number} closed"})
+            elif issues is not None:
+                expedite.append(slug)
+            continue
+        if entry.get("state", "running") != "running":
+            continue
+        session = running.live.get(entry["session_id"])
+        state = getattr(session, "state", None)
+        if state in ("failed", "stopped"):
+            entry["attempts"] = int(entry.get("attempts") or 0) + 1
+            if entry["attempts"] > SPEC["attempts"]:
+                done.append(block(entry, running, f"its session {state} {SPEC['attempts']} times"))
+            else:
+                running.resume(entry)
+                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"its session {state}", "attempt": entry["attempts"]})
+            continue
+        if state != "idle":
+            continue
+        said = BLOCKED.search(last_turn(session))
+        if said:
+            reason = said.group(1).strip()
+            found = BLOCKER.search(reason)
+            on = [(found.group(1) or entry["repo"]), int(found.group(2))] if found else None
+            done.append(block(entry, running, reason, on))
+            if on:
+                expedite.append(on[0])
+            continue
+        pull = puller(entry["repo"], entry.get("branch") or "")
+        if pull and pull["state"] == "MERGED":
+            continue
+        mark = [pull["head"], pull["checks"]] if pull else None
+        if mark != entry.get("seen"):
+            entry["seen"], entry["attempts"] = mark, 0
+        if pull and pull["checks"] in ("pending", "pass"):
+            continue
+        if pull:
+            text = f"The checks of pull request #{pull['number']} failed: {', '.join(pull['failed']) or 'see gh pr checks'}. Read them with `gh pr checks {pull['number']} --repo {entry['repo']}`, fix them, and push."
+        else:
+            text = f"Your group {', '.join('#' + str(n) for n in entry['issues'])} of {entry['repo']} is still open and its branch has no pull request. Carry on, push, and open the pull request into working that closes it."
+        done.append(nudge(entry, running, text))
+    return done, expedite
+
+
+def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None):
     # 1 pass. Returns what it did, 1 entry per repository it acted on or passed over, and journals each.
     from artemis import sessions as session_module
     from studio_jobs import jobs
     running = running or session_module.running()
-    lister, ready, starter, memory = lister or open_issues, ready or next_ready, starter or coordinator.start, memory or memory_load
+    lister, ready, starter, memory, puller = lister or open_issues, ready or next_ready, starter or coordinator.start, memory or memory_load, puller or pull_of
     held = coordinator.read_ledger()
     limit = held.get("limit") or {"value": SPEC["start_limit"]}
     done, elsewhere = [], started_elsewhere()
@@ -161,6 +274,10 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             running.resume(entry)
             done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "title": entry["title"]})
 
+    followed, expedite = follow(held, running, lister, puller)
+    done += followed
+    # The repositories whose issues block a session go first (expedite).
+    repos = sorted(repos, key=lambda repo: (slugs[repo] or "").lower() not in {slug.lower() for slug in expedite})
     coordinator.write_ledger(held)
     busy = sum(1 for session in running.live.values() if session.state in ACTIVE)
     waited = False

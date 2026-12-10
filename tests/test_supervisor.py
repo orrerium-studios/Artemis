@@ -8,7 +8,7 @@ import unittest
 # Artemis's supervisor (issue 88) in a data folder of its own, with stand-ins for GitHub, open_steps.py, the sessions and the PC, so no test starts a session.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import coordinator, producer, sessions, supervisor
+from artemis import coordinator, producer, producer_store, sessions, supervisor
 from studio_jobs import jobs
 
 REPOS = ["C:/s/StudioPolicy", "C:/s/Beam", "C:/s/ProtoZoa"]
@@ -19,15 +19,24 @@ def issue(number, *tags, title="Work"):
 
 
 class Live:
-    # A session as the supervisor reads it: only its state.
-    def __init__(self, state="working"):
+    # A session as the supervisor reads it: its state and its steps.
+    def __init__(self, state="working", said=None):
         self.state = state
+        self.steps = [{"kind": "turn ended", "text": said}] if said is not None else []
 
 
 class Running:
     # The sessions Artemis runs, as the supervisor uses them: the live ones, the usage limit and the resume of 1 session.
     def __init__(self):
-        self.live, self.resumed, self.hit = {}, [], None
+        self.live, self.resumed, self.hit, self.sent, self.stopped = {}, [], None, [], []
+
+    def send(self, session_id, text):
+        self.sent.append((session_id, text))
+        self.live[session_id].state = "working"
+
+    def stop(self, session_id):
+        self.stopped.append(session_id)
+        self.live[session_id].state = "stopped"
 
     def limit_hit(self):
         hit, self.hit = self.hit, None
@@ -48,7 +57,7 @@ class Case(unittest.TestCase):
         self.patch(supervisor, "keep_awake", self.awake.append)
         self.running, self.started, self.load = Running(), [], 10
         self.issues = {"orrerium-studios/" + os.path.basename(repo): [] for repo in REPOS}
-        self.ready = {}
+        self.ready, self.pulls = {}, {}
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -65,7 +74,7 @@ class Case(unittest.TestCase):
         return entry
 
     def supervise(self):
-        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load)
+        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, lambda slug, branch: self.pulls.get(branch))
 
 
 class StartCase(Case):
@@ -194,6 +203,76 @@ class AwakeCase(Case):
         self.ready["orrerium-studios/Beam"] = [(1, "Work")]
         self.supervise()
         self.assertEqual(self.awake, [False, True])
+
+
+class FollowCase(Case):
+    def setUp(self):
+        super().setUp()
+        coordinator.write_ledger({"limit": {"value": 3}, "started": [{"session_id": "a", "repo": "orrerium-studios/Beam", "issues": [4], "title": "Beam: #4 Work", "folder": "C:/w", "branch": "group-4", "sdk": True, "state": "running"}]})
+        self.issues["orrerium-studios/Beam"] = [issue(4, "in progress", "do")]
+        self.running.live["a"] = Live("idle", "I pushed the fix.")
+
+    def entry(self):
+        return coordinator.read_ledger()["started"][0]
+
+    def test_a_failed_check_goes_back_to_its_session(self):
+        self.pulls["group-4"] = {"number": 50, "state": "OPEN", "head": "h1", "checks": "fail", "failed": ["test"]}
+        self.supervise()
+        self.assertEqual(self.running.sent, [("a", "The checks of pull request #50 failed: test. Read them with `gh pr checks 50 --repo orrerium-studios/Beam`, fix them, and push.")])
+        self.assertEqual(self.entry()["attempts"], 1)
+
+    def test_a_session_that_stopped_with_no_pull_request_is_told_to_carry_on(self):
+        self.supervise()
+        self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
+
+    def test_checks_running_or_passed_need_nothing(self):
+        for state in ("pending", "pass"):
+            self.pulls["group-4"] = {"number": 50, "state": "OPEN", "head": "h1", "checks": state, "failed": []}
+            self.supervise()
+        self.assertEqual(self.running.sent, [])
+
+    def test_known_bad_after_3_attempts_with_no_progress_the_item_is_blocked_and_reaches_jp(self):
+        # Known bad: nothing told JP when an item could not finish (T7).
+        self.pulls["group-4"] = {"number": 50, "state": "OPEN", "head": "h1", "checks": "fail", "failed": ["test"]}
+        for _ in range(4):
+            self.running.live["a"].state = "idle"
+            done = self.supervise()
+        self.assertEqual(len(self.running.sent), 3)
+        self.assertEqual(self.entry()["state"], "blocked")
+        self.assertIn("blocked", [one["did"] for one in done])
+        asked = producer_store.next_question(producer.store())
+        self.assertTrue(asked["question"].startswith("Beam: #4 Work is blocked: 3 attempts made no progress"))
+        self.assertEqual(self.running.stopped, ["a"])
+
+    def test_a_new_head_counts_as_progress_and_starts_the_attempts_again(self):
+        self.pulls["group-4"] = {"number": 50, "state": "OPEN", "head": "h1", "checks": "fail", "failed": ["test"]}
+        for head in ("h1", "h1", "h2"):
+            self.pulls["group-4"]["head"] = head
+            self.running.live["a"].state = "idle"
+            self.supervise()
+        self.assertEqual(self.entry()["attempts"], 1)
+
+    def test_a_failed_session_is_resumed_and_blocked_after_3(self):
+        for _ in range(4):
+            self.running.live["a"] = Live("failed")
+            self.supervise()
+        self.assertEqual(self.running.resumed, ["a", "a", "a"])
+        self.assertEqual(self.entry()["state"], "blocked")
+
+    def test_a_session_blocked_on_an_issue_waits_its_repository_goes_first_and_it_resumes_when_the_issue_closes(self):
+        self.running.live["a"] = Live("idle", "Tests pass locally.\nBLOCKED: orrerium-studios/ProtoZoa#12 the loader crashes")
+        self.issues["orrerium-studios/ProtoZoa"] = [issue(12, "handed off", "found", "do")]
+        self.ready["orrerium-studios/StudioPolicy"] = [(2, "Work")]
+        coordinator.write_ledger({**coordinator.read_ledger(), "limit": {"value": 1}})
+        self.supervise()
+        entry = self.entry()
+        self.assertEqual((entry["state"], entry["blocked_on"]), ("blocked", ["orrerium-studios/ProtoZoa", 12]))
+        self.assertIsNone(producer_store.next_question(producer.store()))
+        self.assertEqual(self.started, [("orrerium-studios/ProtoZoa", [12])])
+        self.issues["orrerium-studios/ProtoZoa"] = []
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["a"])
+        self.assertEqual(self.entry()["state"], "running")
 
 
 class ResetCase(unittest.TestCase):
