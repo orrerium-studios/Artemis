@@ -989,7 +989,18 @@ def started_by_service(fields):
     return json.loads(text)
 
 
+def standard_streams():
+    # Points sys.stdout and sys.stderr at the null device when they are None, as they are under pythonw.exe, which the task runs the service with
+    # (the Python documentation of sys.__stderr__ states that they can be None in a Python app started with pythonw). A library that
+    # writes progress to them failed there: fastembed's model download raised "'NoneType' object has no attribute 'write'" on each rebuild, so the
+    # knowledge index held no meaning vectors (issue 110).
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
 def main(args=None):
+    standard_streams()
     args = sys.argv[1:] if args is None else args
     job = args[0] if args else ""
     if job == "start" and len(args) > 2 and all(re.fullmatch(r"#\d+", one) for one in args[2:]):
