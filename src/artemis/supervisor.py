@@ -243,6 +243,12 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     from studio_jobs import jobs
     running = running or session_module.running()
     lister, ready, starter, memory, puller = lister or open_issues, ready or next_ready, starter or coordinator.start, memory or memory_load, puller or pull_of
+    # Tonight's forward planning starts on its own thread once the nightly hour comes (issue 91).
+    try:
+        from artemis import planner
+        planner.start_if_due()
+    except Exception as error:  # Planning that cannot start leaves the pass going.
+        producer.journal([{"at": producer.stamp(), "kind": "plan_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
     held = coordinator.read_ledger()
     limit = held.get("limit") or {"value": SPEC["start_limit"]}
     done, elsewhere = [], started_elsewhere()
