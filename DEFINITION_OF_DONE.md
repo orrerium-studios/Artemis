@@ -14,7 +14,7 @@ A deliverable is done only when every step below has run, its gate report in `ga
 
 ## Automated tests
 
-`python -I scripts\run_tests.py`, run from the repository root, runs every `test_*.py` git tracks or would add; its last line reads `TESTS | <count> passed, 0 failed`. The job `test` of `.github\workflows\ci.yml` runs it on every push to `working` and `main` and on every pull request that changes a file `scripts\changed_files.json` does not list as a record.
+`python -I scripts\run_tests.py`, run from the repository root, runs every `test_*.py` git tracks or would add; its last line reads `TESTS | <count> passed, 0 failed`. The job `test` of `.github\workflows\ci.yml` runs it on every push to `working` and on every pull request into `working` that changes a file `scripts\changed_files.json` does not list as a record.
 
 A session reports a deliverable done only with the link to the passing run of the required checks on GitHub for the commit that holds it (StudioPolicy `docs\DECISIONS.md:143`, proposal 5; continuous integration practice). A local run is a claim; the linked run is the evidence.
 

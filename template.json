@@ -4,6 +4,8 @@
  "required": [
   "README.md",
   "CHANGELOG.md",
+  "towncrier.toml",
+  "changelog.d/.gitkeep",
   "DEFINITION_OF_DONE.md",
   ".gitignore",
   ".gitattributes",
@@ -20,8 +22,6 @@
   "scripts/verify_structure.py",
   "scripts/release_issues.py",
   "scripts/test_release_issues.py",
-  "scripts/ship.py",
-  "scripts/test_ship.py",
   ".github/workflows/ship.yml",
   "scripts/open_steps.py",
   "scripts/open_steps.json",

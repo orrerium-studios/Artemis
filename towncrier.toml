@@ -1,0 +1,41 @@
+# Read by towncrier, at the version ProjectTemplate's requirements.txt pins, which joins the news fragments in changelog.d/ into CHANGELOG.md at a release (JP, 2026-12-09, ProjectTemplate issue 100: "News fragments (Recommended)"; Keep a Changelog 1.1.0; towncrier, as pip and Twisted use it).
+# Each pull request adds 1 fragment and leaves CHANGELOG.md alone, so no 2 open pull requests change the same file for their entries: changelog.d/<issue>.<type>.md, named by the issue the pull request closes, or changelog.d/+<name>.<type>.md for a change with no issue. <type> is the directory of 1 of the 6 types below, and the file holds 1 entry, "<YYYY-MM-DD>: <the change>", the date of the change.
+# A release is each merge into working whose checks passed: scripts/ship.py computes its version from the types of the fragments the merge added since the newest version tag (Semantic Versioning 2.0.0), joins them under a Keep a Changelog heading per type, each followed by its issue, as the release's notes on GitHub's release page, and commits nothing back, so CHANGELOG.md keeps the history before it and the fragments stay (JP, 2026-12-09, ProjectTemplate docs/DECISIONS.md:8). `python -m towncrier build --draft --version <version>` shows the entries as notes and changes nothing.
+[tool.towncrier]
+filename = "CHANGELOG.md"
+directory = "changelog.d"
+start_string = "## [Unreleased]\n"
+title_format = "## [{version}] - {project_date}"
+issue_format = "issue {issue}"
+# An empty list, not left out: with it the build refuses a file in changelog.d/ whose name holds none of the 6 types; without it towncrier skips that file, and its entry, in silence.
+ignore = []
+
+[[tool.towncrier.type]]
+directory = "added"
+name = "Added"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "changed"
+name = "Changed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "deprecated"
+name = "Deprecated"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "removed"
+name = "Removed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "fixed"
+name = "Fixed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "security"
+name = "Security"
+showcontent = true

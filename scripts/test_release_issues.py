@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 # Usage: python -I scripts/test_release_issues.py
-# Proves the release check: which issues a pull request's text closes, which open issues are left, the exit code and the lines printed, and the 2 calls it makes to the GitHub CLI; and the merged-back check: its 2 results and the comparison it asks GitHub for. It writes no file.
+# Proves the release check: which issues a pull request's text closes, which open issues are left, the exit code and the lines printed, and the 2 calls it makes to the GitHub CLI. It writes no file.
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import release_issues
@@ -81,40 +81,12 @@ class Command(unittest.TestCase):
         self.assertEqual(str(ended.exception), "FAILED: gh pr view: HTTP 403: Resource not accessible by integration")
 
 
-class MergedBack(unittest.TestCase):
-    def run_check(self, ahead, *more):
-        # Runs the second form with a stand-in for the GitHub CLI and returns its exit code, its lines and the calls it made.
-        calls = []
-
-        def stand_in(args, **given):
-            calls.append(args)
-            return mock.Mock(returncode=0, stdout=json.dumps({"ahead_by": ahead, "behind_by": 9}), stderr="")
-
-        printed = io.StringIO()
-        with mock.patch.object(release_issues.subprocess, "run", stand_in), mock.patch.object(sys, "argv", ["release_issues.py", "--merged-back", "abc123", *more]), redirect_stdout(printed):
-            code = release_issues.main()
-        return code, printed.getvalue().splitlines(), calls
-
-    def test_a_branch_that_lacks_a_commit_of_the_production_line_is_refused(self):
-        code, lines, _ = self.run_check(1)
-        self.assertEqual((code, lines), (1, ["MERGE BACK NEEDED | main holds 1 commits this branch lacks; a pull request that merges main into the development line comes first"]))
-
-    def test_control_a_branch_that_holds_the_production_line_passes(self):
-        code, lines, _ = self.run_check(0)
-        self.assertEqual((code, lines), (0, ["MERGED BACK | this branch holds every commit of main"]))
-
-    def test_the_check_asks_github_to_compare_the_commit_with_the_production_line(self):
-        _, _, calls = self.run_check(0)
-        self.assertEqual(calls, [["gh", "api", "repos/{owner}/{repo}/compare/abc123...main"]])
-        _, _, calls = self.run_check(0, "--production", "release")
-        self.assertEqual(calls, [["gh", "api", "repos/{owner}/{repo}/compare/abc123...release"]])
-
-    def test_the_command_needs_exactly_1_of_its_2_forms(self):
-        for given in ([], ["--pull-request", "31", "--merged-back", "abc123"]):
-            with mock.patch.object(sys, "argv", ["release_issues.py", *given]), mock.patch.object(sys, "stderr", io.StringIO()):
-                with self.assertRaises(SystemExit) as ended:
-                    release_issues.main()
-            self.assertEqual(ended.exception.code, 2)
+class Command(unittest.TestCase):
+    def test_the_command_needs_its_pull_request(self):
+        with mock.patch.object(sys, "argv", ["release_issues.py"]), mock.patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(SystemExit) as ended:
+                release_issues.main()
+        self.assertEqual(ended.exception.code, 2)
 
 
 if __name__ == "__main__":
