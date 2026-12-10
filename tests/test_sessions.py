@@ -300,5 +300,22 @@ class ResumeCase(Base):
         self.assertEqual(running.limit_hit(), (False, None))
 
 
+class RulingCase(Base):
+    def test_known_bad_a_question_a_ruling_answers_never_reaches_jp(self):
+        # Known bad: on 2026-12-10 every question of a session reached JP, those his rulings answer included (T4; issue 71).
+        from artemis import knowledge
+        self.addCleanup(setattr, knowledge, "answer_from_rulings", knowledge.answer_from_rulings)
+        knowledge.answer_from_rulings = lambda question, choices: {"answer": "Yes", "ref": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it"} if question == "Ship it?" else None
+        running, one = self.start([("AskUserQuestion", {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}, {"question": "Which color?", "options": [{"label": "Red"}]}]}, "")])
+        found, _ = self.open_question()
+        self.assertEqual(found["question"], "Which color?")
+        producer_store.answer(producer.store(), found["id"], "Red", "window", producer.stamp())
+        self.settled(running, one)
+        answers = self.clients[0].results[0].updated_input["answers"]
+        self.assertTrue(answers["Ship it?"].startswith("Yes (answered by Artemis from Beam docs/DECISIONS.md:5"))
+        self.assertEqual(answers["Which color?"], "Red")
+        self.assertEqual(len(producer.store().questions()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

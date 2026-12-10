@@ -79,12 +79,23 @@ class Session:
         try:
             if tool == "AskUserQuestion":
                 questions = [q for q in data.get("questions") or [] if isinstance(q, dict)]
-                ids = [self.put(q.get("question") or "", [o.get("label") for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]) for q in questions]
-                self.step("question", " | ".join(q.get("question") or "" for q in questions), ids=ids)
-                answers = {}
-                for q, one in zip(questions, ids):
+                answers, waiting = {}, []
+                for q in questions:
+                    text = q.get("question") or ""
+                    choices = [o.get("label") for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]
+                    # A question a ruling or a studio rule answers is answered from it, quoted and named, and never reaches JP (T4; issue 71).
+                    ruled = await self.from_rulings(text, choices)
+                    if ruled:
+                        answers[text] = f"{ruled['answer']} (answered by Artemis from {ruled['ref']}: \"{ruled['quote']}\")"
+                        self.step("ruling", f"{text} -> {ruled['answer']}", ref=ruled["ref"])
+                        producer.journal([{"at": producer.stamp(), "kind": "answered from ruling", "session": self.id, "title": self.name, "question": text, **ruled}])
+                    else:
+                        waiting.append((text, self.put(text, choices)))
+                if waiting:
+                    self.step("question", " | ".join(text for text, _ in waiting), ids=[one for _, one in waiting])
+                for text, one in waiting:
                     words = await self.wait(one)
-                    answers[q.get("question") or ""] = words if words is not None else "JP skipped this question; work without it."
+                    answers[text] = words if words is not None else "JP skipped this question; work without it."
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
                 return types.PermissionResultAllow(updated_input={**data, "answers": answers})
             asking = getattr(context, "title", None) or f"use {tool}"
@@ -99,6 +110,15 @@ class Session:
             return types.PermissionResultDeny(message=reason)
         finally:
             self.state = before if before != "waiting on JP" else "working"
+
+    async def from_rulings(self, question, choices):
+        # The answer the knowledge index's rulings give, or None when none does, the index is missing or the check fails or runs out of time.
+        from artemis import knowledge
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(knowledge.answer_from_rulings, question, choices), knowledge.SPEC["answer_seconds"] + 5)
+        except Exception as error:  # A failed check sends the question to JP.
+            producer.journal([{"at": producer.stamp(), "kind": "ruling_check_failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:300]}])
+            return None
 
     async def seen(self, message):
         # Records each message of the SDK as a step: the model's text, each tool call, each result and the end of a turn.
@@ -118,6 +138,9 @@ class Session:
                 # The plan's usage limit ended the turn: the supervisor halves its limit and holds every start until the reset (issue 88).
                 self.keeper.hit_limit(result)
             producer.journal([{"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}])
+            # The turn's steps are checked against the studio rules, the decision log and the issue's Definition of Done, on a thread of its own (issue 71).
+            if self.keeper.review:
+                self.keeper.review(self)
 
     def options(self, kit):
         # The session's options: its own folder, the settings and hooks of the user, the project and the PC, as a session JP starts has them, and this permission callback. It runs under the id Artemis recorded, so StudioPolicy's guard can match its mark to its id and to Artemis's ledger.
@@ -180,6 +203,8 @@ class Sessions:
         self.loop = asyncio.new_event_loop()
         self.live, self.tasks, self.factory = {}, {}, client_factory
         self.limited = None
+        # The check of each ended turn; the service sets it, and a test leaves it unset.
+        self.review = None
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True, name="artemis-sessions")
         self.thread.start()
 

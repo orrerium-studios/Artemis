@@ -152,5 +152,74 @@
   "starts_kept": 30,
   "poll_stale_minutes": 15,
   "runs_read": 500
+ },
+ "knowledge": {
+  "note": "Issues 71 and 75. file: the index in the data folder, rebuilt whole from the records. repository_domains and domain_words: the domains an entry belongs to, by its repository and by its words (the domain register of issue 74 replaces them). entry_chars: the characters kept of a paragraph or an issue. issue_limit: the issues read per repository. stop_words: words no search matches on. candidates: the rulings and rules a question is checked against. quote_words: the fewest words a quote of a record must hold. answer_seconds: the longest a check may take before the question goes to JP. review_candidates and review_query_chars: the records a turn's calls are checked against and the length of the search.",
+  "file": "knowledge.db",
+  "repository_domains": {
+   "studiopolicy": "studio policy",
+   "studiooperations": "studio policy",
+   "projecttemplate": "studio policy",
+   "studioissues": "studio policy",
+   "artemis": "studio policy",
+   "frappestack": "finance",
+   "beam": "projects",
+   "protozoa": "projects"
+  },
+  "default_domain": "projects",
+  "domain_words": {
+   "ai policy": [
+    "model",
+    "effort",
+    "evaluation",
+    "agent sdk",
+    "prompt"
+   ],
+   "finance": [
+    "budget",
+    "spend",
+    "erpnext",
+    "invoice",
+    "cost"
+   ],
+   "marketing and distribution": [
+    "marketing",
+    "store page",
+    "launch",
+    "distribution",
+    "steam"
+   ]
+  },
+  "entry_chars": 4000,
+  "issue_limit": 500,
+  "stop_words": [
+   "the",
+   "and",
+   "for",
+   "that",
+   "this",
+   "with",
+   "from",
+   "are",
+   "was",
+   "his",
+   "its",
+   "not",
+   "but",
+   "you",
+   "has",
+   "have",
+   "which",
+   "what",
+   "when",
+   "should",
+   "would",
+   "does"
+  ],
+  "candidates": 8,
+  "quote_words": 8,
+  "answer_seconds": 60,
+  "review_candidates": 8,
+  "review_query_chars": 3000
  }
 }
