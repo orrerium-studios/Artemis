@@ -28,6 +28,8 @@ class Case(unittest.TestCase):
         self.patch(producer, "places", lambda project, folder=None: "")
         self.patch(producer, "stale", lambda moment=None: [])
         self.patch(producer, "plans", lambda: [])
+        # No test reaches the service running on this PC, which would start a real session.
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: None)
         mark = os.environ.pop(producer.RUN_MARK, None)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
@@ -308,6 +310,22 @@ class StartExistingCase(StartCase):
             producer.main(["start", "orrerium-studios/studio-policy", "#181", "#182"])
         self.assertEqual(seen, [("orrerium-studios/studio-policy", [181, 182])])
         self.assertEqual(out.getvalue().strip(), "Started: studio-policy: #181 A, session id-2, in C:/w on group-181.")
+
+
+    def test_the_command_line_has_the_running_service_start_it_so_it_runs_in_the_window(self):
+        # Issue 69: while the service answers, `start` hands the session to it, and no tab opens from the command line.
+        sent = []
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: sent.append((path, fields)) or (200, json.dumps({"title": "studio-policy: #181 A", "session_id": "id-3", "folder": "C:/w", "branch": "group-181"})))
+        self.patch(coordinator, "start_existing", lambda slug, numbers: self.fail("the command line started the session itself"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            producer.main(["start", "orrerium-studios/studio-policy", "#181", "#182"])
+        self.assertEqual(sent, [("/sessions/start", {"slug": "orrerium-studios/studio-policy", "issues": "#181 #182"})])
+        self.assertEqual(out.getvalue().strip(), "Started: studio-policy: #181 A, session id-3, in C:/w on group-181.")
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: (409, "Not started: a group of x is in progress."))
+        with self.assertRaises(SystemExit) as refused:
+            producer.main(["start", "orrerium-studios/studio-policy", "#181"])
+        self.assertEqual(str(refused.exception), "Not started: a group of x is in progress.")
 
 
 class TitleCase(Case):

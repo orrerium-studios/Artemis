@@ -7,6 +7,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -233,6 +234,20 @@ class SessionsCase(unittest.TestCase):
         self.assertEqual(missing.exception.code, 404)
         self.assertEqual(post("/sessions/stop", id=one).read().decode("utf-8"), "Stopped.")
         self.assertEqual(running.live[one].state, "stopped")
+        # The command line's start reaches the coordinator in this program, which opens the session through the window's runner.
+        from artemis import coordinator
+        begun = []
+        self.addCleanup(setattr, coordinator, "start_existing", coordinator.start_existing)
+        coordinator.start_existing = lambda slug, numbers: begun.append((slug, numbers)) or {"title": "t", "session_id": "s", "folder": "f", "branch": "b"}
+        self.assertEqual(json.loads(post("/sessions/start", slug="o/r", issues="#7 #8").read().decode("utf-8"))["session_id"], "s")
+        self.assertEqual(begun, [("o/r", [7, 8])])
+        coordinator.start_existing = lambda slug, numbers: (_ for _ in ()).throw(RuntimeError("Not started: busy."))
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            post("/sessions/start", slug="o/r", issues="#7")
+        self.assertEqual((refused.exception.code, refused.exception.read().decode("utf-8")), (409, "Not started: busy."))
+        with self.assertRaises(urllib.error.HTTPError) as bad:
+            post("/sessions/start", slug="not a repo", issues="#7")
+        self.assertEqual(bad.exception.code, 400)
 
 
 if __name__ == "__main__":
