@@ -217,7 +217,7 @@ class StartCase(Case):
         self.calls, self.opened, self.made, self.claim_reply = [], [], [], (0, "Claimed: #140 of orrerium-studios/StudioOperations is in progress.")
         self.steps = {"progress": [], "next": [], "error": ""}
         self.patch(jobs, "routine_repositories", lambda repos=None: ["C:/code/StudioOperations"])
-        self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
+        self.patch(jobs, "github_slug", lambda repo: ("orrerium-studios/" + os.path.basename(repo)).lower())
         self.patch(coordinator, "project_name", lambda slug: "StudioOperations")
         self.patch(coordinator, "worktree", lambda repo, branch: self.made.append(branch) or f"{repo}-{branch}")
         self.patch(producer, "assistant", lambda: "tool")
