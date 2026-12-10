@@ -126,6 +126,22 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual([turn["q"] for turn in talk["turns"]], ["Where is Aimia?", "And the Moth?"])
         self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "ask"]), 2)
 
+    def test_known_bad_each_project_has_its_own_conversation_apart_from_the_studios(self):
+        # Issue 4: until 2026-12-10 the window held 1 conversation for the whole studio, so talk about 1 project ran on in the same thread as every other.
+        studio = Runner("Studio answer.", session="run-studio")
+        producer.chat("Where is the studio?", studio)
+        beam = Runner("Beam answer.", session="run-beam")
+        producer.chat("Where is Beam?", beam, project="Beam")
+        self.assertEqual(beam.resumed, [None])
+        self.assertIn("about the project Beam alone", beam.prompts[0])
+        producer.chat("And its lightmaps?", beam, project="Beam")
+        self.assertEqual(beam.resumed, [None, "run-beam"])
+        self.assertEqual([turn["q"] for turn in producer.load(producer.chat_key("Beam"), {})["turns"]], ["Where is Beam?", "And its lightmaps?"])
+        self.assertEqual([turn["q"] for turn in producer.load("chat", {})["turns"]], ["Where is the studio?"])
+        self.assertEqual([turn["q"] for turn in producer.view("Beam")["turns"]], ["Where is Beam?", "And its lightmaps?"])
+        self.assertEqual([turn["q"] for turn in producer.view()["turns"]], ["Where is the studio?"])
+        self.assertEqual(producer.chat_key("Project Beam"), "chat.project_beam")
+
     def test_a_conversation_that_cannot_be_resumed_starts_again(self):
         producer.chat("Where is Aimia?", Runner("First.", session="run-1"))
 

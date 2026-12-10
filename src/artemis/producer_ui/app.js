@@ -3,7 +3,8 @@
 const $ = id => document.getElementById(id);
 const plain = text => { const e = document.createElement("span"); e.textContent = text; return e.innerHTML; };
 const send = (path, fields) => fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields || {}) });
-let seen = "", asking = 0, drawn = "", view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "", project = "";
+// talking: the project whose own conversation the Conversation view shows, or "" for the studio's (issue 4).
+let seen = "", asking = 0, drawn = "", view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "", project = "", talking = "";
 
 function atEnd() {
   const box = $("scroll");
@@ -50,7 +51,7 @@ function drawQuestion(list) {
 async function load() {
   // Reads of the state can cross: only the newest one asked for is drawn, so a slow earlier read never puts an older state back on the page.
   const mine = ++reads;
-  const s = await (await fetch("/state")).json();
+  const s = await (await fetch(talking ? "/state?" + new URLSearchParams({ project: talking }) : "/state")).json();
   if (mine !== reads) return;
   const stay = atEnd();
   $("meta").textContent = s.meta;
@@ -133,7 +134,9 @@ async function loadProject() {
   body.innerHTML = "<h1>" + plain(p.name) + (p.active ? "" : " (parked)") + "</h1>" + (p.slug ? '<p class="wait">' + plain(p.slug) + "</p>" : "") +
     "<h2>State</h2><ul>" + p.state.map(line => "<li>" + plain(line) + "</li>").join("") + "</ul>" +
     "<h2>Sessions</h2>" + sessions + "<h2>Open issues</h2>" + issues +
-    '<h2>Morning report</h2><div class="card">' + (p.report || "<p>The morning report has no section for this project yet.</p>") + "</div>";
+    '<h2>Morning report</h2><div class="card">' + (p.report || "<p>The morning report has no section for this project yet.</p>") + "</div>" +
+    '<p><button type="button" id="talk-about">Talk with ' + plain(document.title) + " about " + plain(p.name) + "</button></p>";
+  $("talk-about").addEventListener("click", () => talkAbout(p.name));
 }
 
 async function loadActivity() {
@@ -171,10 +174,19 @@ for (const button of document.querySelectorAll("header nav button")) button.addE
 $("form").addEventListener("submit", event => {
   event.preventDefault();
   const q = $("q").value.trim();
-  if (q && !$("send").disabled) { $("q").value = ""; $("send").disabled = true; send("/chat", { q }).then(() => { load().then(toEnd); }); }
+  if (q && !$("send").disabled) { $("q").value = ""; $("send").disabled = true; send("/chat", { q, project: talking }).then(() => { load().then(toEnd); }); }
 });
 $("q").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); } });
-$("fresh").addEventListener("click", () => send("/new").then(load));
+$("fresh").addEventListener("click", () => send("/new", { project: talking }).then(load));
+function talkAbout(name) {
+  // Moves the Conversation view to 1 project's own conversation, or back to the studio's.
+  talking = name;
+  $("about-text").textContent = name ? "The conversation about " + name : "The studio's conversation";
+  $("studio-talk").hidden = !name;
+  show("talk");
+  load();
+}
+$("studio-talk").addEventListener("click", () => talkAbout(""));
 // A file dropped anywhere on the window puts its full path in the message box; a pasted picture is saved to the work folder and its path is put in the message (issue 113).
 function addPath(path) {
   const box = $("q"), start = box.selectionStart, end = box.selectionEnd;

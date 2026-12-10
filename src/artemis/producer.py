@@ -437,7 +437,12 @@ def activity():
     return {"days": days, "runs": [{name: run[name] for name in ("id", "at", "kind", "seconds", "turns", "cost_usd", "error")} for run in store().runs(CONFIG["activity_runs"])]}
 
 
-def view():
+def chat_key(project=""):
+    # Where a conversation is kept: the studio's own, or 1 per project, so each project has its own conversation with Artemis (issue 4).
+    return "chat." + re.sub(r"[^a-z0-9]+", "_", project.lower()).strip("_") if project else "chat"
+
+
+def view(project=""):
     # What the page shows, as 1 JSON object: the status line, the opening report, the questions the broker holds for JP, the conversation, and the question in flight with the answer as far as it is written.
     # The opening is the newest morning report (issue 90).
     from artemis import report
@@ -450,9 +455,10 @@ def view():
         "meta": f"Today: {runs} runs, {cost} US dollars.",
         "opening": to_html(report.latest() or "The morning report is not written yet: the service writes it after its first pass."),
         "question": {"id": asked["id"], "question": asked["question"], "choices": asked["choices"], "why": asked["why"], "decisions": asked["decisions"], "waiting": len(store().questions("open"))} if asked else None,
-        "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in load("chat", {}).get("turns", [])],
-        "working": html.escape(WORKING["question"]) if WORKING else None,
-        "partial": to_html(WORKING.get("text") or "") if WORKING else "",
+        "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in load(chat_key(project), {}).get("turns", [])],
+        "project": project,
+        "working": html.escape(WORKING["question"]) if WORKING and WORKING.get("project", "") == project else None,
+        "partial": to_html(WORKING.get("text") or "") if WORKING and WORKING.get("project", "") == project else "",
     }
 
 
@@ -493,9 +499,10 @@ def retrieved(question):
     return f"\n\nThe records the knowledge index retrieves for this, best first; check each against its file before you rely on it:\n{shown}"
 
 
-def chat(question, runner=None, heard=None):
-    # 1 turn of JP's conversation with the agent in its window. A later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
-    talk = load("chat", {})
+def chat(question, runner=None, heard=None, project=""):
+    # 1 turn of JP's conversation with the agent in its window, the studio's or 1 project's (issue 4). A later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
+    talk = load(chat_key(project), {})
+    about = f" This conversation is about the project {project} alone: keep to its records, its sessions and its issues." if project else ""
     answer = None
     if talk.get("session"):
         try:
@@ -503,20 +510,20 @@ def chat(question, runner=None, heard=None):
         except Exception as error:  # A conversation the SDK can no longer resume starts again below.
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
-        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
+        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
     text = held_to_standard((answer.get("text") or "").strip(), "chat")
     talk = {"session": answer.get("session") or talk.get("session"), "turns": (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]}
-    save("chat", talk)
-    journal([{"at": stamp(), "kind": "ask", "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
+    save(chat_key(project), talk)
+    journal([{"at": stamp(), "kind": "ask", "project": project, "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     return text
 
 
-def start_chat(question, runner=None):
+def start_chat(question, runner=None, project=""):
     # Starts 1 turn on a thread of its own, so the page stays live while the agent reads and shows the answer as it is written; returns False while an earlier turn is still running.
     with LOCK:
         if WORKING:
             return False
-        WORKING.update(question=question, text="")
+        WORKING.update(question=question, text="", project=project)
 
     def heard(text):
         # A new turn of the model starts its text again, so what shows is the turn being written, and at the end the final answer.
@@ -524,11 +531,11 @@ def start_chat(question, runner=None):
 
     def turn():
         try:
-            chat(question, runner, heard)
+            chat(question, runner, heard, project)
         except Exception as error:  # A failed turn is shown to JP as the answer, with its cause, and the window stays usable.
-            talk = load("chat", {})
+            talk = load(chat_key(project), {})
             talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": f"I could not answer: the run failed. {type(error).__name__}: {error}"[:600]}])[-CONFIG["chat_turns"]:]
-            save("chat", talk)
+            save(chat_key(project), talk)
         finally:
             WORKING.clear()
 
@@ -651,7 +658,7 @@ def site(runner=None, port=None):
         return HTMLResponse(page(), headers=fresh)
 
     async def state(request):
-        return JSONResponse(await run_in_threadpool(view), headers=fresh)
+        return JSONResponse(await run_in_threadpool(view, request.query_params.get("project", "")), headers=fresh)
 
     async def question(request):
         return JSONResponse(await run_in_threadpool(next_asked), headers=fresh)
@@ -764,19 +771,20 @@ def site(runner=None, port=None):
 
     async def new(request):
         # The request is read before any answer: a server that closes a connection with request data unread makes Windows reset it, and the client gets WinError 10053 in place of the 409 (issue 36, as StudioOperations issue 134 fixed in its copy).
-        await request.body()
+        fields = await form(request)
         if WORKING:
             return PlainTextResponse("A turn is still running.", 409)
-        save("chat", {})
+        save(chat_key(fields.get("project") or ""), {})
         return PlainTextResponse("A new conversation is started.")
 
     async def message(request):
-        question = ((await form(request)).get("q") or "").strip()
+        fields = await form(request)
+        question = (fields.get("q") or "").strip()
         if not question:
             return PlainTextResponse("No question was given.", 400)
         if request.url.path == "/ask":
             return PlainTextResponse(await run_in_threadpool(ask, question, runner))
-        if not start_chat(question, runner):
+        if not start_chat(question, runner, fields.get("project") or ""):
             return PlainTextResponse("An earlier question is still being answered.", 409)
         return PlainTextResponse("Started.", 202)
 
