@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-09: the smoke test fails when the task `\Orrerium\Associate producer` runs anything but `-m artemis service`, when the program on the page's port is not Artemis's service, and when the window app's folder `current` does not lead to the installed version; it passed while the studio-operations service ran in Artemis's place (issue 45; Continuous Delivery, Humble and Farley, 2010: the deployed state is verified, not assumed). `--no-tasks` leaves out the task and the port, for an install made with `-NoTasks`.
+
 ## [1.2.1] - 2026-12-09
 
 ### Fixed
