@@ -35,8 +35,8 @@ jobs:
           echo 'C:\Runners\Artemis\python313\Scripts' >> "$GITHUB_PATH"
       - name: Python 3.13 from the runner
         run: python -c "import sys; assert sys.prefix.lower() == r'c:\runners\artemis\python313', sys.prefix; print(sys.version)"
-      - name: Stop unless the tag is on main
-        run: git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/main
+      - name: Stop unless the tag is on working, the only long-lived branch (C12)
+        run: git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/working
       - name: Fetch the package builder from StudioPolicy and build the wheel of artemis
         env:
           GIT_CONFIG_COUNT: 1
