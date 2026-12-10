@@ -95,11 +95,11 @@ class Session:
                     self.step("question", " | ".join(text for text, _ in waiting), ids=[one for _, one in waiting])
                 for text, one in waiting:
                     words = await self.wait(one)
-                    answers[text] = words if words is not None else "JP skipped this question; work without it."
+                    answers[text] = f"{words}\n\n(Artemis: {producer_store.FILE_RULING})" if words is not None else "JP skipped this question; work without it."
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
                 return types.PermissionResultAllow(updated_input={**data, "answers": answers})
             asking = getattr(context, "title", None) or f"use {tool}"
-            one = self.put(f"{self.name} asks to {asking}:\n{detail(tool, data)}", ["Allow", "Deny"])
+            one = self.put(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
             self.step("permission", f"{tool}: {detail(tool, data)}", id=one)
             words = await self.wait(one)
             if words is not None and allowed(words):

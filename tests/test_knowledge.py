@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -10,10 +11,25 @@ import unittest
 # with stand-ins for GitHub, the managed rules, the model and open_steps.py.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import knowledge, producer, review
+from artemis import knowledge, producer, producer_store, review
 from studio_jobs import jobs
 
 RULING = '| 2026-12-10 | Asked whether a release waits for an approval: "No approval per release, the required checks decide it" | Releases ship on passing checks. | COMPLETE |'
+# The stand-in model's meanings: words of 1 group share a meaning, so a question and a record can match with no word in common.
+CONCEPTS = [("launch", "release", "releases", "ship"), ("sign", "approval", "approve")]
+
+
+def meanings(texts, query):
+    # 1 unit vector per text, with 1 dimension per group of words it holds; a text with none has no meaning, which no floor keeps.
+    out = []
+    for text in texts:
+        words = set(re.findall(r"[a-z]+", text.lower()))
+        vec = [1.0 if words & set(group) else 0.0 for group in CONCEPTS]
+        norm = sum(v * v for v in vec) ** 0.5
+        out.append([v / norm for v in vec] if norm else vec)
+    return out
+
+
 RULE = "- A release is a tag on `working` that `ship.yml` cuts, with its version, from each merge whose required checks passed: no release branch, no second CI run and no approval per release (C13)"
 
 
@@ -28,6 +44,7 @@ class Case(unittest.TestCase):
         self.write("TOOL.md", "# Rules\n\nEvery level loads in under 3 seconds.\n")
         self.write("DEFINITION_OF_DONE.md", "# Done\n\nA level is done when its lightmaps are built and its tests pass on GitHub.\n")
         self.patch(knowledge, "managed_rules", lambda: [("studio policy", "rule", "C13", RULE)])
+        self.patch(knowledge, "EMBED", meanings)
         self.patch(jobs, "routine_repositories", lambda repos=None: [self.repo])
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
         self.issues = lambda slug, name: [(knowledge.domains(name, "ERPNext budget against actual."), "issue", f"{slug}#5", "The budget report is late (open)\nERPNext budget against actual.")]
@@ -51,10 +68,114 @@ class IndexCase(Case):
         self.assertEqual([hit["ref"] for hit in knowledge.search("budget", domain="finance")], ["orrerium-studios/Beam#5"])
         self.assertEqual(knowledge.search("lightmaps", kinds=("ruling",)), [])
 
+    def test_known_bad_a_question_that_shares_no_word_with_its_ruling_finds_it_by_meaning(self):
+        # Issue 75: until 2026-12-10 the index searched by keyword only, so this question found nothing; JP chose local embeddings (docs/DECISIONS.md:34).
+        question = "Does a launch need sign-off?"
+        self.assertEqual({hit["ref"] for hit in knowledge.search(question)}, {"Beam docs/DECISIONS.md:5", "C13"})
+        self.assertEqual([hit["ref"] for hit in knowledge.search(question, kinds=("ruling",))], ["Beam docs/DECISIONS.md:5"])
+        self.assertEqual(knowledge.search(question, domain="finance"), [])
+
+    def test_with_no_model_the_search_keeps_to_keywords(self):
+        self.patch(knowledge, "EMBED", lambda texts, query: None)
+        knowledge.build(issues=self.issues)
+        self.assertEqual(knowledge.search("Does a launch need sign-off?"), [])
+        self.assertIn("C13", [hit["ref"] for hit in knowledge.search("approval per release")])
+
+    def test_rankings_are_fused_by_reciprocal_rank(self):
+        # An entry both rankings hold comes first; ties keep the order they were met in.
+        self.assertEqual(knowledge.fuse([[1, 2, 3], [3, 4]], 10), [3, 1, 2, 4])
+        self.assertEqual(knowledge.fuse([[1, 2, 3], [3, 4]], 2), [3, 1])
+
+    def test_known_bad_records_are_read_from_working_not_from_a_checkout_left_on_an_old_commit(self):
+        # Issue 75: on 2026-12-10 the Artemis checkout sat on its first commit with 1 decision row, so its rulings on origin/working were never indexed.
+        import subprocess
+        def run(*args, given=None):
+            # Bytes in, so Windows does not turn the tree listing's line ends into a file name ending in a carriage return.
+            return subprocess.run(["git", "-C", self.repo, *args], input=given.encode("utf-8") if given else None, capture_output=True, check=True).stdout.decode("utf-8").strip()
+        run("init", "--quiet")
+        held = "# Decision log\n\n| Date | Words | Ruling | Status |\n|---|---|---|---|\n" + RULING + "\n"
+        blob = run("hash-object", "-w", "--stdin", given=held)
+        docs = run("mktree", given=f"100644 blob {blob}\tDECISIONS.md\n")
+        tree = run("mktree", given=f"040000 tree {docs}\tdocs\n")
+        commit = run("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit-tree", tree, "-m", "Records on working")
+        run("update-ref", "refs/remotes/origin/working", commit)
+        self.write("docs/DECISIONS.md", "# Decision log\n")
+        knowledge.build(issues=self.issues)
+        self.assertEqual([hit["ref"] for hit in knowledge.search("approval per release", kinds=("ruling",))], ["Beam docs/DECISIONS.md:5"])
+        self.assertEqual(knowledge.current_text("Beam docs/DECISIONS.md:5", repos=[self.repo]), RULING)
+        self.assertEqual(knowledge.search("lightmaps", kinds=("record",)), [])
+
     def test_a_rebuild_replaces_the_whole_index(self):
         self.write("docs/DECISIONS.md", "# Decision log\n")
         knowledge.build(issues=lambda slug, name: [])
         self.assertEqual(knowledge.search("approval per release", kinds=("ruling",)), [])
+
+
+class RulingCase(Case):
+    # Issue 75: an answer JP gives a session in the window is a ruling, filed as a row of the decision log of the repository it governs (C121).
+    def answered(self, question, words, at="2026-12-10T09:00:00-08:00", choices=("Ship on green", "Wait")):
+        store = producer.store()
+        one = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", question, list(choices), at)
+        producer_store.answer(store, one, words, at)
+        return one
+
+    def test_known_bad_an_answer_no_row_files_is_listed_until_a_row_quoting_it_lands(self):
+        # Before 2026-12-10 an answer in the window was kept only in artemis.db, and nothing showed that no decision log held it.
+        one = self.answered("Does a release wait for an approval?", "Ship on green")
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [one])
+        self.assertEqual([question["id"] for question in knowledge.unfiled()], [one])
+        self.write("docs/DECISIONS.md", "# Decision log\n\n| Date | Words | Ruling | Status |\n|---|---|---|---|\n" + RULING + "\n"
+                   "| 2026-12-10 | Asked whether a release waits for an approval: \"Ship on green\" | Releases ship on passing checks. | COMPLETE |\n")
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [])
+        self.assertEqual(producer_store.asked(producer.store(), one)["ruling"], "Beam docs/DECISIONS.md:6")
+        self.assertEqual(knowledge.unfiled(), [])
+        self.assertIn({"kind": "ruling filed", "id": one, "ref": "Beam docs/DECISIONS.md:6"}, [{k: v for k, v in entry.items() if k != "at"} for entry in producer.journal_tail(5)])
+
+    def test_a_row_dated_before_the_answer_or_named_by_another_answer_is_not_taken(self):
+        words = "No approval per release, the required checks decide it"
+        late = self.answered("Does a release wait for an approval?", words, at="2026-12-11T09:00:00-08:00")
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [late])
+        first = self.answered("Does a release wait for an approval?", words)
+        second = self.answered("Does a release wait for an approval?", words)
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [late, second])
+        self.assertEqual(producer_store.asked(producer.store(), first)["ruling"], "Beam docs/DECISIONS.md:5")
+
+    def test_a_permission_request_is_not_a_ruling(self):
+        self.answered("Beam: #5 Releases asks to use Bash: rm x", "Allow", choices=producer_store.PERMISSION)
+        self.assertEqual(knowledge.unfiled(), [])
+
+    def test_the_index_is_rebuilt_once_the_nightly_hour_has_passed_since_its_build(self):
+        # docs/PLAN.md, part 4: the index is rebuilt nightly; until 2026-12-10 it was built only when missing.
+        import datetime
+        moment = datetime.datetime.now().astimezone()
+        self.assertFalse(knowledge.due(moment))
+        old = (moment - datetime.timedelta(days=2)).timestamp()
+        os.utime(knowledge.path(), (old, old))
+        self.assertTrue(knowledge.due(moment))
+        os.remove(knowledge.path())
+        self.assertTrue(knowledge.due(moment))
+
+
+class PromptCase(Case):
+    def test_known_bad_a_run_is_given_the_records_its_question_retrieves_and_none_outside_them(self):
+        # Issue 75: until 2026-12-05 every fact went into every prompt, and from 2026-12-10 none did; a run is given what its question retrieves.
+        prompts = []
+        def runner(prompt, resume=None):
+            prompts.append(prompt)
+            return {"text": "Releases ship on passing checks (Beam docs/DECISIONS.md:5).", "cost_usd": 0, "usage": {}, "turns": 1, "session": None}
+        self.patch(producer, "held_to_standard", lambda text, kind: text)
+        producer.ask("Does a release wait for an approval per release?", runner)
+        self.assertIn("[Beam docs/DECISIONS.md:5]", prompts[-1])
+        self.assertIn("[C13]", prompts[-1])
+        self.assertNotIn("orrerium-studios/Beam#5", prompts[-1])
+        self.assertNotIn("lightmaps", prompts[-1])
+        producer.ask("Where do the lightmaps stand?", runner)
+        self.assertIn("[Beam DEFINITION_OF_DONE.md:3]", prompts[-1])
+        self.assertNotIn("[C13]", prompts[-1])
+
+    def test_with_no_index_the_prompt_holds_no_records(self):
+        os.remove(knowledge.path())
+        self.assertEqual(producer.retrieved("Does a release wait for an approval?"), "")
 
 
 class AnswerCase(Case):

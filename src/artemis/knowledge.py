@@ -1,11 +1,13 @@
 # Artemis's knowledge index (docs/PLAN.md, part 4; issue 75): every active project's decision log rows, the studio's managed rules by control,
-# each project's rules file and docs, and its issues, held in SQLite FTS5 and searched by keyword, filtered by domain and kind (ISO 30401:2018;
-# retrieval as in Lewis et al., 2020). The records stay the source of truth: the index holds only what is rebuilt from them, each entry naming the
-# file and line or the issue it came from (C78). It is rebuilt whole each night, and at the service's start when it is missing.
+# each project's rules file and docs, and its issues, held in SQLite FTS5 with each entry's meaning as a vector from a local model, searched by
+# keyword and by meaning fused by rank, filtered by domain and kind (ISO 30401:2018; hybrid retrieval as in Lewis et al., 2020). The records stay the source of truth: the index holds only what is rebuilt from them, each entry naming the
+# file and line or the issue it came from (C78). It is rebuilt whole each night, and at the service's start when it is missing, and each build
+# names on each of JP's window answers the decision log row that files it as a ruling (C121).
 import json
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 
 from artemis import producer
@@ -15,6 +17,10 @@ BUILDING = threading.Lock()
 ROW = re.compile(r"^\|\s*\d{4}-\d{2}-\d{2}\s*\|")
 CONTROL = re.compile(r"\((C\d+)\)\s*$")
 WORD = re.compile(r"[A-Za-z0-9]{3,}")
+MODEL = {}
+MODEL_LOCK = threading.Lock()
+# A stand-in for the model, which the tests set: a function of the texts and whether they are queries that returns 1 unit vector per text, or None.
+EMBED = None
 
 
 def path():
@@ -24,7 +30,27 @@ def path():
 def connect(where=None):
     db = sqlite3.connect(where or path())
     db.execute("create virtual table if not exists docs using fts5(domain, kind, ref, text, tokenize='porter')")
+    db.execute("create table if not exists meaning (id integer primary key, vec blob)")
     return db
+
+
+def vectors(texts, query=False):
+    # The unit vectors of the texts from the local model the settings name (BAAI/bge-small-en-v1.5 through fastembed, run on this PC with no usage),
+    # loaded once per process into the data folder; None when the model cannot run here, so search keeps to keywords (JP, 2026-12-10, docs/DECISIONS.md:34).
+    if EMBED:
+        return EMBED(texts, query)
+    with MODEL_LOCK:
+        if "model" not in MODEL:
+            try:
+                from fastembed import TextEmbedding
+                MODEL["model"] = TextEmbedding(SPEC["meaning_model"], cache_dir=producer.file(SPEC["model_folder"]))
+            except Exception as error:  # A model that cannot load is journaled once; search then keeps to keywords.
+                MODEL["model"] = None
+                producer.journal([{"at": producer.stamp(), "kind": "knowledge meaning off", "error": f"{type(error).__name__}: {error}"[:500]}])
+        model = MODEL["model"]
+    if model is None:
+        return None
+    return list(model.query_embed(texts) if query else model.passage_embed(texts))
 
 
 def domains(name, text):
@@ -50,6 +76,39 @@ def lines_of(file_path):
         return []
 
 
+def git(repo, *args):
+    # The output of 1 git command in the checkout, or None when it fails.
+    try:
+        done = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=SPEC["git_seconds"], creationflags=producer.NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def on_working(repo):
+    # Whether the checkout knows the branch the records are read from (`origin/working`, the studio's only long-lived branch, C12).
+    return git(repo, "rev-parse", "--verify", "--quiet", SPEC["records_branch"]) is not None
+
+
+def record_lines(repo, relative):
+    # The lines of 1 record as `working` holds it, so a checkout left on an old commit never feeds the index (issue 75); the file in the
+    # checkout for a repository with no such branch; none when the record is not there.
+    if on_working(repo):
+        shown = git(repo, "show", f"{SPEC['records_branch']}:{relative}")
+        return shown.replace("\r\n", "\n").split("\n") if shown is not None else []
+    return lines_of(os.path.join(repo, *relative.split("/")))
+
+
+def record_docs(repo):
+    # The markdown files of the docs folder other than the decision log, as `working` holds them, or the checkout's with no such branch.
+    if on_working(repo):
+        listed = (git(repo, "ls-tree", "--name-only", f"{SPEC['records_branch']}:docs") or "").split()
+    else:
+        docs = os.path.join(repo, "docs")
+        listed = os.listdir(docs) if os.path.isdir(docs) else []
+    return sorted(f"docs/{one}" for one in listed if one.endswith(".md") and one != "DECISIONS.md")
+
+
 def paragraphs(lines):
     # The paragraphs of a text file, each with the line it starts on.
     found, start, held = [], None, []
@@ -64,19 +123,15 @@ def paragraphs(lines):
 
 
 def entries_of(repo):
-    # The entries of 1 project's checkout: each decision log row by its line, and each paragraph of its rules file and docs.
+    # The entries of 1 project as `working` holds it: each decision log row by its line, and each paragraph of its rules file and docs.
     name = os.path.basename(os.path.normpath(repo))
     out = []
-    for number, line in enumerate(lines_of(os.path.join(repo, "docs", "DECISIONS.md")), 1):
+    for number, line in enumerate(record_lines(repo, "docs/DECISIONS.md"), 1):
         if ROW.match(line):
             out.append((domains(name, line), "ruling", f"{name} docs/DECISIONS.md:{number}", line))
-    docs = os.path.join(repo, "docs")
-    files = [rules_name(), "README.md", "DEFINITION_OF_DONE.md"]
-    if os.path.isdir(docs):
-        files += sorted(os.path.join("docs", one) for one in os.listdir(docs) if one.endswith(".md") and one != "DECISIONS.md")
-    for relative in files:
-        for number, text in paragraphs(lines_of(os.path.join(repo, relative))):
-            out.append((domains(name, text), "record", f"{name} {relative.replace(os.sep, '/')}:{number}", text[:SPEC["entry_chars"]]))
+    for relative in [rules_name(), "README.md", "DEFINITION_OF_DONE.md"] + record_docs(repo):
+        for number, text in paragraphs(record_lines(repo, relative)):
+            out.append((domains(name, text), "record", f"{name} {relative}:{number}", text[:SPEC["entry_chars"]]))
     return out
 
 
@@ -105,6 +160,7 @@ def build(repos=None, issues=None):
     repos = jobs.routine_repositories() if repos is None else repos
     entries = managed_rules()
     for repo in repos:
+        git(repo, "fetch", "--quiet", "origin", "working")
         entries += entries_of(repo)
         slug = jobs.github_slug(repo)
         if slug:
@@ -115,24 +171,41 @@ def build(repos=None, issues=None):
     db = connect(fresh)
     with db:
         db.executemany("insert into docs (domain, kind, ref, text) values (?, ?, ?, ?)", entries)
+        rows = db.execute("select rowid, text from docs").fetchall()
+        found = vectors([text for _, text in rows]) if rows else None
+        if found is not None:
+            import numpy
+            db.executemany("insert into meaning (id, vec) values (?, ?)", [(rowid, numpy.asarray(vec, dtype=numpy.float32).tobytes()) for (rowid, _), vec in zip(rows, found)])
     db.close()
     os.replace(fresh, path())
     counts = {}
     for _, kind, _, _ in entries:
         counts[kind] = counts.get(kind, 0) + 1
-    producer.journal([{"at": producer.stamp(), "kind": "knowledge index", "entries": counts}])
+    producer.journal([{"at": producer.stamp(), "kind": "knowledge index", "entries": counts, "meaning": found is not None}])
     return counts
 
 
-def start_if_missing():
-    # Builds the index on a thread of its own when the service finds none, so the supervisor's passes go on meanwhile.
-    if os.path.exists(path()) or BUILDING.locked():
+def due(moment=None):
+    # Whether the index is due a rebuild: there is none, or none was built since the nightly hour last came (docs/PLAN.md, part 4: rebuilt nightly).
+    if not os.path.exists(path()):
+        return True
+    import datetime
+    from artemis import planner
+    built = datetime.datetime.fromtimestamp(os.path.getmtime(path())).astimezone().isoformat()
+    return planner.due({"planned": built}, moment)
+
+
+def start_if_due(moment=None):
+    # Builds the index on a thread of its own when it is due, so the supervisor's passes go on meanwhile, and then names the rows that file
+    # JP's answers; returns the thread or None.
+    if BUILDING.locked() or not due(moment):
         return None
 
     def work():
         with BUILDING:
             try:
                 build()
+                track_rulings()
             except Exception as error:  # A failed build is journaled; questions then go to JP.
                 producer.journal([{"at": producer.stamp(), "kind": "knowledge_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
 
@@ -141,24 +214,62 @@ def start_if_missing():
     return thread
 
 
-def search(query, domain=None, kinds=None, limit=10):
-    # The entries that best match the query's words, best first (BM25), filtered by domain and kind; none when there is no index.
-    words = sorted({word.lower() for word in WORD.findall(query or "")} - set(SPEC["stop_words"]))
-    if not words or not os.path.exists(path()):
-        return []
-    match = " OR ".join(f'"{word}"' for word in words)
-    sql, values = "select domain, kind, ref, text from docs where docs match ?", [f"text : ({match})"]
+def where_of(domain, kinds):
+    # The filter of a search by kind and domain, as SQL to follow a where clause, with its values.
+    sql, values = "", []
     if kinds:
         sql += f" and kind in ({', '.join('?' for _ in kinds)})"
         values += list(kinds)
     if domain:
         sql += " and domain like ?"
         values.append(f"%{domain}%")
-    sql += " order by bm25(docs) limit ?"
-    values.append(limit)
+    return sql, values
+
+
+def by_meaning(db, query, where, values, pool):
+    # The entries nearest the query in meaning, nearest first, each at or above the settings' floor of cosine similarity, measured on 2026-12-10
+    # on StudioPolicy's 236 rulings: related questions scored 0.67 to 0.71 at best, an unrelated one 0.47; none with no model or no vectors.
+    found = vectors([query], query=True)
+    if not found:
+        return []
+    import numpy
+    held = db.execute(f"select docs.rowid, meaning.vec from docs join meaning on meaning.id = docs.rowid where 1{where}", values).fetchall()
+    if not held:
+        return []
+    matrix = numpy.frombuffer(b"".join(vec for _, vec in held), dtype=numpy.float32).reshape(len(held), -1)
+    scores = matrix @ numpy.asarray(found[0], dtype=numpy.float32)
+    return [held[i][0] for i in numpy.argsort(-scores, kind="stable")[:pool] if scores[i] >= SPEC["meaning_floor"]]
+
+
+def fuse(rankings, limit):
+    # Reciprocal Rank Fusion (Cormack, Clarke and Buettcher, 2009): each ranking adds 1 / (k + rank) to an entry's score; best first, ties in the order met.
+    score = {}
+    for ranking in rankings:
+        for rank, one in enumerate(ranking, 1):
+            score[one] = score.get(one, 0.0) + 1.0 / (SPEC["fusion_k"] + rank)
+    return sorted(score, key=lambda one: -score[one])[:limit]
+
+
+def search(query, domain=None, kinds=None, limit=10):
+    # The entries that best match the query, best first: its words by BM25 and its meaning by the local model, fused by rank, filtered by domain
+    # and kind; none when there is no index.
+    if not (query or "").strip() or not os.path.exists(path()):
+        return []
+    where, values = where_of(domain, kinds)
+    pool = limit * SPEC["fusion_pool"]
+    words = sorted({word.lower() for word in WORD.findall(query)} - set(SPEC["stop_words"]))
     db = connect()
     try:
-        return [{"domain": d, "kind": k, "ref": r, "text": t} for d, k, r, t in db.execute(sql, values)]
+        rankings = []
+        if words:
+            match = " OR ".join(f'"{word}"' for word in words)
+            rankings.append([rowid for (rowid,) in db.execute(f"select rowid from docs where docs match ?{where} order by bm25(docs) limit ?", [f"text : ({match})"] + values + [pool])])
+        rankings.append(by_meaning(db, query, where, values, pool))
+        chosen = fuse(rankings, limit)
+        if not chosen:
+            return []
+        held = {rowid: {"domain": d, "kind": k, "ref": r, "text": t} for rowid, d, k, r, t in db.execute(f"select rowid, domain, kind, ref, text from docs where rowid in ({', '.join('?' for _ in chosen)})", chosen)}
+        return [held[one] for one in chosen]
     finally:
         db.close()
 
@@ -188,19 +299,73 @@ def ask_model(prompt):
 
 
 def current_text(ref, repos=None):
-    # The words the reference names as the records hold them now: the line of a decision log in its project's checkout, or the managed rule of a control; "" when it is gone.
+    # The words the reference names as the records hold them now: the line of a decision log as `working` holds it, or the managed rule of a control; "" when it is gone.
     from studio_jobs import jobs
     found = re.fullmatch(r"(\S+) docs/DECISIONS\.md:(\d+)", ref)
     if found:
         for repo in jobs.routine_repositories() if repos is None else repos:
             if os.path.basename(os.path.normpath(repo)).lower() == found.group(1).lower():
-                lines = lines_of(os.path.join(repo, "docs", "DECISIONS.md"))
+                lines = record_lines(repo, "docs/DECISIONS.md")
                 number = int(found.group(2))
                 return lines[number - 1] if 0 < number <= len(lines) else ""
         return ""
     if re.fullmatch(r"C\d+", ref):
         return next((text for _, _, one, text in managed_rules() if one == ref), "")
     return ""
+
+
+def quoted(text):
+    # The text in lower case with its white space collapsed and its curly quotation marks made straight, so a quotation is found as written.
+    return re.sub(r"\s+", " ", re.sub(r"[“”]", '"', text or "")).strip().lower()
+
+
+def ruling_row(question, repos, taken=()):
+    # The decision log row that files JP's answer to the question: dated on or after the day he answered, quoting his words verbatim in quotation
+    # marks, and holding the most of the question's words; None when no row holds it. A row another answer already names is passed over.
+    day = str(question.get("answered") or "")[:10]
+    said = quoted(f'"{question.get("answer") or ""}"')
+    words = {word.lower() for word in WORD.findall(question.get("question") or "")} - set(SPEC["stop_words"])
+    best, score = None, 0
+    for repo in repos:
+        name = os.path.basename(os.path.normpath(repo))
+        for number, line in enumerate(record_lines(repo, "docs/DECISIONS.md"), 1):
+            dated = re.match(r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|", line)
+            ref = f"{name} docs/DECISIONS.md:{number}"
+            if not dated or dated.group(1) < day or said not in quoted(line) or ref in taken:
+                continue
+            overlap = len(words & {word.lower() for word in WORD.findall(line)})
+            if overlap > score:
+                best, score = ref, overlap
+    return best
+
+
+def unfiled(store=None):
+    # JP's answers to sessions that no decision log row is named for yet, permission requests aside (C121).
+    from artemis import producer_store
+    store = store or producer.store()
+    return [one for one in store.questions("answered") if producer_store.from_session(one["fact_key"]) and one["choices"] != producer_store.PERMISSION and not one.get("ruling")]
+
+
+def track_rulings(repos=None):
+    # Names on each of JP's answers to a session the decision log row on `working` that files it as a ruling (C121; issue 75), journaling each,
+    # and returns the ids no row files yet.
+    from studio_jobs import jobs
+    store = producer.store()
+    pending = unfiled(store)
+    if not pending:
+        return []
+    repos = jobs.routine_repositories() if repos is None else repos
+    taken = {one["ruling"] for one in store.questions() if one.get("ruling")}
+    left = []
+    for question in pending:
+        ref = ruling_row(question, repos, taken)
+        if ref:
+            store.set_ruling(question["id"], ref)
+            taken.add(ref)
+            producer.journal([{"at": producer.stamp(), "kind": "ruling filed", "id": question["id"], "ref": ref}])
+        else:
+            left.append(question["id"])
+    return left
 
 
 def flat(text):

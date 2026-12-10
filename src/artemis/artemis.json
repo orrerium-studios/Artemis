@@ -144,7 +144,7 @@
   "runs_read": 500
  },
  "knowledge": {
-  "note": "Issues 71 and 75. file: the index in the data folder, rebuilt whole from the records. repository_domains and domain_words: the domains an entry belongs to, by its repository and by its words (the domain register of issue 74 replaces them). entry_chars: the characters kept of a paragraph or an issue. issue_limit: the issues read per repository. stop_words: words no search matches on. candidates: the rulings and rules a question is checked against. quote_words: the fewest words a quote of a record must hold. answer_seconds: the longest a check may take before the question goes to JP. review_candidates and review_query_chars: the records a turn's calls are checked against and the length of the search.",
+  "note": "Issues 71 and 75. file: the index in the data folder, rebuilt whole from the records. repository_domains and domain_words: the domains an entry belongs to, by its repository and by its words (the domain register of issue 74 replaces them). entry_chars: the characters kept of a paragraph or an issue. issue_limit: the issues read per repository. stop_words: words no search matches on. candidates: the rulings and rules a question is checked against. quote_words: the fewest words a quote of a record must hold. answer_seconds: the longest a check may take before the question goes to JP. review_candidates and review_query_chars: the records a turn's calls are checked against and the length of the search. meaning_model and model_folder: the local model that gives each entry and question its meaning as a vector, and the folder in the data folder it is kept in (JP, 2026-12-10, docs/DECISIONS.md:34). meaning_floor: the lowest cosine similarity a meaning match keeps, measured on 2026-12-10. fusion_k and fusion_pool: the constant of Reciprocal Rank Fusion (Cormack et al., 2009) and how many times the limit each ranking brings to it. records_branch and git_seconds: the branch each project's records are read from, which the build fetches first, and the longest a git command may take. prompt_candidates and prompt_chars: the records a chat or ask run is given from the index for its question, and the characters kept of each.",
   "file": "knowledge.db",
   "repository_domains": {
    "studiopolicy": "studio policy",
@@ -210,6 +210,15 @@
   "quote_words": 8,
   "answer_seconds": 60,
   "review_candidates": 8,
-  "review_query_chars": 3000
+  "review_query_chars": 3000,
+    "meaning_model": "BAAI/bge-small-en-v1.5",
+    "model_folder": "models",
+    "meaning_floor": 0.6,
+    "fusion_k": 60,
+    "fusion_pool": 5,
+    "records_branch": "origin/working",
+    "git_seconds": 120,
+    "prompt_candidates": 8,
+    "prompt_chars": 800
  }
 }

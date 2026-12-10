@@ -162,7 +162,8 @@ class SessionsCase(Base):
         self.settled(running, one)
         result = self.clients[0].results[0]
         self.assertIsInstance(result, Allow)
-        self.assertEqual(result.updated_input["answers"], {"Which branch?": "working"})
+        # The session is told to file JP's answer as a ruling (C121; issue 75).
+        self.assertEqual(result.updated_input["answers"], {"Which branch?": f"working\n\n(Artemis: {producer_store.FILE_RULING})"})
         self.assertEqual(result.updated_input["questions"], asked["questions"])
 
     def test_jp_sends_a_message_and_stops_the_session(self):
@@ -313,7 +314,7 @@ class RulingCase(Base):
         self.settled(running, one)
         answers = self.clients[0].results[0].updated_input["answers"]
         self.assertTrue(answers["Ship it?"].startswith("Yes (answered by Artemis from Beam docs/DECISIONS.md:5"))
-        self.assertEqual(answers["Which color?"], "Red")
+        self.assertEqual(answers["Which color?"], f"Red\n\n(Artemis: {producer_store.FILE_RULING})")
         self.assertEqual(len(producer.store().questions()), 1)
 
 

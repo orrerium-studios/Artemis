@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from artemis import coordinator, producer, supervisor
+from artemis import coordinator, producer, producer_store, supervisor
 
 SPEC = producer.AUDIT["report"]
 BASE = coordinator.SPEC["base"]
@@ -273,6 +273,13 @@ def studio(moment, held, entries, per, hits):
         lines.append(f"- **Drift:** Artemis's service recorded no pass since {producer.stamp(polled)}, more than {SPEC['poll_stale_minutes']} minutes ago, so no Ready work started in that time (poll.json; C29).")
     else:
         lines.append(f"- **Service:** its last pass at {producer.stamp(polled)} (poll.json).")
+    # JP's answers to sessions in the report's span, and those no decision log row files yet (C121; issue 75).
+    from artemis import knowledge
+    answered = [one for one in producer.store().questions("answered") if (parse(one.get("answered")) or moment) >= held["since"] and producer_store.from_session(one["fact_key"]) and one["choices"] != producer_store.PERMISSION]
+    left = [one for one in knowledge.unfiled() if one in answered]
+    if answered:
+        named = "; ".join(f"question {one['id']} ({one['why']})" for one in left)
+        lines.append(f"- **Rulings:** {len(answered) - len(left)} of JP's {len(answered)} answers to sessions are filed as decision log rows" + (f"; not yet filed: {named}" if left else "") + " (questions table, ruling; C121).")
     failed = [entry for entry in entries if entry.get("kind") == "coordinate_failed"]
     if failed:
         lines.append(f"- **Drift:** {len(failed)} {'pass' if len(failed) == 1 else 'passes'} of the supervisor failed; the last at {failed[-1].get('at')}: {failed[-1].get('error')} (journal, coordinate_failed).")
