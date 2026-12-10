@@ -353,7 +353,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 13)
+        self.assertEqual(tried, 7 * 14)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
@@ -601,6 +601,32 @@ class ProducerCase(unittest.TestCase):
         producer.take_answer(producer.store().questions("open")[0]["id"], "", skip=True)
         later.join(5)
         self.assertIsNone(skipped["answer"])
+
+    def test_a_question_put_with_no_wait_is_shown_to_the_window_app_and_waited_for_by_id(self):
+        # Issue 55: studio-policy's guard puts a session's question with --no-wait; the window app reads it at /question to tell JP, and the session waits for it by its id with wait-jp.
+        import contextlib
+        import io
+        put = io.StringIO()
+        with contextlib.redirect_stdout(put):
+            producer.main(["ask-jp", "--session", "s9", "--title", "Artemis: #55 Alert", "--no-wait", "Ship it?"])
+        [waiting] = producer.store().questions("open")
+        self.assertIn(f"question {waiting['id']} ", put.getvalue())
+        base, server = self.served(Runner())
+        shown = json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8"))
+        self.assertEqual(shown, {"id": waiting["id"], "question": "Ship it?", "why": "From the session Artemis: #55 Alert"})
+        heard = io.StringIO()
+        def wait():
+            with contextlib.redirect_stdout(heard):
+                producer.main(["wait-jp", f"#{waiting['id']}", "999"])
+        thread = threading.Thread(target=wait)
+        thread.start()
+        time.sleep(0.3)
+        self.assertTrue(thread.is_alive())
+        producer.take_answer(waiting["id"], "Yes")
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(heard.getvalue().splitlines(), [f"JP answered question {waiting['id']}: Yes", "No question 999 waits in the Artemis window."])
+        self.assertIsNone(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8")))
 
     def test_an_answer_becomes_a_fact_with_its_source_and_is_never_asked_again(self):
         place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]}

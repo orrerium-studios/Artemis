@@ -1,7 +1,7 @@
 // The associate producer's window (docs/DECISIONS.md, 2026-12-02 rebuild rows): an Electron shell around the page the service serves on this PC.
 // The framework gives it what a desktop app has: its own program and icon, 1 window, an entry in the tray, and a start at sign-in.
 // The shell holds no state and runs no model; the service does both and goes on when the window is closed.
-const { app, BrowserWindow, Menu, Tray, ipcMain, shell, session } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, shell, session } = require("electron");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -11,7 +11,9 @@ const SERVICE = process.env.ARTEMIS_URL || "http://127.0.0.1:8765/";
 const ORIGIN = new URL(SERVICE).origin;
 const ICON = path.join(__dirname, "assets", "icon.ico");
 const TASK = "\\Orrerium\\Associate producer";
-let window = null, tray = null, quitting = false, retry = null;
+let window = null, tray = null, quitting = false, retry = null, told = null;
+// How often the app asks the service for the question waiting for JP, in milliseconds (issue 55).
+const LOOK = Number(process.env.ARTEMIS_LOOK_MS) || 5000;
 
 function atSignIn() {
   // How the app is started at sign-in: hidden in the tray, through the folder that always names the newest installed version, so the entry holds across releases.
@@ -60,6 +62,25 @@ function startService() {
   });
 }
 
+async function look() {
+  // Tells JP a question arrived, once per question: a Windows notification, whose click opens the window, and the taskbar button flashing until the window has focus (issue 55). A session's question reaches the window through studio-policy's guard and waits there for his answer.
+  try {
+    const reply = await fetch(SERVICE + "question", { signal: AbortSignal.timeout(3000) });
+    const asked = reply.ok ? await reply.json() : null;
+    if (!asked || asked.id === told) return;
+    told = asked.id;
+    if (window && window.isVisible() && window.isFocused()) return;
+    if (Notification.isSupported()) {
+      const note = new Notification({ title: `${app.getName()}: a question for you`, body: `${asked.why ? asked.why + ": " : ""}${asked.question}`.slice(0, 250), icon: ICON });
+      note.on("click", show);
+      note.show();
+    }
+    if (window) window.flashFrame(true);
+  } catch {
+    // The service is not answering; load() shows that, and the next look tries again.
+  }
+}
+
 async function load() {
   // Shows the service's page, or the page that says the service is not running and keeps trying until it is.
   clearTimeout(retry);
@@ -97,6 +118,7 @@ async function start() {
   });
   window.webContents.on("did-fail-load", (event, code, text, url, main) => { if (main) retry = setTimeout(load, 500); });
   // Closing keeps the window in the tray; Quit in the tray ends it.
+  window.on("focus", () => window.flashFrame(false));
   window.on("close", event => {
     if (!quitting) {
       event.preventDefault();
@@ -117,6 +139,8 @@ async function start() {
   ipcMain.handle("start-service", () => { startService(); load(); });
   if (!(await answers())) startService();
   await load();
+  setInterval(look, LOOK);
+  look();
 }
 
 app.on("before-quit", () => { quitting = true; });
