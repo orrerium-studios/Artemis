@@ -4,11 +4,14 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-09: the window tells JP a question arrived: every 5 seconds it reads the service's new `/question`, and a question it has not shown before raises a Windows notification, whose click opens the window, and flashes its taskbar button until the window has focus. `py -3.13 -m artemis wait-jp <id> [<id>...]` waits for his answer to a question already in the window and prints it, so studio-policy's guard can put a session's AskUserQuestion there and the session waits for the answer in the background (issue 55).
+
 ## [1.1.0] - 2026-12-09
 
 ### Added
 
-- 2026-12-09: the window tells JP a question arrived: every 5 seconds it reads the service's new `/question`, and a question it has not shown before raises a Windows notification, whose click opens the window, and flashes its taskbar button until the window has focus. `py -3.13 -m artemis wait-jp <id> [<id>...]` waits for his answer to a question already in the window and prints it, so studio-policy's guard can put a session's AskUserQuestion there and the session waits for the answer in the background (issue 55).
 - 2026-12-09: `py -3.13 -m artemis ask-jp --session <id> [--title <session title>] [--choice <text>]... <question>` puts a working session's question to JP in Artemis's window, ahead of Artemis's own and naming the session, and ends with his words once he answers there, so a session runs it in the background and never waits on a question in its own tab. No focus release, review or wake settles such a question, its answer adds no fact, and both are journaled (JP, 2026-12-09: "Lets get that fixed"; issue 51). The store's setup waits and tries again when another program holds the file for a moment.
 
 ### Security
