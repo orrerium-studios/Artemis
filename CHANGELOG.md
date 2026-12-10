@@ -4,6 +4,8 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
 ### Added
 
 - 2026-12-09: the window tells JP a question arrived: every 5 seconds it reads the service's new `/question`, and a question it has not shown before raises a Windows notification, whose click opens the window, and flashes its taskbar button until the window has focus. `py -3.13 -m artemis wait-jp <id> [<id>...]` waits for his answer to a question already in the window and prints it, so studio-policy's guard can put a session's AskUserQuestion there and the session waits for the answer in the background (issue 55).
