@@ -56,6 +56,11 @@ def main():
     case("every file deploy/package.json lists is in the repository", not [rel for rel in plan["files"] if not (ROOT / rel).is_file()])
     case("the install script and the smoke test are among its files", plan["install"][0] in plan["files"] and plan["smoke"][0] in plan["files"])
     case("deploy/package.json names the window app as a built file", "app/Artemis.zip" in plan.get("built", {}))
+    # Issue 63: Task Scheduler restarts a task only when it fails to start, so the service task's sign-in trigger repeats every 5 minutes with no end. The script's own trigger lines are run, with no task registered, and the trigger they build is read.
+    script_text = (ROOT / "install" / "install_release.ps1").read_text(encoding="utf-8")
+    trigger_lines = [line for line in script_text.splitlines() if line.startswith("$trigger")]
+    built_trigger = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "$User = \"$env:USERDOMAIN\\$env:USERNAME\"; " + "; ".join(trigger_lines) + "; 'interval=' + $trigger.Repetition.Interval + ' duration=[' + $trigger.Repetition.Duration + '] ' + $trigger.CimClass.CimClassName"])
+    case("the service task's sign-in trigger repeats every 5 minutes with no end, and the task is registered with it", "interval=PT5M duration=[] MSFT_TaskLogonTrigger" in built_trigger.stdout and "-Trigger $trigger " in script_text and "-MultipleInstances IgnoreNew" in script_text, said(built_trigger))
     work = pathlib.Path(tempfile.mkdtemp(prefix="artemis-install-"))
     try:
         package = work / "package"
