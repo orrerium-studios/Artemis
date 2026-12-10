@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 sys.path.insert(0, HERE)
 from artemis import coordinator, producer, supervisor
 from studio_jobs import jobs
-from test_producer import PICTURE, Runner
+from test_producer import Runner
 
 GOOD = "I would fix it now under ITIL 4 Problem management, as StudioPolicy DECISIONS.md:180 sets."
 
@@ -25,9 +25,6 @@ class Case(unittest.TestCase):
         self.root = os.path.realpath(tempfile.mkdtemp())
         self.patch(producer, "DATA", self.root)
         self.patch(producer, "POLL", os.path.join(self.root, "Artemis", "poll.json"))
-        self.patch(producer, "places", lambda project, folder=None: "")
-        self.patch(producer, "stale", lambda moment=None: [])
-        self.patch(producer, "plans", lambda: [])
         # No test reaches the service running on this PC, which would start a real session.
         self.patch(producer, "through_service", lambda path, fields, timeout=180: None)
         mark = os.environ.pop(producer.RUN_MARK, None)
@@ -65,11 +62,10 @@ class RecommendationCase(Case):
         self.assertIn(GOOD, kept)
         self.assertNotRegex(kept, r"\n\s*-\s*\n")
 
-    def test_the_wake_keeps_no_refused_recommendation_in_the_picture_and_journals_it(self):
-        producer.wake("events", Runner(PICTURE + "\n## Drift from the plan\n- What I would do: log it today.\n"))
-        picture = producer.read_picture()
-        self.assertNotIn("log it today", picture)
-        self.assertIn("1 recommendation refused", picture)
+    def test_the_chat_keeps_no_refused_recommendation_and_journals_it(self):
+        said = producer.chat("What next?", Runner("## Drift from the plan\n- What I would do: log it today.\n"))
+        self.assertNotIn("log it today", said)
+        self.assertIn("1 recommendation refused", said)
         refused = [entry for entry in producer.journal_tail(20) if entry.get("kind") == "refused"]
         self.assertEqual(refused[0]["sentences"], ["What I would do: log it today."])
 
@@ -82,28 +78,6 @@ class RecommendationCase(Case):
         self.patch(producer, "role", lambda: "role")
         self.patch(producer, "assistant", lambda: "tool")
         self.assertIn(producer.RECOMMEND, producer.agent_options()["system_prompt"]["append"])
-
-
-class MessageCase(Case):
-    def stop(self, session):
-        return producer.stop_message(json.dumps({"hook_event_name": "Stop", "session_id": session}))
-
-    def test_a_message_reaches_its_session_once_when_its_turn_ends(self):
-        coordinator.message("s1", "Pull request 112 merged; your group is next.")
-        self.assertEqual(self.stop("s2"), "")
-        handed = json.loads(self.stop("s1"))
-        self.assertEqual(handed["decision"], "block")
-        self.assertIn("Pull request 112 merged", handed["reason"])
-        self.assertEqual(self.stop("s1"), "")
-
-    def test_a_message_with_a_refused_recommendation_is_not_queued(self):
-        with self.assertRaises(ValueError):
-            coordinator.message("s1", "I would stop now.")
-        self.assertEqual(self.stop("s1"), "")
-
-    def test_a_hook_event_other_than_stop_delivers_nothing(self):
-        coordinator.message("s1", "Note.")
-        self.assertEqual(producer.stop_message(json.dumps({"hook_event_name": "SessionEnd", "session_id": "s1"})), "")
 
 
 class PollCase(Case):

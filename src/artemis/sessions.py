@@ -2,7 +2,7 @@
 # that is what I have been aiming for"; issue 69). Each session's permission requests and questions reach the SDK's permission callback, which puts
 # them into the question broker at once, names the session, the tool and its exact input, and waits until JP answers in the window; his answer goes
 # back to that session (human-in-the-loop approval through the permission callback; orchestrator-workers, "Building effective agents").
-# The sessions run in 1 event loop on a thread of their own, so the service's page and its wakes go on while a session waits for JP.
+# The sessions run in 1 event loop on a thread of their own, so the service's page and its passes go on while a session waits for JP.
 import asyncio
 import datetime
 import json

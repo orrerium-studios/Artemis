@@ -14,7 +14,7 @@ FETCH_FLAGS = {"--prune", "-p", "--all", "--quiet", "-q", "--tags", "--no-tags",
 WORKTREE_LIST_FLAGS = {"--porcelain", "-v", "--verbose", "-z"}
 GH_READS = {("pr", "list"), ("pr", "view"), ("issue", "list"), ("issue", "view")}
 GH_CREATE_VALUES = {"--repo": "repo", "-R": "repo", "--base": "base", "-B": "base", "--head": "head", "-H": "head", "--title": "title", "-t": "title", "--body": "body", "-b": "body"}
-PY_JOBS = {("studio_jobs", "record"), ("studio_jobs", "book"), ("artemis", "message"), ("artemis", "start")}
+PY_JOBS = {("studio_jobs", "record"), ("studio_jobs", "book"), ("artemis", "start")}
 RULING = re.compile(r"ruling-[A-Za-z0-9._-]+\Z")
 WRITE_TOOLS = ("Write", "NotebookEdit", "MultiEdit")
 
@@ -188,7 +188,7 @@ def command_refusal(command, shell="Bash", home=None, names=None):
     if words[:3] == ["py", "-3.13", "-m"] and tuple(words[3:5]) in PY_JOBS:
         return None
     if shell != "Bash":
-        return "PowerShell runs only the jobs `studio_jobs record`, `studio_jobs book`, `artemis message` and `artemis start`"
+        return "PowerShell runs only the jobs `studio_jobs record`, `studio_jobs book` and `artemis start`"
     if words[0] == "git":
         return git_refusal(words, home, names)
     if words[0] == "gh":
