@@ -115,7 +115,7 @@
   }
  },
  "supervisor": {
-  "note": "Issue 88. first: the repository attended first (JP, 2026-12-10, docs/DECISIONS.md, which projects). start_limit: the sessions at once before the adaptive limit has a measurement. memory_load_max: the share of memory in use, in percent, at which the PC counts as short and the limit halves. backoff_minutes: the waits after the plan's usage limit is hit when its message names no reset, doubling (exponential backoff). issue_limit: the open issues read per repository.",
+  "note": "Issue 88. first: the repository attended first (JP, 2026-12-10, docs/DECISIONS.md, which projects). start_limit: the sessions at once before the adaptive limit has a measurement. memory_load_max: the share of memory in use, in percent, at which the PC counts as short and the limit halves. backoff_minutes: the waits after the plan's usage limit is hit when its message names no reset, doubling (exponential backoff). issue_limit: the open issues read per repository. attempts: the tries follow-through makes on 1 item with no progress before it blocks it and tells JP (JP, 2026-12-10, docs/DECISIONS.md, retries; issue 89).",
   "first": "Beam",
   "start_limit": 1,
   "memory_load_max": 90,
@@ -126,6 +126,7 @@
    40,
    60
   ],
-  "issue_limit": 300
+  "issue_limit": 300,
+  "attempts": 3
  }
 }
