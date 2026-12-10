@@ -1101,7 +1101,13 @@ def service(runner=None, rounds=None, pause=None):
     done, looked = 0, None
     try:
         while rounds is None or done < rounds:
-            looked = look_over(looked)
+            last, looked = looked, look_over(looked)
+            if looked != last and sessions.RUNNING:
+                # After each look over the repositories, the sessions whose issues are all closed are archived (issue 69).
+                try:
+                    sessions.RUNNING.tidy()
+                except Exception as error:  # A failed tidy is journaled and the service goes on.
+                    journal([{"at": stamp(), "kind": "session_tidy_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
             reason = due(load("state", {}), pending(), now())
             if reason:
                 try:

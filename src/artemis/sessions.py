@@ -133,7 +133,8 @@ class Session:
             async for message in self.client.receive_messages():
                 await self.seen(message)
         except asyncio.CancelledError:
-            self.state = "stopped"
+            if self.state != "archived":
+                self.state = "stopped"
             raise
         except Exception as error:  # A session that fails is recorded and shown; the others and the service go on.
             self.state = "failed"
@@ -170,6 +171,11 @@ class Sessions:
 
     def open(self, folder, name, session_id=None, prompt="", slug=None, issues=None):
         # Opens 1 session; the coordinator calls this in place of a terminal tab (its opener), with the folder, the title, the id and the first message.
+        if session_id and not slug:
+            # The coordinator records each session it starts, with its repository and issues, before it opens it.
+            from artemis import coordinator
+            entry = next((one for one in coordinator.read_ledger()["started"] if one.get("session_id") == session_id), {})
+            slug, issues = entry.get("repo"), entry.get("issues")
         session = Session(self, name, folder, session_id or str(uuid.uuid4()), slug, issues)
         self.live[session.id] = session
         client = self.factory(session) if self.factory else None
@@ -212,6 +218,29 @@ class Sessions:
     def view(self):
         # Every session Artemis runs, for the window.
         return [session.view() for session in self.live.values()]
+
+    def tidy(self, closed=None):
+        # Archives each idle session whose issues are all closed: stops it and marks it archived, so its window entry and its record say so (C29). Returns the ids archived.
+        closed = closed or issue_closed
+        done = []
+        for session in list(self.live.values()):
+            if session.state != "idle" or not session.slug or not session.issues:
+                continue
+            if not all(closed(session.slug, number) for number in session.issues):
+                continue
+            session.state = "archived"
+            self.stop(session.id)
+            session.state = "archived"
+            session.step("archived", f"issues {', '.join('#' + str(n) for n in session.issues)} of {session.slug} are closed")
+            producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": session.id, "title": session.name, "repo": session.slug, "issues": session.issues}])
+            done.append(session.id)
+        return done
+
+
+def issue_closed(slug, number):
+    # Whether GitHub reports the issue closed; an issue GitHub cannot be asked about counts as open, so no session is archived on a failed look.
+    held = producer.gh_json("issue", "view", str(number), "--repo", slug, "--json", "state")
+    return isinstance(held, dict) and held.get("state") == "CLOSED"
 
 
 # The sessions of the service on this PC; the service sets it at its start.

@@ -170,6 +170,37 @@ class SessionsCase(unittest.TestCase):
         self.assertEqual(running.live[one].state, "stopped")
         self.assertEqual(running.view()[0]["name"], "Artemis: #7 A session")
 
+    def test_an_idle_session_whose_issues_are_closed_is_archived_and_one_with_an_open_issue_runs_on(self):
+        from artemis import coordinator
+        held = coordinator.read_ledger()
+        held["started"] += [{"session_id": "s-done", "repo": "o/r", "issues": [7, 8]}, {"session_id": "s-open", "repo": "o/r", "issues": [9]}]
+        coordinator.write_ledger(held)
+
+        def factory(session):
+            self.clients.append(Client(session, []))
+            return self.clients[-1]
+
+        running = sessions.Sessions(client_factory=factory)
+        self.addCleanup(running.close)
+        running.open(self.root, "Artemis: #7 Done", session_id="s-done", prompt="Go.")
+        running.open(self.root, "Artemis: #9 Open", session_id="s-open", prompt="Go.")
+        self.settled(running, "s-done")
+        self.settled(running, "s-open")
+        self.assertEqual((running.live["s-done"].slug, running.live["s-done"].issues), ("o/r", [7, 8]))
+        asked = []
+
+        def closed(slug, number):
+            asked.append((slug, number))
+            return number in (7, 8)
+
+        self.assertEqual(running.tidy(closed), ["s-done"])
+        self.assertEqual(running.live["s-done"].state, "archived")
+        self.assertTrue(self.clients[0].stopped)
+        self.assertEqual(running.live["s-open"].state, "idle")
+        self.assertFalse(self.clients[1].stopped)
+        self.assertIn(("o/r", 9), asked)
+        self.assertIn("session archived", [entry["kind"] for entry in producer.journal_tail(50)])
+
     def test_the_options_carry_the_folder_the_settings_the_mark_and_the_title(self):
         session = sessions.Session(None, "Artemis: #7 A session", self.root, "id-1")
         given = session.options(producer.sdk()).given
