@@ -13,10 +13,17 @@ SCHEMA = """
 create table if not exists journal (id integer primary key, at text not null, kind text not null, body text not null);
 create table if not exists state (key text primary key, value text not null);
 create table if not exists runs (id text primary key, at text not null, kind text not null, seconds real, cost_usd real, turns integer, usage text, error text);
-create table if not exists questions (id integer primary key, fact_key text not null, question text not null, choices text not null, why text not null, decisions text not null, score integer not null, status text not null, answer text, created text not null, answered text);
+create table if not exists questions (id integer primary key, fact_key text not null, question text not null, choices text not null, why text not null, decisions text not null, score integer not null, status text not null, answer text, created text not null, answered text, ruling text);
 create index if not exists journal_at on journal (at);
 """
 MAX_CHOICES = 4
+# The store files whose questions table this process has given the ruling column.
+MIGRATED = set()
+# The choices of a permission request a session Artemis runs puts to JP, which is not a ruling.
+PERMISSION = ["Allow", "Deny"]
+# The note that goes with each answer JP gives a session, so the session files it as a ruling where C121 puts it (issue 75).
+FILE_RULING = ("File it as a ruling: JP's words verbatim in quotation marks, in a new row of docs/DECISIONS.md of the repository it governs, "
+               "in this pull request; Artemis names that row on the question and the morning report lists an answer no row files (C121).")
 # The key prefix of a question a working session puts to JP, and its rank.
 SESSION = "session."
 SESSION_SCORE = 1000
@@ -33,6 +40,15 @@ class Store:
             try:
                 db.execute("pragma journal_mode = wal")
                 db.executescript(SCHEMA)
+                # The decision log row that files JP's answer as a ruling, which a store made before issue 75 lacks; checked once per file in a
+                # process, and another program adding it first is no fault.
+                if path not in MIGRATED and "ruling" not in [row[1] for row in db.execute("pragma table_info(questions)")]:
+                    try:
+                        db.execute("alter table questions add column ruling text")
+                    except sqlite3.OperationalError as error:
+                        if "duplicate column" not in str(error):
+                            raise
+                MIGRATED.add(path)
                 return
             except sqlite3.OperationalError as error:
                 if "locked" not in str(error) or attempt == 149:
@@ -104,6 +120,9 @@ class Store:
     def questions(self, status=None):
         found = self.rows("select * from questions where status = ? order by id", (status,)) if status else self.rows("select * from questions order by id")
         return [{**row, "choices": json.loads(row["choices"]), "decisions": json.loads(row["decisions"])} for row in found]
+
+    def set_ruling(self, one, ref):
+        self.run("update questions set ruling = ? where id = ?", (ref, one))
 
     def close_question(self, one, status, answer, at):
         self.run("update questions set status = ?, answer = ?, answered = ? where id = ?", (status, answer, at, one))

@@ -207,6 +207,20 @@ class RecordsCase(Case):
         self.poll(MORNING - datetime.timedelta(minutes=3))
         self.assertIn("- **Service:** its last pass at", self.section(self.build(), "Studio"))
 
+    def test_an_answer_to_a_session_that_no_decision_log_row_files_is_named(self):
+        # Issue 75 and C121: the report shows JP's answers to sessions and those no row files yet; a permission request is not one.
+        from artemis import producer_store
+        store = producer.store()
+        at = producer.stamp(MORNING - datetime.timedelta(hours=2))
+        one = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", "Does a release wait for an approval?", ["Ship on green", "Wait"], at)
+        producer_store.answer(store, one, "Ship on green", at)
+        allowed = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", "Beam: #5 Releases asks to use Bash: rm x", producer_store.PERMISSION, at)
+        producer_store.answer(store, allowed, "Allow", at)
+        studio = self.section(self.build(), "Studio")
+        self.assertIn(f"- **Rulings:** 0 of JP's 1 answers to sessions are filed as decision log rows; not yet filed: question {one} (From the session Beam: #5 Releases) (questions table, ruling; C121).", studio)
+        store.set_ruling(one, "Beam docs/DECISIONS.md:6")
+        self.assertIn("- **Rulings:** 1 of JP's 1 answers to sessions are filed as decision log rows (questions table, ruling; C121).", self.section(self.build(), "Studio"))
+
     def test_each_build_is_journaled(self):
         # T8: every action Artemis takes is in its journal.
         self.build()

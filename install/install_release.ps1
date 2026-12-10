@@ -60,6 +60,10 @@ Write-Host "Installing Artemis $version into $Python"
 # Only Artemis's own wheel, with no index and no dependencies: studio-jobs, starlette and uvicorn come with StudioOperations' release.
 & $Python -I -m pip install --disable-pip-version-check --quiet --no-index --no-deps --force-reinstall $own[0].FullName
 Assert-Exit 'pip install'
+# The local model of the knowledge index's search by meaning, from the wheels the release carries, with no index; a package already in place at a
+# version fastembed accepts is kept (issue 75; JP, 2026-12-10, docs/DECISIONS.md:34).
+& $Python -I -m pip install --disable-pip-version-check --quiet --no-index --find-links $Wheels fastembed==0.9.1
+Assert-Exit 'pip install fastembed'
 
 # The installed package must find studio-jobs, which it reads the studio's settings and the routine's helpers from.
 $temp = Join-Path $LocalAppData 'Temp'

@@ -478,17 +478,32 @@ def pulse():
     return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "questions": len(store().questions("open")), "sessions": session_marks()}
 
 
+def retrieved(question):
+    # The records the knowledge index retrieves for the question, by its words and its meaning, as lines that follow a prompt, so each run is given
+    # what its question retrieves and not every record (issue 75); "" with no index, no match or a search that fails, which is journaled.
+    try:
+        from artemis import knowledge
+        hits = knowledge.search(question, limit=knowledge.SPEC["prompt_candidates"])
+    except Exception as error:  # A search that fails leaves the run to read the records itself.
+        journal([{"at": stamp(), "kind": "knowledge_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+        return ""
+    if not hits:
+        return ""
+    shown = "\n".join(f"[{hit['ref']}] {hit['text'][:knowledge.SPEC['prompt_chars']]}" for hit in hits)
+    return f"\n\nThe records the knowledge index retrieves for this, best first; check each against its file before you rely on it:\n{shown}"
+
+
 def chat(question, runner=None, heard=None):
     # 1 turn of JP's conversation with the agent in its window. A later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
     talk = load("chat", {})
     answer = None
     if talk.get("session"):
         try:
-            answer = run("chat", f"JP says: {question}", runner, resume=talk["session"], heard=heard)
+            answer = run("chat", f"JP says: {question}{retrieved(question)}", runner, resume=talk["session"], heard=heard)
         except Exception as error:  # A conversation the SDK can no longer resume starts again below.
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
-        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
+        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
     text = held_to_standard((answer.get("text") or "").strip(), "chat")
     talk = {"session": answer.get("session") or talk.get("session"), "turns": (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]}
     save("chat", talk)
@@ -567,7 +582,7 @@ def next_asked():
 
 def ask(question, runner=None):
     # Puts JP's question to the agent and returns the answer; the run is journaled with its cost.
-    answer = run("ask", f"JP asks you, through your page: {question}\n\nAnswer him as his associate producer, with the record behind each statement. File nothing in this run.", runner)
+    answer = run("ask", f"JP asks you, through your page: {question}{retrieved(question)}\n\nAnswer him as his associate producer, with the record behind each statement. File nothing in this run.", runner)
     journal([{"at": stamp(), "kind": "ask", "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     return held_to_standard((answer.get("text") or "").strip(), "ask")
 
@@ -877,7 +892,7 @@ def status():
 
 def said(one, answer):
     # The line a session reads when JP has answered its question, or skipped it.
-    return f"JP answered question {one}: {answer}" if answer is not None else f"JP skipped question {one}; work without it."
+    return f"JP answered question {one}: {answer}\n{producer_store.FILE_RULING}" if answer is not None else f"JP skipped question {one}; work without it."
 
 
 def told(one):
