@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -30,6 +31,8 @@ CONFIG = AUDIT["producer"]
 # Artemis's data folder, 1 folder per app under the company folder (JP, 2026-12-04, Artemis `docs/DECISIONS.md`); the folder of studio-operations 1.26.0 and earlier is moved here once.
 OLD_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
 NEW_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "Artemis")
+# Artemis's poll record: the service rewrites it at the end of each coordinator poll that did not fail, and studio-policy's guard counts Artemis as not functioning when its time of change is more than 15 minutes old (JP, 2026-12-09, studio-policy docs/DECISIONS.md:210: "Not running or no poll"; issue 31). It is written only once the data folder is the new one, so it never makes the new folder before the old one is moved there.
+POLL = os.path.join(NEW_DATA, "poll.json")
 
 
 def data_folder(old=None, new=None):
@@ -790,9 +793,15 @@ def view():
     }
 
 
+def session_marks():
+    # Each running session's id, state and step count, so the page and the window app see a change in any session at once (issue 69).
+    from artemis import sessions
+    return [[one["id"], one["state"], len(one["steps"])] for one in sessions.running().view()] if sessions.RUNNING else []
+
+
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "wake": load("state", {}).get("last_wake"), "questions": len(store().questions("open"))}
+    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "wake": load("state", {}).get("last_wake"), "questions": len(store().questions("open")), "sessions": session_marks()}
 
 
 def chat(question, runner=None, heard=None):
@@ -950,6 +959,44 @@ def site(runner=None, port=None):
     async def question(request):
         return JSONResponse(await run_in_threadpool(next_asked), headers=fresh)
 
+    async def sessions_view(request):
+        # Every session Artemis runs, with its state and its steps (issue 69).
+        from artemis import sessions
+        return JSONResponse(sessions.running().view() if sessions.RUNNING else [], headers=fresh)
+
+    async def session_message(request):
+        # JP's message to 1 session, sent as its next turn.
+        from artemis import sessions
+        given = await form(request)
+        if not (given.get("id") or "").strip() or not (given.get("words") or "").strip():
+            return PlainTextResponse("A message names the session's id and holds words.", 400)
+        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
+        return PlainTextResponse("Sent.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
+
+    async def session_start(request):
+        # Starts a session from the command line's `start`, in this program, so it runs in the window (issue 69): existing issues by number, or a new issue by its title and body.
+        from artemis import coordinator
+        given = await form(request)
+        slug = (given.get("slug") or "").strip()
+        numbers = re.findall(r"#(\d+)", given.get("issues") or "")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug) or not (numbers or (given.get("title") or "").strip()):
+            return PlainTextResponse("A start names the repository as <owner>/<name> and its issue numbers, or a new issue's title and body.", 400)
+        try:
+            if numbers:
+                entry = await run_in_threadpool(coordinator.start_existing, slug, [int(one) for one in numbers])
+            else:
+                entry = await run_in_threadpool(coordinator.open_and_start, slug, given["title"].strip(), (given.get("body") or "").strip())
+        except (RuntimeError, ValueError) as error:
+            return PlainTextResponse(str(error), 409)
+        return JSONResponse(entry, headers=fresh)
+
+    async def session_stop(request):
+        # Stops 1 session at JP's word.
+        from artemis import sessions
+        given = await form(request)
+        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.stop, (given.get("id") or "").strip())
+        return PlainTextResponse("Stopped.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
+
     async def asset(request):
         # The page's own 2 files, and no other file of the folder.
         name = request.path_params["name"]
@@ -1020,7 +1067,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -1065,11 +1112,20 @@ def service(runner=None, rounds=None, pause=None):
     # The service: serves the page and, every pause, wakes the agent when a wake is due. A wake that fails is journaled and the service goes on.
     server = serve(runner)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    # Every session the coordinator starts runs inside this program, through the Agent SDK, in the window (issue 69).
+    from artemis import coordinator, sessions
+    before, coordinator.OPENER = coordinator.OPENER, sessions.running().open
     print(f"Associate producer service: page at http://127.0.0.1:{server.server_address[1]}/", flush=True)
     done, looked = 0, None
     try:
         while rounds is None or done < rounds:
-            looked = look_over(looked)
+            last, looked = looked, look_over(looked)
+            if looked != last and sessions.RUNNING:
+                # After each look over the repositories, the sessions whose issues are all closed are archived (issue 69).
+                try:
+                    sessions.RUNNING.tidy()
+                except Exception as error:  # A failed tidy is journaled and the service goes on.
+                    journal([{"at": stamp(), "kind": "session_tidy_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
             reason = due(load("state", {}), pending(), now())
             if reason:
                 try:
@@ -1083,12 +1139,16 @@ def service(runner=None, rounds=None, pause=None):
             done += 1
             time.sleep(CONFIG["poll_seconds"] if pause is None else pause)
     finally:
+        coordinator.OPENER = before
+        if sessions.RUNNING:
+            sessions.RUNNING.close()
+            sessions.RUNNING = None
         server.shutdown()
         server.server_close()
 
 
 def look_over(looked, moment=None):
-    # Runs the coordinator's look over the repositories once its interval has passed since the last, and returns when it last looked; a look that fails is journaled and the service goes on.
+    # Runs the coordinator's look over the repositories once its interval has passed since the last, and returns when it last looked; a look that fails is journaled and the service goes on. A look that did not fail is recorded in POLL, whether or not it changed anything.
     from artemis import coordinator
     moment = moment or now()
     if looked and (moment - looked).total_seconds() < coordinator.SPEC["poll_minutes"] * 60:
@@ -1097,6 +1157,13 @@ def look_over(looked, moment=None):
         coordinator.coordinate()
     except Exception as error:  # The coordinator's look must not stop the service.
         journal([{"at": stamp(), "kind": "coordinate_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+        return moment
+    if os.path.normcase(DATA) == os.path.normcase(OLD_DATA):
+        return moment
+    try:
+        write_atomic(POLL, json.dumps({"polled": stamp(moment), "recorded": stamp()}) + "\n")
+    except OSError as error:  # A poll record that cannot be written must not stop the service.
+        journal([{"at": stamp(), "kind": "poll_record_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
     return moment
 
 
@@ -1134,6 +1201,29 @@ def said(one, answer):
     return f"JP answered question {one}: {answer}" if answer is not None else f"JP skipped question {one}; work without it."
 
 
+def through_service(path, fields, timeout=180):
+    # Sends 1 request to the service running on this PC and returns its status and text, or None when no service answers there.
+    request = urllib.request.Request(f"http://127.0.0.1:{CONFIG['port']}{path}", data=urllib.parse.urlencode(fields).encode())
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return answer.status, answer.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def started_by_service(fields):
+    # Has the running service start the session, so it runs in the window through the Agent SDK (studio-policy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, or None when no service answers, and the command then opens a terminal tab as before. A refusal ends the command with the service's reason.
+    answered = through_service("/sessions/start", fields)
+    if answered is None:
+        return None
+    code, text = answered
+    if code != 200:
+        sys.exit(text)
+    return json.loads(text)
+
+
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     job = args[0] if args else ""
@@ -1149,17 +1239,21 @@ def main(args=None):
     elif job == "start" and len(args) > 2 and all(re.fullmatch(r"#\d+", one) for one in args[2:]):
         # Issues that already exist, by their numbers: `start <owner>/<name> #<number> [#<number> ...]`.
         from artemis import coordinator
-        try:
-            entry = coordinator.start_existing(args[1], [int(one[1:]) for one in args[2:]])
-        except (RuntimeError, ValueError) as error:
-            sys.exit(str(error))
+        entry = started_by_service({"slug": args[1], "issues": " ".join(args[2:])})
+        if entry is None:
+            try:
+                entry = coordinator.start_existing(args[1], [int(one[1:]) for one in args[2:]])
+            except (RuntimeError, ValueError) as error:
+                sys.exit(str(error))
         print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
     elif job == "start" and len(args) > 3:
         from artemis import coordinator
-        try:
-            entry = coordinator.open_and_start(args[1], args[2], " ".join(args[3:]))
-        except (RuntimeError, ValueError) as error:
-            sys.exit(str(error))
+        entry = started_by_service({"slug": args[1], "title": args[2], "body": " ".join(args[3:])})
+        if entry is None:
+            try:
+                entry = coordinator.open_and_start(args[1], args[2], " ".join(args[3:]))
+            except (RuntimeError, ValueError) as error:
+                sys.exit(str(error))
         print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
     elif job == "message" and len(args) > 2:
         from artemis import coordinator

@@ -163,13 +163,17 @@ def claim_args(slug, numbers):
     return ["py", "-3.13", jobs.open_steps_script(), "claim", "--repo", slug, "--issue", *[str(number) for number in numbers]]
 
 
+# The opener the service sets at its start: Artemis's own sessions, run through the Agent SDK in its window, in place of a terminal tab (JP, 2026-12-09, studio-policy docs/DECISIONS.md:220; issue 69). A program with no service, such as a test, leaves it unset.
+OPENER = None
+
+
 def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None):
     # Records the session in the ledger under a new session id, written before the session exists, then opens it.
     entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp()}
     held = read_ledger()
     held["started"].append(entry)
     write_ledger(held)
-    (opener or launch)(folder, name, entry["session_id"], prompt)
+    (opener or OPENER or launch)(folder, name, entry["session_id"], prompt)
     return entry
 
 

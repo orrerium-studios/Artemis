@@ -24,9 +24,12 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.root = os.path.realpath(tempfile.mkdtemp())
         self.patch(producer, "DATA", self.root)
+        self.patch(producer, "POLL", os.path.join(self.root, "Artemis", "poll.json"))
         self.patch(producer, "places", lambda project, folder=None: "")
         self.patch(producer, "stale", lambda moment=None: [])
         self.patch(producer, "plans", lambda: [])
+        # No test reaches the service running on this PC, which would start a real session.
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: None)
         mark = os.environ.pop(producer.RUN_MARK, None)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
@@ -163,6 +166,49 @@ class CoordinateCase(Case):
         producer.look_over(last, start + datetime.timedelta(minutes=coordinator.SPEC["poll_minutes"]))
         self.assertEqual(len(looks), 2)
 
+    def test_a_poll_that_changed_nothing_rewrites_the_poll_record(self):
+        # Issue 31: studio-policy's guard reads the record's time of change as the time of Artemis's last poll (studio-policy docs/DECISIONS.md:210).
+        self.patch(coordinator, "coordinate", lambda: [])
+        start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
+        producer.look_over(None, start)
+        with open(producer.POLL, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["polled"], producer.stamp(start))
+        os.utime(producer.POLL, (0, 0))
+        later = start + datetime.timedelta(minutes=coordinator.SPEC["poll_minutes"])
+        producer.look_over(start, later)
+        self.assertGreater(os.path.getmtime(producer.POLL), 0)
+        with open(producer.POLL, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["polled"], producer.stamp(later))
+
+    def test_a_failed_poll_does_not_rewrite_the_poll_record(self):
+        def fail():
+            raise RuntimeError("GitHub gave no answer")
+        self.patch(coordinator, "coordinate", fail)
+        start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
+        producer.look_over(None, start)
+        self.assertFalse(os.path.exists(producer.POLL))
+        os.makedirs(os.path.dirname(producer.POLL), exist_ok=True)
+        with open(producer.POLL, "w", encoding="utf-8") as f:
+            f.write('{"polled": "before"}\n')
+        os.utime(producer.POLL, (0, 0))
+        producer.look_over(None, start)
+        self.assertEqual(os.path.getmtime(producer.POLL), 0)
+        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["coordinate_failed", "coordinate_failed"])
+
+    def test_a_poll_record_that_cannot_be_written_does_not_stop_the_service(self):
+        self.patch(coordinator, "coordinate", lambda: [])
+        os.makedirs(producer.POLL)  # A folder in the record's place makes the write fail.
+        start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
+        self.assertEqual(producer.look_over(None, start), start)
+        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["poll_record_failed"])
+
+    def test_no_poll_record_is_written_before_the_old_data_folder_is_moved(self):
+        # Writing the record would make the new data folder, and the service's start then would never move the old one there.
+        self.patch(coordinator, "coordinate", lambda: [])
+        self.patch(producer, "OLD_DATA", self.root)
+        producer.look_over(None, datetime.datetime(2026, 12, 9, 2, 30).astimezone())
+        self.assertFalse(os.path.exists(producer.POLL))
+
 
 class StartCase(Case):
     # The start on JP's word in the chat (issue 113), with stand-ins for GitHub, git, the claim and the terminal.
@@ -264,6 +310,22 @@ class StartExistingCase(StartCase):
             producer.main(["start", "orrerium-studios/studio-policy", "#181", "#182"])
         self.assertEqual(seen, [("orrerium-studios/studio-policy", [181, 182])])
         self.assertEqual(out.getvalue().strip(), "Started: studio-policy: #181 A, session id-2, in C:/w on group-181.")
+
+
+    def test_the_command_line_has_the_running_service_start_it_so_it_runs_in_the_window(self):
+        # Issue 69: while the service answers, `start` hands the session to it, and no tab opens from the command line.
+        sent = []
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: sent.append((path, fields)) or (200, json.dumps({"title": "studio-policy: #181 A", "session_id": "id-3", "folder": "C:/w", "branch": "group-181"})))
+        self.patch(coordinator, "start_existing", lambda slug, numbers: self.fail("the command line started the session itself"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            producer.main(["start", "orrerium-studios/studio-policy", "#181", "#182"])
+        self.assertEqual(sent, [("/sessions/start", {"slug": "orrerium-studios/studio-policy", "issues": "#181 #182"})])
+        self.assertEqual(out.getvalue().strip(), "Started: studio-policy: #181 A, session id-3, in C:/w on group-181.")
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: (409, "Not started: a group of x is in progress."))
+        with self.assertRaises(SystemExit) as refused:
+            producer.main(["start", "orrerium-studios/studio-policy", "#181"])
+        self.assertEqual(str(refused.exception), "Not started: a group of x is in progress.")
 
 
 class TitleCase(Case):
