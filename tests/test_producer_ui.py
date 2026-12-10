@@ -13,16 +13,16 @@ from playwright.sync_api import sync_playwright
 # Usage: py -3.13 tests/test_producer_ui.py
 # Drives the associate producer's page in the installed Microsoft Edge, headless, against the real service with a stand-in for the agent run:
 # what JP sees and does in each of the 4 views, at the window's sizes, and the page's accessibility under the WCAG 2.2 AA rules of axe-core
-# (the measure of Project Glass Spear's `scripts\measure.py`).
+# (the measure of ProtoZoa's `scripts\measure.py`).
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from artemis import producer, producer_store
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 SIZES = ((1100, 860), (520, 480), (320, 568))
-PICTURE = "# Studio\n- ProjectBeam: active (studio record line 13)\n\n# ProjectBeam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n## What changed\n" + "\n".join(f"- Change {n} of the day (`docs/DECISIONS.md:{400 + n}`)" for n in range(60)) + "\n## Stuck and waiting\n- The rig waits on JP since 2026-11-28\n## Drift from the plan\n- The roadmap says maps first and the work is on bugs. I would finish the Moth, then return to maps.\n"
-NEEDS = [{"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md"], "decisions": ["what the book measures", "what I call the build"]},
-         {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md"], "decisions": ["which steps are complete"]}]
+PICTURE = "# Studio\n- Beam: active (studio record line 13)\n\n# Beam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n## What changed\n" + "\n".join(f"- Change {n} of the day (`docs/DECISIONS.md:{400 + n}`)" for n in range(60)) + "\n## Stuck and waiting\n- The rig waits on JP since 2026-11-28\n## Drift from the plan\n- The roadmap says maps first and the work is on bugs. I would finish the Moth, then return to maps.\n"
+NEEDS = [{"key": "beam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md"], "decisions": ["what the book measures", "what I call the build"]},
+         {"key": "beam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md"], "decisions": ["which steps are complete"]}]
 
 
 class Agent:
@@ -174,7 +174,7 @@ class PageCase(unittest.TestCase):
         self.page.click("#own button:has-text('Answer')")
         self.page.wait_for_function("document.getElementById('asked').hidden")
         facts = {fact["key"]: (fact["value"], fact["state"]) for fact in producer.store().facts()}
-        self.assertEqual(facts, {"projectbeam.game_place": ("lane-k", "known"), "projectbeam.played": ("Race on the Workshop map", "known")})
+        self.assertEqual(facts, {"beam.game_place": ("lane-k", "known"), "beam.played": ("Race on the Workshop map", "known")})
         self.assertIsNone(producer_store.next_question(producer.store()))
         self.assertEqual(self.errors, [])
 

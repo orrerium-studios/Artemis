@@ -25,13 +25,16 @@ import uuid
 from artemis import producer_store, tool_guard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# The studio's settings come from the installed studio-operations package; Artemis's own, `producer` and `coordinator`, from artemis.json beside this file.
+# The studio's settings come from the installed StudioOperations package; Artemis's own, `producer` and `coordinator`, from artemis.json beside this file.
 AUDIT = {**json.load(open(os.path.join(os.path.dirname(importlib.util.find_spec("studio_jobs").origin), "studio_audit.json"), encoding="utf-8")), **json.load(open(os.path.join(HERE, "artemis.json"), encoding="utf-8"))}
 CONFIG = AUDIT["producer"]
-# Artemis's data folder, 1 folder per app under the company folder (JP, 2026-12-04, Artemis `docs/DECISIONS.md`); the folder of studio-operations 1.26.0 and earlier is moved here once.
-OLD_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "studio-operations", "producer")
+# The type folders a studio root holds its projects in, and its worktrees folder, lowercased (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md; issue 254).
+TYPE_FOLDERS = ("games", "apps", "studio", "tools")
+WORKTREES_FOLDER = "worktrees"
+# Artemis's data folder, 1 folder per app under the company folder (JP, 2026-12-04, Artemis `docs/DECISIONS.md`); the folder of StudioOperations 1.26.0 and earlier is moved here once.
+OLD_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "StudioOperations", "producer")
 NEW_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "Artemis")
-# Artemis's poll record: the service rewrites it at the end of each coordinator poll that did not fail, and studio-policy's guard counts Artemis as not functioning when its time of change is more than 15 minutes old (JP, 2026-12-09, studio-policy docs/DECISIONS.md:210: "Not running or no poll"; issue 31). It is written only once the data folder is the new one, so it never makes the new folder before the old one is moved there.
+# Artemis's poll record: the service rewrites it at the end of each coordinator poll that did not fail, and StudioPolicy's guard counts Artemis as not functioning when its time of change is more than 15 minutes old (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md:210: "Not running or no poll"; issue 31). It is written only once the data folder is the new one, so it never makes the new folder before the old one is moved there.
 POLL = os.path.join(NEW_DATA, "poll.json")
 
 
@@ -213,9 +216,19 @@ def git_out(folder, *words):
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def project_folder(name):
+    # The main checkout of a company project: in a type folder of the first studio root (Games, Apps, Studio, Tools), else directly under it (StudioPolicy issue 254).
+    root = os.path.join(os.path.expanduser("~"), CONFIG["roots"][0])
+    for kind in TYPE_FOLDERS:
+        for folder in (os.listdir(root) if os.path.isdir(root) else []):
+            if folder.lower() == kind and os.path.isdir(os.path.join(root, folder, name)):
+                return os.path.join(root, folder, name)
+    return os.path.join(root, name)
+
+
 def places(project, folder=None):
     # Measures every place that holds a project's work beside `working`: each lane worktree with its newest commit, its size, how it stands against `origin/working`, against GitHub and against the other lanes, and the rows of the decision log that name it. The agent reads which place is which from this and does not ask JP.
-    folder = folder or os.path.join(os.path.expanduser("~"), CONFIG["roots"][0], project)
+    folder = folder or project_folder(project)
     names = [name.lower() for name, owner in CONFIG["lanes"].items() if owner == project]
     lanes, path = [], ""
     for line in git_out(folder, "worktree", "list", "--porcelain").splitlines():
@@ -261,10 +274,10 @@ COMMANDS = (
 ON_HIS_WORD = (
     "On JP's word in the chat, and only then: "
     "to start the session for a piece of work he names, run `py -3.13 -m artemis start <owner>/<name> \"<issue title>\" \"<issue body>\"`, which opens its issue, cuts its worktree, claims the issue from it at once and opens the session titled as C129 sets, in 1 command (C29, C130); for issues that already exist and that he decided \"do\", run `py -3.13 -m artemis start <owner>/<name> #<number> [#<number> ...]`, which starts their session and has it claim them at once (C27, C28), and opens no issue. You start a session no other way, and you never stop one. "
-    "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (studio-policy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<checkout>-ruling-<yyyy-mm-dd>-<word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
+    "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (StudioPolicy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<studio root>\\Worktrees\\<checkout folder name>Ruling<yyyymmdd><Word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
     "A path in his message is a file he dropped or pasted: Read a picture by its path. For a video, `ffprobe \"<path>\"` gives its length; `ffmpeg -i \"<path>\" -vf fps=1/<seconds> -frames:v 12 \"<name>-%03d.png\"` cuts it into at most 12 stills in your work folder, and you Read each still."
 )
-# The rule every recommendation of Artemis is held to (C16; studio-policy docs/DECISIONS.md:176; issue 110). coordinator.refused is the check that enforces it.
+# The rule every recommendation of Artemis is held to (C16; StudioPolicy docs/DECISIONS.md:176; issue 110). coordinator.refused is the check that enforces it.
 RECOMMEND = (
     "Every recommendation you give, each sentence with \"I would\" or \"recommend\" in it, names in that same sentence the industry standard it comes from, as a named standard or an (Author, Title, Year) citation, and the decision log row it rests on, as `DECISIONS.md:<line>` or \"row <number>\". "
     "A recommendation that names either one alone, or neither, is refused and taken out of what you wrote. Where no standard applies, state the facts and leave the decision to JP."
@@ -294,7 +307,7 @@ def focus_text():
         return ""
     project, own = names[0], ", ".join(names[1:])
     return (
-        f"Your full attention is on {project}, by JP's rulings of 2026-12-03 in the `docs/DECISIONS.md` of studio-operations, and this outranks any line of your instructions that says otherwise. "
+        f"Your full attention is on {project}, by JP's rulings of 2026-12-03 in the `docs/DECISIONS.md` of StudioOperations, and this outranks any line of your instructions that says otherwise. "
         f"{project} gets a section named `# {project}` in your picture, with where it stands, what is stuck, the drift, what you would do and your needs. "
         f"The studio's own repositories stay in your attention, because {project} runs on them: {own}. Each one that is active gets its own section in the same shape, and you may name a need about one. "
         f"Every other company project is a product other than {project}: it is named under `# Studio` as active or parked, and its progress is logged in 1 section named `# Log of the other projects`, 1 dated line for each thing finished, started, decided or broken, with the record that proves it. "
@@ -331,7 +344,7 @@ def stale(moment=None):
             days = days_since(issue["updatedAt"], moment)
             if days >= CONFIG["stale_issue_days"]:
                 out.append(f"{name}: issue {issue['number']}, \"{issue['title']}\", is claimed and has not changed for {days} days")
-        folder, path, seen = os.path.join(os.path.expanduser("~"), CONFIG["roots"][0], name), "", 0
+        folder, path, seen = project_folder(name), "", 0
         for line in git_out(folder, "worktree", "list", "--porcelain").splitlines():
             if line.startswith("worktree "):
                 path, seen = line[9:], seen + 1
@@ -347,7 +360,7 @@ def plans():
     # Each plan in progress: a row of an attended project's decision log on `origin/working` that sets out stages and stands IN PROGRESS, as (project, line number, row).
     out = []
     for name in attended():
-        folder = os.path.join(os.path.expanduser("~"), CONFIG["roots"][0], name)
+        folder = project_folder(name)
         for number, line in enumerate(git_out(folder, "show", "origin/working:docs/DECISIONS.md").splitlines(), 1):
             if "Stage 1" in line and line.rstrip().endswith("| IN PROGRESS |"):
                 out.append((name, number, line.strip()))
@@ -384,7 +397,7 @@ def wake_prompt(reason, events, picture):
         *([focus_text()] if focus_text() else []),
         track_text(),
         "Answer with your whole picture, rewritten, as markdown and nothing else, in these sections in this order: `# Studio` (every company project as active or parked, 1 line each), then `# Plans` and `# Stale` as told above, then 1 section per active project named `# <project>` holding `## Where it stands`, `## What changed`, `## Stuck and waiting`, `## Drift from the plan` (with what you would do about each point) and `## In flight`, and nothing after them. Every line names the record that proves it, or the fact JP gave as `fact:<key>`. File nothing in this run.",
-        producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, search the records again for each, settle each one for which your picture states a reading, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `projectbeam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), `searched` (each record you searched for the answer with the words you searched for, and it must cover every decision log with its archive, the design document, the roadmap, the ledger and the files of the lanes; a need that names no search is set aside), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
+        producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, search the records again for each, settle each one for which your picture states a reading, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `beam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), `searched` (each record you searched for the answer with the words you searched for, and it must cover every decision log with its archive, the design document, the roadmap, the ledger and the files of the lanes; a need that names no search is set aside), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
     ])
 
 
@@ -531,7 +544,7 @@ def run_agent(prompt, resume=None):
 
 
 def run(kind, prompt, runner=None, resume=None, heard=None):
-    # 1 run of the agent in a folder of its own (the run folders of Project Glass Spear): the prompt, every message of the SDK, the answer, and a record with the seconds, the cost in US dollars and the token counts. A run that fails keeps its folder and its error.
+    # 1 run of the agent in a folder of its own (the run folders of ProtoZoa): the prompt, every message of the SDK, the answer, and a record with the seconds, the cost in US dollars and the token counts. A run that fails keeps its folder and its error.
     runner = runner or run_agent
     started = now()
     run_id = f"{started.strftime('%Y%m%dT%H%M%S')}-{kind}-{uuid.uuid4().hex[:6]}"
@@ -621,12 +634,20 @@ def wake(reason, runner=None):
 
 
 def project_of(cwd):
-    # Names the company project a folder belongs to: the folder under a studio root, or the project a lane or worktree folder is named after.
+    # Names the company project a folder belongs to: the folder under a type folder of a studio root (Games, Apps, Studio, Tools), the project a
+    # worktree in the root's Worktrees folder is named after (<Repository><Branch>), the folder directly under a studio root, or the project a lane folder is named after (StudioPolicy issue 254).
     parts = re.split(r"[\\/]+", os.path.normpath(cwd))
     lowered = [part.lower() for part in parts]
     for root in CONFIG["roots"]:
         if root.lower() in lowered and lowered.index(root.lower()) + 1 < len(parts):
-            return parts[lowered.index(root.lower()) + 1]
+            at = lowered.index(root.lower()) + 1
+            if lowered[at] in TYPE_FOLDERS and at + 1 < len(parts):
+                return parts[at + 1]
+            if lowered[at] == WORKTREES_FOLDER and at + 1 < len(parts):
+                base = os.sep.join(parts[:at])
+                known = sorted((n for t in TYPE_FOLDERS for n in (os.listdir(os.path.join(base, t)) if os.path.isdir(os.path.join(base, t)) else [])), key=len, reverse=True)
+                return next((name for name in known if lowered[at + 1].startswith(name.lower())), parts[at + 1])
+            return parts[at]
     for part in parts:
         for name in CONFIG["lanes"]:
             if part.lower().startswith(name.lower()):
@@ -865,7 +886,7 @@ def ask_jp(session, title, question, choices, wait=True, poll=2.0):
 
 
 def wait_jp(one, poll=2.0):
-    # Waits for JP's answer to a question already in the broker, such as one studio-policy's guard put there for a session, and returns his words, or None when he skipped it (issue 55). A question the broker does not hold raises KeyError.
+    # Waits for JP's answer to a question already in the broker, such as one StudioPolicy's guard put there for a session, and returns his words, or None when he skipped it (issue 55). A question the broker does not hold raises KeyError.
     while True:
         found = producer_store.asked(store(), one)
         if not found:
@@ -1034,7 +1055,7 @@ def site(runner=None, port=None):
         return StreamingResponse(stream(), media_type="text/event-stream", headers={**fresh, "X-Accel-Buffering": "no"})
 
     async def new(request):
-        # The request is read before any answer: a server that closes a connection with request data unread makes Windows reset it, and the client gets WinError 10053 in place of the 409 (issue 36, as studio-operations issue 134 fixed in its copy).
+        # The request is read before any answer: a server that closes a connection with request data unread makes Windows reset it, and the client gets WinError 10053 in place of the 409 (issue 36, as StudioOperations issue 134 fixed in its copy).
         await request.body()
         if WORKING:
             return PlainTextResponse("A turn is still running.", 409)
@@ -1214,7 +1235,7 @@ def through_service(path, fields, timeout=180):
 
 
 def started_by_service(fields):
-    # Has the running service start the session, so it runs in the window through the Agent SDK (studio-policy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, or None when no service answers, and the command then opens a terminal tab as before. A refusal ends the command with the service's reason.
+    # Has the running service start the session, so it runs in the window through the Agent SDK (StudioPolicy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, or None when no service answers, and the command then opens a terminal tab as before. A refusal ends the command with the service's reason.
     answered = through_service("/sessions/start", fields)
     if answered is None:
         return None
@@ -1301,7 +1322,7 @@ def main(args=None):
     elif job == "ask":
         print(ask(" ".join(args[1:])))
     elif job == "service":
-        # Only the service moves the data folder, at its start, once the install has stopped the service of studio-operations.
+        # Only the service moves the data folder, at its start, once the install has stopped the service of StudioOperations.
         global DATA
         DATA = data_folder()
         service()

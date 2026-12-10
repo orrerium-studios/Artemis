@@ -1,4 +1,4 @@
-# Artemis runs every working session itself through the Agent SDK, in its own window (JP, 2026-12-09, studio-policy docs/DECISIONS.md:220: "Seems like
+# Artemis runs every working session itself through the Agent SDK, in its own window (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md:220: "Seems like
 # that is what I have been aiming for"; issue 69). Each session's permission requests and questions reach the SDK's permission callback, which puts
 # them into the question broker at once, names the session, the tool and its exact input, and waits until JP answers in the window; his answer goes
 # back to that session (human-in-the-loop approval through the permission callback; orchestrator-workers, "Building effective agents").
@@ -15,7 +15,7 @@ from artemis import producer, producer_store
 LOOK = 0.1
 # The steps of a session the window holds in memory; every step is also written to the session's own record.
 KEPT_STEPS = 200
-# The variable each session's programs see, which names the session Artemis runs, so studio-policy's guard leaves its questions to Artemis.
+# The variable each session's programs see, which names the session Artemis runs, so StudioPolicy's guard leaves its questions to Artemis.
 MARK = "ARTEMIS_SESSION"
 
 
@@ -110,7 +110,7 @@ class Session:
             producer.journal([{"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}])
 
     def options(self, kit):
-        # The session's options: its own folder, the settings and hooks of the user, the project and the PC, as a session JP starts has them, and this permission callback. It runs under the id Artemis recorded, so studio-policy's guard can match its mark to its id and to Artemis's ledger.
+        # The session's options: its own folder, the settings and hooks of the user, the project and the PC, as a session JP starts has them, and this permission callback. It runs under the id Artemis recorded, so StudioPolicy's guard can match its mark to its id and to Artemis's ledger.
         hold = {"PreToolUse": [kit.HookMatcher(matcher=None, hooks=[self.keep_open])]}
         return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
             cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],

@@ -1,8 +1,8 @@
 # Written by Copier when the project is created or updated; never edited by hand.
 _commit: v3.8.0
-_src_path: https://github.com/orrerium-studios/project-template.git
+_src_path: https://github.com/orrerium-studios/ProjectTemplate.git
 art: false
-build_runner: artemis-build
+build_runner: ArtemisBuild
 date: '2026-12-04'
 game: false
 project: Artemis

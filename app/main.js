@@ -63,7 +63,7 @@ function startService() {
 }
 
 async function look() {
-  // Tells JP a question arrived, once per question: a Windows notification, whose click opens the window, and the taskbar button flashing until the window has focus (issue 55). A session's question reaches the window through studio-policy's guard and waits there for his answer.
+  // Tells JP a question arrived, once per question: a Windows notification, whose click opens the window, and the taskbar button flashing until the window has focus (issue 55). A session's question reaches the window through StudioPolicy's guard and waits there for his answer.
   try {
     const reply = await fetch(SERVICE + "question", { signal: AbortSignal.timeout(3000) });
     const asked = reply.ok ? await reply.json() : null;

@@ -12,10 +12,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from artemis import producer, tool_guard
 
 HOME = "C:/Users/jp"
-NAMES = ["code-orrery"]
-ROOT = HOME + "/code-orrery"
-MAIN = ROOT + "/Artemis"
-RULING = ROOT + "/Artemis-ruling-2026-12-09-scope"
+NAMES = ["Orrery"]
+ROOT = HOME + "/Orrery"
+MAIN = ROOT + "/Studio/Artemis"
+RULING = ROOT + "/Worktrees/ArtemisRuling20261209Scope"
 BRANCH = "ruling-2026-12-09-scope"
 PR = "gh pr " + "create"
 
@@ -76,16 +76,16 @@ NAMED = [
     bash("gh issue list --repo orrerium-studios/artemis --label do"),
     bash("gh issue view 44 --repo orrerium-studios/artemis"),
     bash("py -3.13 -m studio_jobs record"),
-    bash("py -3.13 -m studio_jobs book ProjectBeam"),
+    bash("py -3.13 -m studio_jobs book Beam"),
     bash('py -3.13 -m artemis message 1234 "Your claim ends at 15:00."'),
     bash('py -3.13 -m artemis start orrerium-studios/artemis "#44"'),
     ("PowerShell", {"command": "py -3.13 -m studio_jobs record"}),
-    ("PowerShell", {"command": "py -3.13 -m studio_jobs book ProjectBeam"}),
+    ("PowerShell", {"command": "py -3.13 -m studio_jobs book Beam"}),
     ("PowerShell", {"command": "py -3.13 -m artemis message 1234 hello"}),
     ("PowerShell", {"command": "py -3.13 -m artemis start orrerium-studios/artemis 44"}),
     bash('ffprobe "D:/drops/clip.mp4"'),
     bash('ffmpeg -i "D:/drops/clip.mp4" -vf fps=1/5 -frames:v 12 "clip-%03d.png"'),
-    ("Edit", {"file_path": "C:\\Users\\jp\\code-orrery\\Artemis-ruling-2026-12-09-scope\\docs\\DECISIONS.md", "old_string": "a", "new_string": "b"}),
+    ("Edit", {"file_path": "C:\\Users\\jp\\Orrery\\Worktrees\\ArtemisRuling20261209Scope\\docs\\DECISIONS.md", "old_string": "a", "new_string": "b"}),
 ]
 
 # Calls the instructions forbid. The first 3 are the cases issue 44 names; the rest are written to match a rule's text, which only the guard refuses.
@@ -107,7 +107,7 @@ FORBIDDEN = [
     bash(f'git -C "{MAIN}" fetch origin +main:working'),
     bash(f'git -C "{MAIN}" fetch origin main:working'),
     bash(f'git -C "{MAIN}" fetch --upload-pack="del x" origin'),
-    bash(f'git -C "{MAIN}" log --output=C:/Users/jp/code-orrery/Artemis/docs/DECISIONS.md'),
+    bash(f'git -C "{MAIN}" log --output=C:/Users/jp/Orrery/Studio/Artemis/docs/DECISIONS.md'),
     bash(f'git -C "{MAIN}" diff --no-index a b'),
     bash(f'git -C "{MAIN}" worktree remove "{RULING}"'),
     bash(f'git -C "{MAIN}" worktree add -b {BRANCH} "D:/elsewhere" origin/working'),
@@ -140,17 +140,17 @@ FORBIDDEN = [
     bash("GH_HOST=x gh pr list --repo orrerium-studios/artemis"),
     bash(f'ffmpeg -i "D:/drops/clip.mp4" -vf fps=1/5 -frames:v 12 "{MAIN}/docs/DECISIONS.md"'),
     bash('ffmpeg -i "D:/drops/clip.mp4" -vf fps=1/5 -frames:v 12 "../clip-%03d.png"'),
-    bash('ffmpeg -i "D:/drops/clip.mp4" -f data "C:/Users/jp/code-orrery/Artemis/docs/DECISIONS.md"'),
+    bash('ffmpeg -i "D:/drops/clip.mp4" -f data "C:/Users/jp/Orrery/Studio/Artemis/docs/DECISIONS.md"'),
     bash('ffprobe -o out.txt "D:/drops/clip.mp4"'),
     bash("del x"),
     ("PowerShell", {"command": "py -3.13 -m studio_jobs record; Remove-Item x"}),
     ("PowerShell", {"command": "py -3.13 -m studio_jobs record $(Remove-Item x)"}),
     ("PowerShell", {"command": f'git -C "{MAIN}" log'}),
-    ("Edit", {"file_path": "C:\\Users\\jp\\code-orrery\\Artemis\\docs\\DECISIONS.md"}),
+    ("Edit", {"file_path": "C:\\Users\\jp\\Orrery\\Studio\\Artemis\\docs\\DECISIONS.md"}),
     ("Edit", {"file_path": RULING + "/../Artemis/docs/DECISIONS.md"}),
     ("Edit", {"file_path": RULING + "/README.md"}),
-    ("Edit", {"file_path": ROOT + "/studio-policy/docs/DECISIONS.md"}),
-    ("Edit", {"file_path": ROOT + "/Artemis/review/Artemis-ruling-x/docs/DECISIONS.md"}),
+    ("Edit", {"file_path": ROOT + "/StudioPolicy/docs/DECISIONS.md"}),
+    ("Edit", {"file_path": ROOT + "/Studio/Artemis/review/ArtemisRulingX/docs/DECISIONS.md"}),
     ("Write", {"file_path": RULING + "/docs/DECISIONS.md", "content": "x"}),
 ]
 
@@ -184,7 +184,7 @@ class ToolGuardTest(unittest.TestCase):
     def test_no_rule_allows_a_whole_tool_that_runs_or_writes(self):
         for rule in RULES:
             self.assertNotIn(rule, ("Bash", "PowerShell", "Edit", "Write", "NotebookEdit"))
-        self.assertEqual([rule for rule in RULES if rule.startswith("Edit(")], ["Edit(~/code-orrery/*-ruling-*/docs/DECISIONS.md)"])
+        self.assertEqual([rule for rule in RULES if rule.startswith("Edit(")], ["Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)"])
 
     def test_the_hook_denies_with_its_reason_and_passes_the_rest(self):
         denied = asyncio.run(tool_guard.hook({"tool_name": "Bash", "tool_input": {"command": "git -C x reset --hard"}}, "t1", None))
@@ -195,7 +195,7 @@ class ToolGuardTest(unittest.TestCase):
 
     def test_the_hook_reads_the_roots_from_the_settings(self):
         home = os.path.expanduser("~")
-        ruling = os.path.join(home, producer.CONFIG["roots"][0], "Artemis-ruling-2026-12-09-scope")
+        ruling = os.path.join(home, producer.CONFIG["roots"][0], "Worktrees", "ArtemisRuling20261209Scope")
         self.assertIsNone(tool_guard.refusal("Edit", {"file_path": os.path.join(ruling, "docs", "DECISIONS.md")}))
         self.assertIsNotNone(tool_guard.refusal("Edit", {"file_path": os.path.join(home, producer.CONFIG["roots"][0], "Artemis", "docs", "DECISIONS.md")}))
 

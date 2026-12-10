@@ -17,7 +17,7 @@ from artemis import coordinator, producer
 from studio_jobs import jobs
 from test_producer import PICTURE, Runner
 
-GOOD = "I would fix it now under ITIL 4 Problem management, as studio-policy DECISIONS.md:180 sets."
+GOOD = "I would fix it now under ITIL 4 Problem management, as StudioPolicy DECISIONS.md:180 sets."
 
 
 class Case(unittest.TestCase):
@@ -114,11 +114,11 @@ class CoordinateCase(Case):
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
         self.patch(coordinator, "merged_groups", lambda slug, since: [pull for pull in self.merged if pull["mergedAt"] > since])
         self.patch(coordinator, "shared_milestone", lambda slug, issues: None)
-        self.patch(coordinator, "project_name", lambda slug: "studio-operations")
+        self.patch(coordinator, "project_name", lambda slug: "StudioOperations")
         self.patch(coordinator, "worktree", lambda repo, branch: self.made.append(branch) or f"{repo}-{branch}")
 
     def look(self):
-        return coordinator.coordinate(["C:/code/studio-operations"], lambda slug: self.steps, lambda *args: self.opened.append(args))
+        return coordinator.coordinate(["C:/code/StudioOperations"], lambda slug: self.steps, lambda *args: self.opened.append(args))
 
     def merge(self, number, at):
         self.merged.append({"number": number, "mergedAt": at, "closingIssuesReferences": [{"number": 1}]})
@@ -126,27 +126,27 @@ class CoordinateCase(Case):
     def test_the_first_look_only_marks_the_repository(self):
         self.merge(110, "2020-01-01T00:00:00Z")
         self.assertEqual(self.look(), [])
-        self.assertIn("orrerium-studios/studio-operations", coordinator.read_ledger()["seen"])
+        self.assertIn("orrerium-studios/StudioOperations", coordinator.read_ledger()["seen"])
         self.assertEqual(self.opened, [])
 
     def test_after_a_groups_merge_it_starts_the_next_groups_session_once(self):
-        coordinator.write_ledger({"seen": {"orrerium-studios/studio-operations": "2026-12-04T00:00:00Z"}, "started": []})
+        coordinator.write_ledger({"seen": {"orrerium-studios/StudioOperations": "2026-12-04T00:00:00Z"}, "started": []})
         self.merge(120, "2026-12-04T01:00:00Z")
         done = self.look()
         entry = done[0]["started"]
         self.assertEqual(entry["issues"], [121, 122])
-        self.assertEqual(entry["title"], "studio-operations: #121 First defect")
+        self.assertEqual(entry["title"], "StudioOperations: #121 First defect")
         self.assertEqual(self.made, ["group-121"])
         folder, name, session_id, prompt = self.opened[0]
         self.assertEqual((name, session_id), (entry["title"], entry["session_id"]))
-        self.assertIn("claim --repo orrerium-studios/studio-operations --issue 121 122", prompt)
+        self.assertIn("claim --repo orrerium-studios/StudioOperations --issue 121 122", prompt)
         self.assertEqual(coordinator.read_ledger()["started"], [entry])
         self.merge(123, "2026-12-04T02:00:00Z")
         self.look()
         self.assertEqual(len(self.opened), 1)
 
     def test_no_session_starts_while_a_group_is_in_progress(self):
-        coordinator.write_ledger({"seen": {"orrerium-studios/studio-operations": "2026-12-04T00:00:00Z"}, "started": []})
+        coordinator.write_ledger({"seen": {"orrerium-studios/StudioOperations": "2026-12-04T00:00:00Z"}, "started": []})
         self.steps = {"progress": ["#130 Work"], "next": [], "error": ""}
         self.merge(120, "2026-12-04T01:00:00Z")
         self.assertEqual(self.look()[0]["started"], None)
@@ -155,7 +155,7 @@ class CoordinateCase(Case):
     def test_a_merge_that_closed_no_issue_starts_nothing(self):
         real = coordinator.merged_groups
         self.patch(producer, "gh_json", lambda *words: [{"number": 5, "mergedAt": "2026-12-04T01:00:00Z", "closingIssuesReferences": []}])
-        self.assertEqual(real("orrerium-studios/studio-operations", "2026-12-04T00:00:00Z"), [])
+        self.assertEqual(real("orrerium-studios/StudioOperations", "2026-12-04T00:00:00Z"), [])
 
     def test_the_service_looks_once_per_interval(self):
         looks = []
@@ -167,7 +167,7 @@ class CoordinateCase(Case):
         self.assertEqual(len(looks), 2)
 
     def test_a_poll_that_changed_nothing_rewrites_the_poll_record(self):
-        # Issue 31: studio-policy's guard reads the record's time of change as the time of Artemis's last poll (studio-policy docs/DECISIONS.md:210).
+        # Issue 31: StudioPolicy's guard reads the record's time of change as the time of Artemis's last poll (StudioPolicy docs/DECISIONS.md:210).
         self.patch(coordinator, "coordinate", lambda: [])
         start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
         producer.look_over(None, start)
@@ -214,11 +214,11 @@ class StartCase(Case):
     # The start on JP's word in the chat (issue 113), with stand-ins for GitHub, git, the claim and the terminal.
     def setUp(self):
         super().setUp()
-        self.calls, self.opened, self.made, self.claim_reply = [], [], [], (0, "Claimed: #140 of orrerium-studios/studio-operations is in progress.")
+        self.calls, self.opened, self.made, self.claim_reply = [], [], [], (0, "Claimed: #140 of orrerium-studios/StudioOperations is in progress.")
         self.steps = {"progress": [], "next": [], "error": ""}
-        self.patch(jobs, "routine_repositories", lambda repos=None: ["C:/code/studio-operations"])
-        self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
-        self.patch(coordinator, "project_name", lambda slug: "studio-operations")
+        self.patch(jobs, "routine_repositories", lambda repos=None: ["C:/code/StudioOperations"])
+        self.patch(jobs, "github_slug", lambda repo: ("orrerium-studios/" + os.path.basename(repo)).lower())
+        self.patch(coordinator, "project_name", lambda slug: "StudioOperations")
         self.patch(coordinator, "worktree", lambda repo, branch: self.made.append(branch) or f"{repo}-{branch}")
         self.patch(producer, "assistant", lambda: "tool")
         self.patch(coordinator, "run_text", self.run_text)
@@ -226,22 +226,22 @@ class StartCase(Case):
     def run_text(self, args, cwd=None, data=None):
         self.calls.append((args, cwd, data))
         if args[:3] == ["gh", "issue", "create"]:
-            return 0, "https://github.com/orrerium-studios/studio-operations/issues/140"
+            return 0, "https://github.com/orrerium-studios/StudioOperations/issues/140"
         if "claim" in args:
             return self.claim_reply
         return 0, ""
 
     def start(self, title="Build the thing", body="What it is."):
-        return coordinator.open_and_start("orrerium-studios/studio-operations", title, body, lambda *args: self.opened.append(args), lambda slug: self.steps)
+        return coordinator.open_and_start("orrerium-studios/StudioOperations", title, body, lambda *args: self.opened.append(args), lambda slug: self.steps)
 
     def test_jps_word_opens_the_issue_claims_it_from_its_worktree_and_opens_the_session(self):
         entry = self.start()
-        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([140], "studio-operations: #140 Build the thing", "group-140"))
+        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([140], "StudioOperations: #140 Build the thing", "group-140"))
         created, claimed = self.calls
         self.assertEqual(created[0][-4:], ["--title", "Build the thing", "--body-file", "-"])
         self.assertEqual(created[2], "What it is.")
-        self.assertEqual(claimed[0][-5:], ["claim", "--repo", "orrerium-studios/studio-operations", "--issue", "140"])
-        self.assertEqual(claimed[1], "C:/code/studio-operations-group-140")
+        self.assertEqual(claimed[0][-5:], ["claim", "--repo", "orrerium-studios/StudioOperations", "--issue", "140"])
+        self.assertEqual(claimed[1], "C:/code/StudioOperations-group-140")
         folder, name, session_id, prompt = self.opened[0]
         self.assertEqual((folder, name, session_id), (claimed[1], entry["title"], entry["session_id"]))
         self.assertIn("claimed it from this worktree", prompt)
@@ -266,29 +266,29 @@ class StartCase(Case):
         self.assertEqual((self.calls, self.opened), ([], []))
 
     def test_the_command_line_starts_it_and_says_where(self):
-        self.patch(coordinator, "open_and_start", lambda slug, title, body: {"title": f"studio-operations: #140 {title}", "session_id": "id-1", "folder": "C:/w", "branch": "group-140", "body": body})
+        self.patch(coordinator, "open_and_start", lambda slug, title, body: {"title": f"StudioOperations: #140 {title}", "session_id": "id-1", "folder": "C:/w", "branch": "group-140", "body": body})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            producer.main(["start", "orrerium-studios/studio-operations", "Build it", "What", "it is."])
-        self.assertEqual(out.getvalue().strip(), "Started: studio-operations: #140 Build it, session id-1, in C:/w on group-140.")
+            producer.main(["start", "orrerium-studios/StudioOperations", "Build it", "What", "it is."])
+        self.assertEqual(out.getvalue().strip(), "Started: StudioOperations: #140 Build it, session id-1, in C:/w on group-140.")
 
 
 class StartExistingCase(StartCase):
-    # The start of issues that already exist and that JP decided "do" (JP, 2026-12-05: his start through Artemis for studio-policy #181).
+    # The start of issues that already exist and that JP decided "do" (JP, 2026-12-05: his start through Artemis for StudioPolicy #181).
     def setUp(self):
         super().setUp()
         self.patch(coordinator, "shared_milestone", lambda slug, issues: None)
         self.issues = {181: {"state": "OPEN", "title": "Point the checks at Artemis", "labels": [{"name": "do"}]}}
 
     def begin(self, *numbers):
-        return coordinator.start_existing("orrerium-studios/studio-operations", list(numbers), lambda *args: self.opened.append(args), lambda slug: self.steps, lambda number: self.issues.get(number, {}))
+        return coordinator.start_existing("orrerium-studios/StudioOperations", list(numbers), lambda *args: self.opened.append(args), lambda slug: self.steps, lambda number: self.issues.get(number, {}))
 
     def test_an_issue_that_exists_starts_its_session_which_claims_it_and_no_issue_is_opened(self):
         entry = self.begin(181)
-        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([181], "studio-operations: #181 Point the checks at Artemis", "group-181"))
+        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([181], "StudioOperations: #181 Point the checks at Artemis", "group-181"))
         self.assertEqual([call for call in self.calls if call[0][:3] == ["gh", "issue", "create"]], [])
         folder, name, session_id, prompt = self.opened[0]
-        self.assertIn("claim --repo orrerium-studios/studio-operations --issue 181", prompt)
+        self.assertIn("claim --repo orrerium-studios/StudioOperations --issue 181", prompt)
         self.assertEqual(coordinator.read_ledger()["started"], [entry])
 
     def test_an_issue_not_decided_do_closed_or_missing_starts_nothing(self):
@@ -315,43 +315,43 @@ class StartExistingCase(StartCase):
 
     def test_the_command_line_takes_issue_numbers(self):
         seen = []
-        self.patch(coordinator, "start_existing", lambda slug, numbers: seen.append((slug, numbers)) or {"title": "studio-policy: #181 A", "session_id": "id-2", "folder": "C:/w", "branch": "group-181"})
+        self.patch(coordinator, "start_existing", lambda slug, numbers: seen.append((slug, numbers)) or {"title": "StudioPolicy: #181 A", "session_id": "id-2", "folder": "C:/w", "branch": "group-181"})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            producer.main(["start", "orrerium-studios/studio-policy", "#181", "#182"])
-        self.assertEqual(seen, [("orrerium-studios/studio-policy", [181, 182])])
-        self.assertEqual(out.getvalue().strip(), "Started: studio-policy: #181 A, session id-2, in C:/w on group-181.")
+            producer.main(["start", "orrerium-studios/StudioPolicy", "#181", "#182"])
+        self.assertEqual(seen, [("orrerium-studios/StudioPolicy", [181, 182])])
+        self.assertEqual(out.getvalue().strip(), "Started: StudioPolicy: #181 A, session id-2, in C:/w on group-181.")
 
 
     def test_the_command_line_has_the_running_service_start_it_so_it_runs_in_the_window(self):
         # Issue 69: while the service answers, `start` hands the session to it, and no tab opens from the command line.
         sent = []
-        self.patch(producer, "through_service", lambda path, fields, timeout=180: sent.append((path, fields)) or (200, json.dumps({"title": "studio-policy: #181 A", "session_id": "id-3", "folder": "C:/w", "branch": "group-181"})))
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: sent.append((path, fields)) or (200, json.dumps({"title": "StudioPolicy: #181 A", "session_id": "id-3", "folder": "C:/w", "branch": "group-181"})))
         self.patch(coordinator, "start_existing", lambda slug, numbers: self.fail("the command line started the session itself"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            producer.main(["start", "orrerium-studios/studio-policy", "#181", "#182"])
-        self.assertEqual(sent, [("/sessions/start", {"slug": "orrerium-studios/studio-policy", "issues": "#181 #182"})])
-        self.assertEqual(out.getvalue().strip(), "Started: studio-policy: #181 A, session id-3, in C:/w on group-181.")
+            producer.main(["start", "orrerium-studios/StudioPolicy", "#181", "#182"])
+        self.assertEqual(sent, [("/sessions/start", {"slug": "orrerium-studios/StudioPolicy", "issues": "#181 #182"})])
+        self.assertEqual(out.getvalue().strip(), "Started: StudioPolicy: #181 A, session id-3, in C:/w on group-181.")
         self.patch(producer, "through_service", lambda path, fields, timeout=180: (409, "Not started: a group of x is in progress."))
         with self.assertRaises(SystemExit) as refused:
-            producer.main(["start", "orrerium-studios/studio-policy", "#181"])
+            producer.main(["start", "orrerium-studios/StudioPolicy", "#181"])
         self.assertEqual(str(refused.exception), "Not started: a group of x is in progress.")
 
 
 class TitleCase(Case):
     def test_a_group_is_titled_by_its_first_issue_or_its_milestone(self):
-        self.patch(coordinator, "project_name", lambda slug: "ProjectBeam")
-        self.assertEqual(coordinator.title("o/projectbeam", [(7, "Fix it")]), "ProjectBeam: #7 Fix it")
-        self.assertEqual(coordinator.title("o/projectbeam", [(7, "A"), (8, "B")], (3, "Group #7")), "ProjectBeam: Milestone 3 Group #7")
+        self.patch(coordinator, "project_name", lambda slug: "Beam")
+        self.assertEqual(coordinator.title("o/projectbeam", [(7, "Fix it")]), "Beam: #7 Fix it")
+        self.assertEqual(coordinator.title("o/projectbeam", [(7, "A"), (8, "B")], (3, "Group #7")), "Beam: Milestone 3 Group #7")
 
     def test_the_name_comes_from_the_session_titles_list(self):
         hooks = os.path.join(self.root, "policy", "git-hooks")
         os.makedirs(os.path.join(self.root, "policy", "hooks"))
         with open(os.path.join(self.root, "policy", "hooks", "session_titles.json"), "w", encoding="utf-8") as f:
-            json.dump({"projects": {"ProjectBeam": ["ProjectBeam"], "project-glass-spear": ["project-glass-spear", "Glass Spear"]}}, f)
+            json.dump({"projects": {"Beam": ["Beam"], "ProtoZoa": ["ProtoZoa", "Glass Spear"]}}, f)
         self.patch(jobs, "HOOKS", hooks)
-        self.assertEqual(coordinator.project_name("orrerium-studios/projectbeam"), "ProjectBeam")
+        self.assertEqual(coordinator.project_name("orrerium-studios/beam"), "Beam")
         with self.assertRaises(RuntimeError):
             coordinator.project_name("orrerium-studios/unlisted")
 
@@ -363,9 +363,9 @@ class TitleCase(Case):
         started = []
         self.patch(subprocess, "Popen", lambda args, **kwargs: started.append((args, kwargs)))
         self.patch(jobs, "LOCAL", {"terminal": "wt.exe", "assistant": "tool.exe"})
-        args = coordinator.launch("C:/w", "studio-operations: #1 A", "id-1", "Claim it.")
+        args = coordinator.launch("C:/w", "StudioOperations: #1 A", "id-1", "Claim it.")
         self.assertEqual(args[args.index("--session-id") + 1], "id-1")
-        self.assertEqual(args[args.index("--name") + 1], "studio-operations: #1 A")
+        self.assertEqual(args[args.index("--name") + 1], "StudioOperations: #1 A")
         self.assertEqual(started[0][1]["creationflags"], coordinator.NO_WINDOW)
 
 

@@ -22,7 +22,7 @@ from artemis import producer, producer_store
 
 APP = os.path.join(HERE, "..", "app")
 EXE = os.path.join(APP, "dist", "win-unpacked", "Artemis.exe")
-PICTURE = "# Studio\n- ProjectBeam: active (studio record line 13)\n\n# ProjectBeam\n## What changed\n- Moth wings locked (`approved/LEDGER.md:30`)\n"
+PICTURE = "# Studio\n- Beam: active (studio record line 13)\n\n# Beam\n## What changed\n- Moth wings locked (`approved/LEDGER.md:30`)\n"
 user = ctypes.windll.user32
 user.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]

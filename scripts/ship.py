@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# Ships the repository's next release once working passes every check main requires: cuts the branch release/<version> from working at the commit whose checks passed (GitFlow, Driessen: a release branch freezes the release's content, project-template issue 77), opens or reuses its pull request into main, merges it, tags and publishes the release, and merges main back into working where the repository's checks need that.
-# Usage: python scripts/ship.py [--repo <owner/name>] [--title <release title prefix>] [--release-issues <path>] [--output <GITHUB_OUTPUT file>]; the repository defaults to the run's GITHUB_REPOSITORY and the title to its name; a step that fails opens an issue labeled bug assigned to JP (studio-policy docs/DECISIONS.md:154), and a later run that completes its step closes it.
-# Runs in the repository's checkout; each run takes the next step GitHub's state allows and ends, and the next finished check run starts it again (JP, 2026-11-30, studio-policy docs/DECISIONS.md:154). Tests: python -I scripts/test_ship.py.
+# Ships the repository's next release once working passes every check main requires: cuts the branch release/<version> from working at the commit whose checks passed (GitFlow, Driessen: a release branch freezes the release's content, ProjectTemplate issue 77), opens or reuses its pull request into main, merges it, tags and publishes the release, and merges main back into working where the repository's checks need that.
+# Usage: python scripts/ship.py [--repo <owner/name>] [--title <release title prefix>] [--release-issues <path>] [--output <GITHUB_OUTPUT file>]; the repository defaults to the run's GITHUB_REPOSITORY and the title to its name; a step that fails opens an issue labeled bug assigned to JP (StudioPolicy docs/DECISIONS.md:154), and a later run that completes its step closes it.
+# Runs in the repository's checkout; each run takes the next step GitHub's state allows and ends, and the next finished check run starts it again (JP, 2026-11-30, StudioPolicy docs/DECISIONS.md:154). Tests: python -I scripts/test_ship.py.
 import argparse
 import base64
 import json
@@ -14,7 +14,7 @@ VERSION = re.compile(r"^## \[(\d+\.\d+\.\d+)\]", re.M)
 WAITING = ("queued", "in_progress", "pending", "waiting", "requested")
 # The conclusions GitHub counts as passed for a required check: a skipped job reports its check as passed (GitHub documentation, "Handling skipped but required checks").
 PASSED = ("success", "skipped", "neutral")
-# The prefix of a release branch, cut from working for 1 version (project-template issue 77).
+# The prefix of a release branch, cut from working for 1 version (ProjectTemplate issue 77).
 RELEASE = "release/"
 RELEASE_ISSUES = os.path.join("scripts", "release_issues.py")
 FAILED = "Failed ship"
@@ -33,7 +33,7 @@ def changelog(text):
 
 
 def unreleased(text):
-    # True when the [Unreleased] section of a Keep a Changelog file lists a change, which studio-policy deploy/build_package.py refuses to package (issue 25).
+    # True when the [Unreleased] section of a Keep a Changelog file lists a change, which StudioPolicy deploy/build_package.py refuses to package (issue 25).
     found = re.search(r"^## \[Unreleased\]", text, re.M)
     if not found:
         return False
@@ -196,7 +196,7 @@ def checks_ready(hub, sha, branch, base):
     # Starts the checks base requires that never ran on the commit and reruns once a check that failed on its first attempt; returns None when all passed, else what the step waits on.
     state, names = gate(required(hub.rules(base)), states(hub.checks(sha)))
     if state == "failed":
-        # Retry once, then alert (Google SRE workbook): a run on its first attempt has its failed jobs run again, and a failure on a later attempt, or of a check no workflow run made, stops the ship (project-template issue 78).
+        # Retry once, then alert (Google SRE workbook): a run on its first attempt has its failed jobs run again, and a failure on a later attempt, or of a check no workflow run made, stops the ship (ProjectTemplate issue 78).
         runs = hub.failed_runs(sha, names)
         if runs and all(run is not None and run[1] == 1 for run in runs):
             for run_id, _ in runs:
@@ -229,7 +229,7 @@ def step(hub, title):
             rerun = hub.rerun_waiting(main)
             return f"pull request {number} that merges main back waits on the checks working requires" + (f"; reran {rerun} of its run(s)" if rerun else ""), ""
         return f"merged main back into working through pull request {number}", ""
-    # A release branch whose version is not yet tagged is the release in progress: merges into working after the cut leave it, and its pull request's head, unchanged (project-template issue 77).
+    # A release branch whose version is not yet tagged is the release in progress: merges into working after the cut leave it, and its pull request's head, unchanged (ProjectTemplate issue 77).
     open_branches = {b: sha for b, sha in hub.release_branches().items() if not hub.tag_exists(f"v{b[len(RELEASE):]}")}
     if open_branches:
         branch = min(open_branches, key=lambda b: [int(part) if part.isdigit() else 0 for part in b[len(RELEASE):].split(".")])
@@ -279,7 +279,7 @@ def main(argv=None, hub=None):
         parser.error("--repo is needed outside a GitHub Actions run")
     globals()["RELEASE_ISSUES"] = args.release_issues
     hub = hub or GitHub(args.repo)
-    # 1 step per run: the job never waits on a run it started, which would hold the runner that run needs (project-template issue 73); the merge or pull request a step makes with the ship App's token starts the next run.
+    # 1 step per run: the job never waits on a run it started, which would hold the runner that run needs (ProjectTemplate issue 73); the merge or pull request a step makes with the ship App's token starts the next run.
     message, tag = one_step(hub, args)
     print(message)
     if args.output:
@@ -295,7 +295,7 @@ def one_step(hub, args):
         run = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{args.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
         if hub.failures():
             raise
-        hub.issue(FAILED, f"The ship workflow stopped and nothing more was released: {error}\n\nIts log: {run}\n\nRuling: studio-policy DECISIONS.md:154.")
+        hub.issue(FAILED, f"The ship workflow stopped and nothing more was released: {error}\n\nIts log: {run}\n\nRuling: StudioPolicy DECISIONS.md:154.")
         raise
     # A run that completes its step clears the failure an earlier run reported, so that report no longer holds a release (an alert resolves when its condition clears: Prometheus alerting rules).
     for number in hub.failures():

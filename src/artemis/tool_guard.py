@@ -38,11 +38,23 @@ def path(text):
     return posixpath.normpath(text).rstrip("/").lower()
 
 
+def pascal(text):
+    # A branch name in PascalCase, the way a worktree folder carries it (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md; issue 254).
+    return "".join(word[:1].upper() + word[1:] for word in re.split(r"[^0-9A-Za-z]+", text) if word)
+
+
+def ruling_folder(checkout, branch):
+    # The worktree a ruling of the checkout `<root>/<Type>/<Name>` is filed in: `<root>/Worktrees/<Name><Branch in PascalCase>`, as path() spells it.
+    checkout = path(checkout)
+    root = posixpath.dirname(posixpath.dirname(checkout))
+    return posixpath.join(root, "worktrees", posixpath.basename(checkout) + pascal(branch).lower())
+
+
 def ruling_worktree(folder, home=None, names=None):
-    # True for a folder `<checkout>-ruling-<yyyy-mm-dd>-<word>` directly in a studio root, the only place a run commits or pushes.
+    # True for a folder `<Name>Ruling<yyyymmdd><Word>` directly in the Worktrees folder of a studio root, the only place a run commits or pushes.
     folder = path(folder)
     parent, name = posixpath.split(folder)
-    return parent in roots(home, names) and "-ruling-" in name
+    return parent in [root + "/worktrees" for root in roots(home, names)] and "ruling" in name
 
 
 def unquoted_operator(command, shell):
@@ -104,15 +116,15 @@ def git_refusal(words, home=None, names=None):
         if rest[:1] == ["list"]:
             return None if all(word in WORKTREE_LIST_FLAGS for word in rest[1:]) else "`git worktree list` takes only its listing options"
         if len(rest) == 5 and rest[:2] == ["add", "-b"] and RULING.match(rest[2]) and rest[4] == "origin/working":
-            if path(rest[3]) == path(folder) + "-" + rest[2].lower() and ruling_worktree(rest[3], home, names):
+            if path(rest[3]) == ruling_folder(folder, rest[2]) and ruling_worktree(rest[3], home, names):
                 return None
-        return "`git worktree` only lists, and adds `<checkout>-ruling-<yyyy-mm-dd>-<word>` on branch `ruling-<yyyy-mm-dd>-<word>` from `origin/working`"
+        return "`git worktree` only lists, and adds `<studio root>/Worktrees/<Name>Ruling<yyyymmdd><Word>` on branch `ruling-<yyyy-mm-dd>-<word>` from `origin/working`"
     if sub in ("commit", "push"):
         if not ruling_worktree(folder, home, names):
             return f"`git {sub}` runs only in a ruling worktree"
         if sub == "commit":
             return None if len(rest) == 2 and rest[0] == "-am" or len(rest) == 3 and rest[:2] == ["-a", "-m"] else "`git commit` runs only as `commit -am \"<message>\"`"
-        if len(rest) == 3 and rest[:2] == ["-u", "origin"] and RULING.match(rest[2]) and path(folder).endswith("-" + rest[2].lower()):
+        if len(rest) == 3 and rest[:2] == ["-u", "origin"] and RULING.match(rest[2]) and path(folder).endswith(pascal(rest[2]).lower()):
             return None
         return "`git push` runs only as `push -u origin <the worktree's ruling branch>`"
     return f"`git {sub}` is not 1 of the forms"
@@ -199,7 +211,7 @@ def refusal(tool, given, home=None, names=None):
     if tool in ("Bash", "PowerShell"):
         return command_refusal(given.get("command", ""), tool, home, names)
     if tool == "Edit":
-        return None if decision_log(given.get("file_path", ""), home, names) else "a run edits only the `docs/DECISIONS.md` of a ruling worktree, `<checkout>-ruling-<yyyy-mm-dd>-<word>`"
+        return None if decision_log(given.get("file_path", ""), home, names) else "a run edits only the `docs/DECISIONS.md` of a ruling worktree, `<studio root>/Worktrees/<Name>Ruling<yyyymmdd><Word>`"
     if tool in WRITE_TOOLS:
         return "a run writes no file"
     return None

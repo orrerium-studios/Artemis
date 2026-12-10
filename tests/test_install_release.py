@@ -36,7 +36,7 @@ def smoke_checks(path):
     old = "C:\\WINDOWS\\pyw.exe -3.13 -m studio_jobs.producer service"
     new = "C:\\WINDOWS\\pyw.exe -3.13 -m artemis service"
     case("the task check fails when the task is not registered", smoke.task_problems(None) == [f"the task {smoke.TASK} is not registered"])
-    case("the task check fails when the task runs the studio-operations service", len(smoke.task_problems([old])) == 1 and "studio_jobs.producer" in smoke.task_problems([old])[0])
+    case("the task check fails when the task runs the StudioOperations service", len(smoke.task_problems([old])) == 1 and "studio_jobs.producer" in smoke.task_problems([old])[0])
     case("the task check passes when the task runs -m artemis service", smoke.task_problems([new]) == [] and smoke.task_problems(new) == [])
     held = {"pid": 4242, "state": "Running", "command": "\"C:\\Python313\\pythonw.exe\" -m studio_jobs.producer service"}
     case("the port check fails when another program holds the page's port", len(smoke.port_problems(8765, held)) == 1 and "4242" in smoke.port_problems(8765, held)[0])

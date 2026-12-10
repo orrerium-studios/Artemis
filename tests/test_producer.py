@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from artemis import producer, producer_store
 
-PICTURE = "# Studio\n- ProjectBeam: active (studio record line 11)\n\n# ProjectBeam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n\n# studio-operations\n## Where it stands\n- Version 1.15.0\n\n# Questions for JP\n- Which place is the game?\n"
+PICTURE = "# Studio\n- Beam: active (studio record line 11)\n\n# Beam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n\n# StudioOperations\n## Where it stands\n- Version 1.15.0\n\n# Questions for JP\n- Which place is the game?\n"
 
 
 class Runner:
@@ -44,7 +44,7 @@ class ProducerCase(unittest.TestCase):
         data, mark = producer.DATA, os.environ.pop(producer.RUN_MARK, None)
         producer.DATA = self.root
         self.addCleanup(setattr, producer, "DATA", data)
-        # No test writes Artemis's real poll record, which studio-policy's guard reads (issue 31).
+        # No test writes Artemis's real poll record, which StudioPolicy's guard reads (issue 31).
         self.addCleanup(setattr, producer, "POLL", producer.POLL)
         producer.POLL = os.path.join(self.root, "poll.json")
         # No test measures the real lanes of this PC; the test of the measurement builds its own repository.
@@ -58,7 +58,7 @@ class ProducerCase(unittest.TestCase):
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
 
-    def hook(self, kind, session="s1", cwd=r"C:\Users\jp\code-orrery\ProjectBeam"):
+    def hook(self, kind, session="s1", cwd=r"C:\Users\jp\Orrery\Games\Beam"):
         return producer.hook_event(json.dumps({"hook_event_name": kind, "session_id": session, "cwd": cwd, "transcript_path": r"C:\t\s1.jsonl"}))
 
     def test_a_hook_event_is_queued_in_the_store(self):
@@ -72,7 +72,7 @@ class ProducerCase(unittest.TestCase):
         self.assertIsNone(self.hook("Stop", cwd=r"C:\Users\jp\code\code-modding\Starfield Walkabout"))
         self.assertIsNone(producer.hook_event(json.dumps({"hook_event_name": "Stop", "session_id": "s1"})))
         self.assertEqual(producer.pending(), [])
-        self.assertTrue(self.hook("Stop", cwd=r"D:\ProjectBeam-lanes\lane-k"))
+        self.assertTrue(self.hook("Stop", cwd=r"D:\BeamLanes\lane-k"))
 
     def test_a_hook_event_the_journal_does_not_keep_is_dropped(self):
         self.assertIsNone(self.hook("PreToolUse"))
@@ -131,7 +131,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual([entry["kind"] for entry in tail], ["Stop", "wake"])
         self.assertEqual((tail[1]["cost_usd"], tail[1]["turns"], tail[1]["kept"]), (0.5, 3, True))
         self.assertIn("This is your first wake", runner.prompts[0])
-        self.assertIn("ProjectBeam: Stop 1", runner.prompts[0])
+        self.assertIn("Beam: Stop 1", runner.prompts[0])
 
     def test_a_later_wake_hands_the_agent_its_last_picture(self):
         producer.wake("events", Runner())
@@ -157,42 +157,42 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.due(state, [], producer.now().replace(hour=23)), "")
 
     def test_a_folder_is_named_to_its_project(self):
-        self.assertEqual(producer.project_of(r"C:\Users\jp\code-orrery\ProjectBeam\worktrees\x"), "ProjectBeam")
-        self.assertEqual(producer.project_of(r"D:\ProjectBeam-lanes\lane-k"), "ProjectBeam")
+        self.assertEqual(producer.project_of(r"C:\Users\jp\Orrery\Games\Beam\worktrees\x"), "Beam")
+        self.assertEqual(producer.project_of(r"D:\BeamLanes\lane-k"), "Beam")
         self.assertEqual(producer.project_of(r"C:\Users\jp\code\elsewhere"), "")
 
     def test_a_session_is_briefed_with_its_projects_section_only(self):
         producer.wake("events", Runner())
-        text = producer.brief(r"C:\Users\jp\code-orrery\ProjectBeam\worktrees\x")
+        text = producer.brief(r"C:\Users\jp\Orrery\Games\Beam\worktrees\x")
         self.assertIn("Brief from the associate producer", text)
-        self.assertIn("for ProjectBeam", text)
+        self.assertIn("for Beam", text)
         self.assertIn("Aimia: master locked", text)
         self.assertNotIn("Version 1.15.0", text)
         self.assertNotIn("Questions for JP", text)
 
     def test_a_worktree_folder_beside_a_project_gets_that_projects_brief(self):
         producer.wake("events", Runner())
-        text = producer.brief(r"C:\Users\jp\code-orrery\studio-operations-producer")
-        self.assertIn("for studio-operations", text)
+        text = producer.brief(r"C:\Users\jp\Orrery\StudioOperations-producer")
+        self.assertIn("for StudioOperations", text)
         self.assertIn("Version 1.15.0", text)
 
     def test_a_folder_outside_the_studio_or_with_no_picture_gets_no_brief(self):
-        self.assertEqual(producer.brief(r"C:\Users\jp\code-orrery\ProjectBeam"), "")
+        self.assertEqual(producer.brief(r"C:\Users\jp\Orrery\Games\Beam"), "")
         producer.wake("events", Runner())
         self.assertEqual(producer.brief(r"C:\Users\jp\code\elsewhere"), "")
-        self.assertEqual(producer.brief(r"C:\Users\jp\code-orrery\frappe-stack"), "")
+        self.assertEqual(producer.brief(r"C:\Users\jp\Orrery\Studio\FrappeStack"), "")
 
     def test_a_long_brief_is_cut_at_the_limit_of_a_hooks_text(self):
         long = PICTURE.replace("- Aimia: master locked (`approved/LEDGER.md:11`)", "\n".join(f"- line {n} of the section" for n in range(1200)))
         producer.wake("events", Runner(long))
-        text = producer.brief(r"C:\Users\jp\code-orrery\ProjectBeam")
+        text = producer.brief(r"C:\Users\jp\Orrery\Games\Beam")
         self.assertLessEqual(len(text), producer.BRIEF_CAP)
         self.assertTrue(text.endswith("(The brief is cut here at the limit of a hook's text.)"))
 
     def test_the_picture_renders_as_headings_lists_and_code(self):
-        out = producer.to_html("# Studio\n- **ProjectBeam**: `active` <b>\n\ntext & more")
+        out = producer.to_html("# Studio\n- **Beam**: `active` <b>\n\ntext & more")
         self.assertIn("<h1>Studio</h1>", out)
-        self.assertIn("<ul><li><strong>ProjectBeam</strong>: <code>active</code> &lt;b&gt;</li>\n</ul>", out)
+        self.assertIn("<ul><li><strong>Beam</strong>: <code>active</code> &lt;b&gt;</li>\n</ul>", out)
         self.assertIn("<p>text &amp; more</p>", out)
 
     def test_a_question_is_answered_with_the_picture_in_hand_and_its_cost_journaled(self):
@@ -224,7 +224,7 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("<title>Artemis</title>", shown)
         self.assertNotIn("{name}", shown)
         state = self.state(base)
-        self.assertIn("<h1>ProjectBeam</h1>", state["picture"])
+        self.assertIn("<h1>Beam</h1>", state["picture"])
         self.assertIn("Events waiting: 0.", state["meta"])
         self.assertEqual(state["turns"], [])
         self.assertIsNone(state["working"])
@@ -258,7 +258,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.chat("Where is Aimia?", runner), "It stands at step 3.")
         self.assertIn("Where is Aimia?", runner.prompts[0])
         self.assertIn("he calls you Artemis", runner.prompts[0])
-        self.assertIn("# ProjectBeam", runner.prompts[0])
+        self.assertIn("# Beam", runner.prompts[0])
         self.assertEqual(runner.resumed, [None])
         producer.chat("And the Moth?", runner)
         self.assertEqual(runner.prompts[1], "JP says: And the Moth?")
@@ -281,7 +281,7 @@ class ProducerCase(unittest.TestCase):
         runner = Lost("Second.", session="run-2")
         self.assertEqual(producer.chat("And the Moth?", runner), "Second.")
         self.assertEqual(runner.resumed, ["run-1", None])
-        self.assertIn("# ProjectBeam", runner.prompts[0])
+        self.assertIn("# Beam", runner.prompts[0])
         self.assertEqual(producer.load("chat", {})["session"], "run-2")
         self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "chat_resume_failed"]), 1)
 
@@ -380,12 +380,12 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("I could not answer: the run failed. RuntimeError: limit reached", turns[0]["a"])
 
     def test_the_opening_report_is_what_changed_what_is_stuck_the_drift_and_1_question(self):
-        picture = "# Studio\n- ProjectBeam: active\n\n# ProjectBeam\n## Where it stands\n- 7 complete\n## What changed\n- Moth wings locked (`approved/LEDGER.md:30`)\n## Stuck and waiting\n- The rig waits on JP since 2026-11-28\n## Drift from the plan\n- Roadmap says maps first; work is on bugs. I would finish the Moth, then return to maps.\n## In flight\n- lane-k\n\n# frappe-stack\n## Where it stands\n- site up\n## What changed\n\n## Stuck and waiting\n- Issue 1 waits\n\n# Questions for JP\n1. Which place is the game?\n   It decides what I measure.\n2. What have you played?\n"
+        picture = "# Studio\n- Beam: active\n\n# Beam\n## Where it stands\n- 7 complete\n## What changed\n- Moth wings locked (`approved/LEDGER.md:30`)\n## Stuck and waiting\n- The rig waits on JP since 2026-11-28\n## Drift from the plan\n- Roadmap says maps first; work is on bugs. I would finish the Moth, then return to maps.\n## In flight\n- lane-k\n\n# FrappeStack\n## Where it stands\n- site up\n## What changed\n\n## Stuck and waiting\n- Issue 1 waits\n\n# Questions for JP\n1. Which place is the game?\n   It decides what I measure.\n2. What have you played?\n"
         report = producer.opening(picture)
         self.assertEqual(report.split("\n")[0], "# What changed")
-        self.assertIn("## ProjectBeam\n- Moth wings locked (`approved/LEDGER.md:30`)", report)
-        self.assertIn("# Stuck and waiting\n## ProjectBeam\n- The rig waits on JP since 2026-11-28\n## frappe-stack\n- Issue 1 waits", report)
-        self.assertIn("# Drift from the plan\n## ProjectBeam\n- Roadmap says maps first", report)
+        self.assertIn("## Beam\n- Moth wings locked (`approved/LEDGER.md:30`)", report)
+        self.assertIn("# Stuck and waiting\n## Beam\n- The rig waits on JP since 2026-11-28\n## FrappeStack\n- Issue 1 waits", report)
+        self.assertIn("# Drift from the plan\n## Beam\n- Roadmap says maps first", report)
         self.assertNotIn("Which place is the game", report)
         self.assertNotIn("7 complete", report)
         self.assertNotIn("lane-k", report)
@@ -461,7 +461,7 @@ class ProducerCase(unittest.TestCase):
         self.assertTrue(os.path.isdir(options["cwd"]))
         allowed = options["allowed_tools"]
         # The 1 file a run may edit is the decision log of a ruling worktree, to file a ruling JP states (issues 113 and 44); tests/test_tool_guard.py holds every rule to the instructions.
-        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/code-orrery/*-ruling-*/docs/DECISIONS.md)"])
+        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)"])
         self.assertEqual([tool for tool in allowed if tool in ("Bash", "PowerShell")], [])
         # On JP's word a run starts a session, files a ruling through a pull request and cuts a video into stills (issue 113).
         for tool in ("Bash(py -3.13 -m artemis start:*)", "Bash(gh pr " + "create --repo * --base working --head ruling-*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
@@ -550,9 +550,9 @@ class ProducerCase(unittest.TestCase):
         return PICTURE + "\n```needs\n" + json.dumps(list(entries)) + "\n```\n"
 
     def test_a_wake_puts_what_it_needs_to_the_broker_and_keeps_it_out_of_the_picture(self):
-        place = {"key": "ProjectBeam.game place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build", "another", "a fifth"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures", "what I call the build"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which steps are complete"]}
-        idle = {"key": "projectbeam.idle", "question": "Anything else?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": []}
+        place = {"key": "Beam.game place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build", "another", "a fifth"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures", "what I call the build"]}
+        played = {"key": "beam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which steps are complete"]}
+        idle = {"key": "beam.idle", "question": "Anything else?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": []}
         done = producer.wake("events", Runner(self.needs(played, place, idle, dict(place))))
         self.assertEqual((done["kept"], done["asked"]), (True, 2))
         with open(producer.file("picture.md"), encoding="utf-8") as f:
@@ -560,21 +560,21 @@ class ProducerCase(unittest.TestCase):
         self.assertNotIn("needs", picture)
         self.assertTrue(picture.startswith("# Studio"))
         first = producer_store.next_question(producer.store())
-        self.assertEqual((first["fact_key"], first["question"], first["choices"], first["score"]), ("projectbeam.game_place", "Which place holds the game?", ["lane-i", "lane-k", "game-build", "another"], 2))
+        self.assertEqual((first["fact_key"], first["question"], first["choices"], first["score"]), ("beam.game_place", "Which place holds the game?", ["lane-i", "lane-k", "game-build", "another"], 2))
         aside = [entry for entry in producer.journal_tail(3) if entry["kind"] == "wake"][-1]["set_aside"]
-        self.assertEqual([(one["key"], one["why"]) for one in aside], [("projectbeam.idle", "it changes no decision"), ("projectbeam.game_place", "already held or already waiting on JP")])
+        self.assertEqual([(one["key"], one["why"]) for one in aside], [("beam.idle", "it changes no decision"), ("beam.game_place", "already held or already waiting on JP")])
 
     def test_a_session_question_comes_first_and_no_wake_or_release_takes_it_from_jp(self):
         # Issue 51: a working session's question outranks every wake's, survives the focus release, the review and a wake's settling, and stays out of the facts every run reads.
-        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["a", "b", "c"]}
+        place = {"key": "beam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["a", "b", "c"]}
         producer.wake("events", Runner(self.needs(place)))
-        one, answer = producer.ask_jp("abc-123", "studio-policy: #9 A thing", "Retire main?", ["Yes", "No"], wait=False)
+        one, answer = producer.ask_jp("abc-123", "StudioPolicy: #9 A thing", "Retire main?", ["Yes", "No"], wait=False)
         self.assertIsNone(answer)
         first = producer_store.next_question(producer.store())
-        self.assertEqual((first["id"], first["question"], first["choices"], first["why"]), (one, "Retire main?", ["Yes", "No"], "From the session studio-policy: #9 A thing"))
+        self.assertEqual((first["id"], first["question"], first["choices"], first["why"]), (one, "Retire main?", ["Yes", "No"], "From the session StudioPolicy: #9 A thing"))
         key = first["fact_key"]
         self.assertTrue(key.startswith("session.abc_123."))
-        self.assertEqual(producer_store.release(producer.store(), ["ProjectBeam"], producer.stamp()), [])
+        self.assertEqual(producer_store.release(producer.store(), ["Beam"], producer.stamp()), [])
         self.assertEqual(producer_store.settle(producer.store(), [{"key": key, "answer": "Yes", "basis": "row 1"}], producer.stamp()), [])
         self.assertNotIn(key, producer_store.facts_text(producer.store()))
         reviewer = Runner("```settled\n[]\n```")
@@ -606,7 +606,7 @@ class ProducerCase(unittest.TestCase):
         self.assertIsNone(skipped["answer"])
 
     def test_a_question_put_with_no_wait_is_shown_to_the_window_app_and_waited_for_by_id(self):
-        # Issue 55: studio-policy's guard puts a session's question with --no-wait; the window app reads it at /question to tell JP, and the session waits for it by its id with wait-jp.
+        # Issue 55: StudioPolicy's guard puts a session's question with --no-wait; the window app reads it at /question to tell JP, and the session waits for it by its id with wait-jp.
         import contextlib
         import io
         put = io.StringIO()
@@ -632,19 +632,19 @@ class ProducerCase(unittest.TestCase):
         self.assertIsNone(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8")))
 
     def test_an_answer_becomes_a_fact_with_its_source_and_is_never_asked_again(self):
-        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which steps are complete"]}
+        place = {"key": "beam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]}
+        played = {"key": "beam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which steps are complete"]}
         producer.wake("events", Runner(self.needs(place, played)))
         one = producer_store.next_question(producer.store())["id"]
-        self.assertEqual(producer.take_answer(one, " lane-i "), "projectbeam.game_place")
+        self.assertEqual(producer.take_answer(one, " lane-i "), "beam.game_place")
         self.assertIsNone(producer.take_answer(one, "again"))
         [fact] = producer.store().facts()
-        self.assertEqual((fact["key"], fact["value"], fact["state"]), ("projectbeam.game_place", "lane-i", "known"))
+        self.assertEqual((fact["key"], fact["value"], fact["state"]), ("beam.game_place", "lane-i", "known"))
         self.assertIn("JP in the Artemis window, 20", fact["source"])
         other = producer_store.next_question(producer.store())
-        self.assertEqual(other["fact_key"], "projectbeam.played")
+        self.assertEqual(other["fact_key"], "beam.played")
         producer.take_answer(other["id"], "", skip=True)
-        self.assertEqual({fact["key"]: fact["state"] for fact in producer.store().facts()}, {"projectbeam.game_place": "known", "projectbeam.played": "unknown"})
+        self.assertEqual({fact["key"]: fact["state"] for fact in producer.store().facts()}, {"beam.game_place": "known", "beam.played": "unknown"})
         self.assertIsNone(producer_store.next_question(producer.store()))
         runner = Runner(self.needs(place, played))
         self.assertEqual(producer.wake("events", runner)["asked"], 0)
@@ -652,7 +652,7 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("```needs", runner.prompts[0])
         chatting = Runner("Noted.")
         producer.chat("Where is the game?", chatting)
-        self.assertIn('"key": "projectbeam.game_place"', chatting.prompts[0])
+        self.assertIn('"key": "beam.game_place"', chatting.prompts[0])
 
     def test_an_answer_whose_needs_block_does_not_parse_still_keeps_the_picture(self):
         done = producer.wake("events", Runner(PICTURE + "\n```needs\nnot json\n```"))
@@ -660,7 +660,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.split_needs("# Studio\nline"), ("# Studio\nline", []))
 
     def test_the_page_hands_jp_the_brokers_question_and_takes_his_answer(self):
-        producer.wake("events", Runner(self.needs({"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]})))
+        producer.wake("events", Runner(self.needs({"key": "beam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]})))
         base, _ = self.served(Runner())
         asked = self.state(base)["question"]
         self.assertEqual((asked["question"], asked["choices"], asked["waiting"]), ("Which place holds the game?", ["lane-i", "lane-k"], 1))
@@ -669,7 +669,7 @@ class ProducerCase(unittest.TestCase):
                 urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode(body).encode()), timeout=10)
             self.assertEqual(bad.exception.code, 400)
         sent = urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-i"}).encode()), timeout=10)
-        self.assertEqual(sent.read().decode("utf-8"), "Held as projectbeam.game_place.")
+        self.assertEqual(sent.read().decode("utf-8"), "Held as beam.game_place.")
         self.assertIsNone(self.state(base)["question"])
         with self.assertRaises(urllib.error.HTTPError) as gone:
             urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-k"}).encode()), timeout=10)
@@ -816,18 +816,18 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("Events waiting: 1. Today: 0 runs, 0 US dollars. Picture: not written.", producer.status())
 
     def test_a_wake_settles_a_waiting_question_from_the_records_and_stops_asking_it(self):
-        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what I state every stage from"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": ["Nothing"], "why": "No play is on record.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which items I call played"]}
+        place = {"key": "beam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what I state every stage from"]}
+        played = {"key": "beam.played", "question": "What have you played?", "choices": ["Nothing"], "why": "No play is on record.", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which items I call played"]}
         producer.wake("events", Runner(self.needs(place, played)))
         self.assertEqual(len(producer.store().questions("open")), 2)
-        settled = [{"key": "projectbeam.game_place", "answer": "lane-i holds the game.", "basis": "docs/DECISIONS.md:427 and the newest commit of the lanes"},
-                   {"key": "projectbeam.played", "answer": "Nothing.", "basis": ""}, {"key": "projectbeam.unasked", "answer": "x", "basis": "y"}]
+        settled = [{"key": "beam.game_place", "answer": "lane-i holds the game.", "basis": "docs/DECISIONS.md:427 and the newest commit of the lanes"},
+                   {"key": "beam.played", "answer": "Nothing.", "basis": ""}, {"key": "beam.unasked", "answer": "x", "basis": "y"}]
         runner = Runner(PICTURE + "\n```settled\n" + json.dumps(settled) + "\n```\n```needs\n" + json.dumps([place]) + "\n```\n")
         done = producer.wake("events", runner)
         self.assertEqual((done["kept"], done["deduced"], done["asked"]), (True, 1, 0))
         # The reading is held with its basis and marked as the agent's own, the question about JP's own play stays his, and neither block reaches the picture.
-        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["projectbeam.played"])
-        fact = [f for f in producer.store().facts() if f["key"] == "projectbeam.game_place"][0]
+        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["beam.played"])
+        fact = [f for f in producer.store().facts() if f["key"] == "beam.game_place"][0]
         self.assertEqual((fact["value"], fact["state"], fact["source"]), ("lane-i holds the game.", "deduced", "docs/DECISIONS.md:427 and the newest commit of the lanes"))
         self.assertNotIn("```", producer.read_picture())
         self.assertIn("```settled", runner.prompts[0])
@@ -870,9 +870,9 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.measure("Other", main), "")
 
     def test_each_waiting_question_is_checked_against_the_records_once_before_it_reaches_jp(self):
-        screens = {"key": "projectbeam.screen_names", "question": "What are the names of the 13 UI screens?", "choices": ["Not chosen yet"], "why": "The book holds them as 1 item.", "searched": ["the book"], "decisions": ["a stage per screen"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": ["Nothing"], "why": "No play is on record.", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
-        verdict = [{"key": "projectbeam.screen_names", "answer": "StartScreen, BugSelect, HUD and 10 more.", "basis": "docs/DECISIONS.md:214"}, {"key": "projectbeam.played", "answer": "", "basis": "docs/DECISIONS.md and docs/archive: played, playtest"}]
+        screens = {"key": "beam.screen_names", "question": "What are the names of the 13 UI screens?", "choices": ["Not chosen yet"], "why": "The book holds them as 1 item.", "searched": ["the book"], "decisions": ["a stage per screen"]}
+        played = {"key": "beam.played", "question": "What have you played?", "choices": ["Nothing"], "why": "No play is on record.", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
+        verdict = [{"key": "beam.screen_names", "answer": "StartScreen, BugSelect, HUD and 10 more.", "basis": "docs/DECISIONS.md:214"}, {"key": "beam.played", "answer": "", "basis": "docs/DECISIONS.md and docs/archive: played, playtest"}]
 
         class Both(Runner):
             # Answers a wake with the picture and its needs, and the check of the questions with its verdict.
@@ -886,14 +886,14 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("What are the names of the 13 UI screens?", runner.prompts[1])
         self.assertIn("docs/archive", runner.prompts[1])
         # The question the records answer never reaches JP, the one that is his alone does, and the picture the wake wrote stands.
-        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["projectbeam.played"])
-        self.assertEqual(producer_store.next_question(producer.store())["fact_key"], "projectbeam.played")
+        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["beam.played"])
+        self.assertEqual(producer_store.next_question(producer.store())["fact_key"], "beam.played")
         self.assertTrue(producer.read_picture().startswith("# Studio"))
         # A question is checked once: the next wake starts no second check.
         producer.wake("events", runner)
         self.assertEqual(len(runner.prompts), 3)
         # A check that fails leaves the wake done and the questions waiting.
-        producer.store().ask({"fact_key": "projectbeam.languages", "question": "Are the 10 languages decided?", "choices": [], "why": "w", "decisions": ["d"], "score": 1}, "2026-12-03T10:00:00")
+        producer.store().ask({"fact_key": "beam.languages", "question": "Are the 10 languages decided?", "choices": [], "why": "w", "decisions": ["d"], "score": 1}, "2026-12-03T10:00:00")
         failing = Runner(PICTURE)
         calls = []
         def run(prompt, resume=None):
@@ -908,67 +908,67 @@ class ProducerCase(unittest.TestCase):
         old = {"fact_key": "glassspear.cost_view_scope", "question": "Who sees costs?", "choices": [], "why": "w", "decisions": ["d"], "score": 1}
         producer.store().ask(old, "2026-12-03T10:00:00")
         costs = {"key": "glassspear.release_date", "question": "When does it release?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: release"], "decisions": ["what I report"]}
-        played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
+        played = {"key": "beam.played", "question": "What have you played?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
         phone = {"key": "studiooperations.phone_plan", "question": "When is the phone plan due?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: phone"], "decisions": ["what I plan next"]}
         # The studio's repositories come from the installed studio-jobs, whose list grows by release (issue 33), so the expected list is read from the same settings.
         studio = [os.path.basename(one) for one in producer.AUDIT["weekly"]["open_projects"]] + list(producer.AUDIT["routine"]["also_covered"])
-        self.assertTrue({"studio-policy", "studio-operations", "user-folder"} <= set(studio))
-        self.assertEqual(producer.attended(), ["ProjectBeam"] + studio)
+        self.assertTrue({"StudioPolicy", "StudioOperations", "UserFolder"} <= set(studio))
+        self.assertEqual(producer.attended(), ["Beam"] + studio)
         runner = Runner(self.needs(costs, played, phone))
         done = producer.wake("events", runner)
         # The studio's own repositories stay in its attention beside the project in focus.
         self.assertEqual(done["asked"], 2)
         producer.store().close_question([q for q in producer.store().questions("open") if q["fact_key"] == "studiooperations.phone_plan"][0]["id"], "answered", "later", "2026-12-03T10:05:00")
         # The waiting question of the other project is closed before the run, and its new need is set aside.
-        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["projectbeam.played"])
+        self.assertEqual([q["fact_key"] for q in producer.store().questions("open")], ["beam.played"])
         entry = [one for one in producer.journal_tail(3) if one["kind"] == "wake"][-1]
         self.assertEqual(entry["released"], ["glassspear.cost_view_scope"])
         self.assertEqual([(one["key"], one["why"]) for one in entry["set_aside"]], [("glassspear.release_date", "it is about a project outside the focus")])
         self.assertNotIn("Who sees costs?", runner.prompts[0])
-        self.assertIn("Your full attention is on ProjectBeam", runner.prompts[0])
+        self.assertIn("Your full attention is on Beam", runner.prompts[0])
         self.assertIn("# Log of the other projects", runner.prompts[0])
 
     def test_stale_work_and_the_plans_in_progress_are_measured_and_lead_the_report(self):
         moment = datetime.datetime(2026, 12, 3, 16, 0, tzinfo=datetime.timezone.utc)
 
         def gh(*words):
-            if words[:2] == ("pr", "list") and words[3].endswith("/studio-operations"):
+            if words[:2] == ("pr", "list") and words[3].endswith("/StudioOperations"):
                 return [
                     {"number": 22, "title": "Shared processors", "updatedAt": "2026-11-27T01:17:17Z", "isDraft": False, "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
                     {"number": 23, "title": "Opened today", "updatedAt": "2026-12-03T15:00:00Z", "isDraft": False, "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
                     {"number": 24, "title": "Failing", "updatedAt": "2026-11-20T00:00:00Z", "isDraft": False, "statusCheckRollup": [{"conclusion": "FAILURE"}]},
                     {"number": 25, "title": "Draft", "updatedAt": "2026-11-20T00:00:00Z", "isDraft": True, "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
                 ]
-            if words[:2] == ("issue", "list") and words[3].endswith("/ProjectBeam"):
+            if words[:2] == ("issue", "list") and words[3].endswith("/Beam"):
                 return [{"number": 257, "title": "Laptop", "updatedAt": "2026-11-30T00:00:00Z"}, {"number": 258, "title": "Fresh", "updatedAt": "2026-12-03T00:00:00Z"}]
             return []
-        row = "| 2026-12-03 | his words | Stage 1, studio-policy: a check. Stage 2, project-template: another. | IN PROGRESS |"
+        row = "| 2026-12-03 | his words | Stage 1, StudioPolicy: a check. Stage 2, ProjectTemplate: another. | IN PROGRESS |"
 
         def git(folder, *words):
-            return "\n".join(["# Decision log", "| 2026-12-01 | words | Stage 1 of an old plan. | COMPLETE |", row]) if words[:1] == ("show",) and folder.endswith("studio-policy") else ""
+            return "\n".join(["# Decision log", "| 2026-12-01 | words | Stage 1 of an old plan. | COMPLETE |", row]) if words[:1] == ("show",) and folder.endswith("StudioPolicy") else ""
         for name, stub in (("gh_json", gh), ("git_out", git)):
             self.addCleanup(setattr, producer, name, getattr(producer, name))
             setattr(producer, name, stub)
         self.assertEqual(self.real["stale"](moment), [
-            'ProjectBeam: issue 257, "Laptop", is claimed and has not changed for 3 days',
-            'studio-operations: pull request 22, "Shared processors", passed its checks and has not changed for 6 days',
+            'Beam: issue 257, "Laptop", is claimed and has not changed for 3 days',
+            'StudioOperations: pull request 22, "Shared processors", passed its checks and has not changed for 6 days',
         ])
-        self.assertEqual(self.real["plans"](), [("studio-policy", 3, row)])
+        self.assertEqual(self.real["plans"](), [("StudioPolicy", 3, row)])
         producer.stale, producer.plans = lambda moment=None: self.real["stale"](moment), self.real["plans"]
         prompt = producer.wake_prompt("events", [], "")
-        self.assertIn("studio-policy `docs/DECISIONS.md:3`: " + row, prompt)
+        self.assertIn("StudioPolicy `docs/DECISIONS.md:3`: " + row, prompt)
         self.assertIn("Ready to start", prompt)
         # The report opens on the 2 measured sections, ahead of what changed.
-        picture = "# Studio\n- ProjectBeam: active\n\n# Plans\nStage 1: COMPLETE\n\n# Stale\nNothing is stale.\n\n# ProjectBeam\n## What changed\n- A thing.\n"
+        picture = "# Studio\n- Beam: active\n\n# Plans\nStage 1: COMPLETE\n\n# Stale\nNothing is stale.\n\n# Beam\n## What changed\n- A thing.\n"
         report = producer.opening(picture)
         self.assertTrue(report.startswith("# Plans\nStage 1: COMPLETE\n# Stale\nNothing is stale.\n# What changed"), report)
 
 
 class DataFolderCase(unittest.TestCase):
-    # Artemis's data moves from the folder of studio-operations to its own once (JP, 2026-12-04, docs/DECISIONS.md).
+    # Artemis's data moves from the folder of StudioOperations to its own once (JP, 2026-12-04, docs/DECISIONS.md).
     def test_the_old_folder_moves_to_the_new_place_when_only_it_exists(self):
         with tempfile.TemporaryDirectory() as root:
-            old, new = os.path.join(root, "studio-operations", "producer"), os.path.join(root, "Artemis")
+            old, new = os.path.join(root, "StudioOperations", "producer"), os.path.join(root, "Artemis")
             os.makedirs(old)
             with open(os.path.join(old, "coordinator.json"), "w", encoding="utf-8") as handle:
                 handle.write("{}")
@@ -997,7 +997,7 @@ class DataFolderCase(unittest.TestCase):
     def test_loading_the_module_moves_no_folder_and_uses_the_old_one_until_the_service_moves_it(self):
         import subprocess
         with tempfile.TemporaryDirectory() as root:
-            old = os.path.join(root, "OrreriumStudios", "studio-operations", "producer")
+            old = os.path.join(root, "OrreriumStudios", "StudioOperations", "producer")
             os.makedirs(old)
             code = "import sys; sys.path.insert(0, sys.argv[1]); from artemis import producer; print(producer.DATA)"
             seen = subprocess.run([sys.executable, "-c", code, os.path.join(HERE, "..", "src")], capture_output=True, text=True, env=dict(os.environ, LOCALAPPDATA=root))
@@ -1014,7 +1014,7 @@ class DataFolderCase(unittest.TestCase):
 class NoConsoleWindowCase(unittest.TestCase):
     # The service runs windowless under pythonw.exe, so every console program it starts opens a visible window unless it is started with CREATE_NO_WINDOW (Microsoft, Process Creation Flags; issue 107).
     CALLS = ("run", "Popen", "call", "check_call", "check_output")
-    # The call that opens a window on purpose: the window app. studio-operations checks its own jobs.py the same way.
+    # The call that opens a window on purpose: the window app. StudioOperations checks its own jobs.py the same way.
     ON_PURPOSE = {("producer.py", "window")}
 
     def test_every_child_process_in_the_source_starts_with_no_window(self):
