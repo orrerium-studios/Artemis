@@ -176,6 +176,12 @@ class Session:
             self.state = "failed"
             self.step("failed", f"{type(error).__name__}: {error}")
             producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:500]}])
+        finally:
+            # A session that stopped or failed waits for no answer: its open questions leave JP's window (issue 84).
+            if self.state in ("stopped", "failed", "archived"):
+                for one in self.asked:
+                    if producer_store.withdraw(producer.store(), one, f"the session {self.state}", producer.stamp()):
+                        producer.journal([{"at": producer.stamp(), "kind": "question withdrawn", "id": one, "session": self.id}])
 
     async def send(self, text):
         # Sends JP's or Artemis's message to the session as its next turn.

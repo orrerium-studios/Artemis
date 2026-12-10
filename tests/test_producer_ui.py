@@ -103,7 +103,7 @@ class PageCase(unittest.TestCase):
         self.assertNotIn("Where it stands", report)
         asked = self.page.inner_text("#asked")
         self.assertIn("Which place holds the game?", asked)
-        self.assertIn("1 more waiting after this one.", asked)
+        self.assertIn("A question for you, 1 of 2", asked)
         self.assertEqual(self.page.locator("#choices button").all_inner_texts(), ["lane-i", "lane-k", "game-build"])
         self.assertEqual(self.page.evaluate("document.activeElement.id"), "q")
         self.assertEqual(self.errors, [])
@@ -176,6 +176,22 @@ class PageCase(unittest.TestCase):
         facts = {fact["key"]: (fact["value"], fact["state"]) for fact in producer.store().facts()}
         self.assertEqual(facts, {"beam.game_place": ("lane-k", "known"), "beam.played": ("Race on the Workshop map", "known")})
         self.assertIsNone(producer_store.next_question(producer.store()))
+        self.assertEqual(self.errors, [])
+
+    def test_known_bad_every_open_question_is_reachable_and_counted(self):
+        # Known bad: on 2026-12-10 the window showed 1 open question and hid the ones behind it (issue 84).
+        self.assertIn("1 of 2", self.page.inner_text("#asked h2"))
+        self.page.click("#next")
+        self.page.wait_for_function("document.getElementById('asked').innerText.includes('What have you played?')")
+        self.assertIn("2 of 2", self.page.inner_text("#asked h2"))
+        self.page.click("#previous")
+        self.page.wait_for_function("document.getElementById('asked').innerText.includes('Which place holds the game?')")
+        self.page.click("#next")
+        self.page.fill("#words", "Race on the Workshop map")
+        self.page.click("#own button:has-text('Answer')")
+        self.page.wait_for_function("document.getElementById('asked').innerText.includes('Which place holds the game?') && !document.getElementById('next')")
+        facts = {fact["key"]: fact["value"] for fact in producer.store().facts()}
+        self.assertEqual(facts, {"beam.played": "Race on the Workshop map"})
         self.assertEqual(self.errors, [])
 
     def test_the_picture_and_the_activity_views_show_the_whole_picture_and_each_run_with_its_cost(self):

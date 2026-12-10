@@ -589,6 +589,19 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer_store.next_question(producer.store())["id"], one)
         self.assertEqual([entry["kind"] for entry in producer.journal_tail(5)].count("session question"), 1)
 
+    def test_known_bad_a_terminal_sessions_question_nothing_waits_on_is_withdrawn(self):
+        # Known bad: on 2026-12-10 a question whose session no longer waited stayed open and hid the ones behind it (issue 84).
+        moment = producer.now()
+        quiet, _ = producer.ask_jp("s1", "StudioPolicy: #254 Layout", "Stop process 12220?", ["Yes"], wait=False)
+        heard, _ = producer.ask_jp("s2", "Beam: #4 Work", "Ship it?", ["Yes"], wait=False)
+        producer.store().put(f"waiting.{heard}", producer.stamp(moment + datetime.timedelta(seconds=200)))
+        wake = producer.store().ask({"fact_key": "beam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": [], "score": 1}, producer.stamp(moment))
+        later = moment + datetime.timedelta(seconds=producer.CONFIG["question_wait_seconds"] + 100)
+        self.assertEqual(producer.sweep_questions(later), [quiet])
+        self.assertEqual(producer_store.asked(producer.store(), quiet)["status"], "withdrawn")
+        self.assertEqual(sorted(one["id"] for one in producer.store().questions("open")), sorted([heard, wake]))
+        self.assertEqual([one["id"] for one in producer.view()["questions"]], [one["id"] for one in producer_store.ranked(producer.store())])
+
     def test_ask_jp_waits_and_returns_jps_words_from_the_window(self):
         # Issue 51: the command a session runs in the background ends with JP's words once he answers in the window, and the answer adds no fact.
         result = {}

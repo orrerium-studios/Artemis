@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import re
@@ -216,6 +217,34 @@ def submit(store, needs, at, focus=None):
         choices = [str(one).strip() for one in need.get("choices") or [] if str(one).strip()][:MAX_CHOICES]
         asked.append(store.ask({"fact_key": key, "question": str(need["question"]).strip(), "choices": choices, "why": str(need.get("why") or "").strip(), "decisions": decisions, "score": len(decisions)}, at))
     return asked, aside
+
+
+def withdraw(store, one, why, at):
+    # Closes a question its asker no longer waits for, with the reason, so it leaves JP's window (issue 84); False when it was not open.
+    found = asked(store, one)
+    if not found or found["status"] != "open":
+        return False
+    store.close_question(one, "withdrawn", why, at)
+    return True
+
+
+def stale(store, live, seconds, moment):
+    # The open questions of working sessions that nothing waits on: neither a session Artemis runs now nor a `wait-jp` that looked within the seconds (issue 84).
+    found = []
+    for question in store.questions("open"):
+        key = question["fact_key"]
+        if not from_session(key):
+            continue
+        if any(key.startswith(f"{SESSION}{norm_key(one)}.") for one in live):
+            continue
+        last = store.get(f"waiting.{question['id']}", None) or question["created"]
+        try:
+            age = (moment - datetime.datetime.fromisoformat(str(last).replace("Z", "+00:00"))).total_seconds()
+        except ValueError:
+            continue
+        if age > seconds:
+            found.append(question["id"])
+    return found
 
 
 def ranked(store):

@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const plain = text => { const e = document.createElement("span"); e.textContent = text; return e.innerHTML; };
 const send = (path, fields) => fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields || {}) });
-let seen = "", asking = 0, view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "";
+let seen = "", asking = 0, drawn = "", view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "";
 
 function atEnd() {
   const box = $("scroll");
@@ -15,15 +15,22 @@ function toEnd() {
   box.scrollTop = box.scrollHeight;
 }
 
-function drawQuestion(q) {
-  if ((q ? q.id : 0) === asking) return;
+function drawQuestion(list) {
+  // Every open question is reachable: the card shows 1 of them, the one shown stays while it is open, and Previous and Next move through the rest (issue 84).
+  list = list || [];
+  const at = Math.max(0, list.findIndex(one => one.id === asking));
+  const q = list[at];
+  const key = list.map(one => one.id).join(",") + "|" + (q ? q.id : 0);
+  if (key === drawn) return;
+  drawn = key;
   asking = q ? q.id : 0;
   const box = $("asked");
   box.hidden = !q;
   if (!q) { box.innerHTML = ""; return; }
-  box.innerHTML = "<h2>A question for you</h2><p>" + plain(q.question) + "</p>" + (q.why ? '<p class="wait">' + plain(q.why) + "</p>" : "") +
+  const count = list.length > 1 ? ", " + (at + 1) + " of " + list.length : "";
+  box.innerHTML = "<h2>A question for you" + count + "</h2><p>" + plain(q.question) + "</p>" + (q.why ? '<p class="wait">' + plain(q.why) + "</p>" : "") +
     '<p id="choices"></p><form id="own"><label class="hide" for="words">Your answer in your own words</label><textarea id="words" placeholder="Or answer in your own words."></textarea><button>Answer</button><button type="button" class="plain" id="skip">Skip</button></form>' +
-    (q.waiting > 1 ? '<p class="wait">' + (q.waiting - 1) + " more waiting after this one.</p>" : "");
+    (list.length > 1 ? '<p><button type="button" class="plain" id="previous">Previous</button><button type="button" class="plain" id="next">Next</button></p>' : "");
   const answer = (words, skip) => send("/answer", skip ? { id: q.id, skip: 1 } : { id: q.id, words }).then(load);
   for (const choice of q.choices) {
     const b = document.createElement("button");
@@ -33,6 +40,11 @@ function drawQuestion(q) {
   }
   $("own").addEventListener("submit", event => { event.preventDefault(); const words = $("words").value.trim(); if (words) answer(words); });
   $("skip").addEventListener("click", () => answer("", true));
+  const move = step => { asking = list[(at + step + list.length) % list.length].id; drawn = ""; drawQuestion(list); };
+  if (list.length > 1) {
+    $("previous").addEventListener("click", () => move(-1));
+    $("next").addEventListener("click", () => move(1));
+  }
 }
 
 async function load() {
@@ -44,7 +56,7 @@ async function load() {
   $("meta").textContent = s.meta;
   $("opening").innerHTML = s.opening;
   $("picture-body").innerHTML = s.picture || "<p>The picture is not written yet.</p>";
-  drawQuestion(s.question);
+  drawQuestion(s.questions || (s.question ? [s.question] : []));
   $("log").innerHTML = s.turns.map(t => '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>").join("") +
     (s.working ? '<div class="q">' + s.working + '</div><div class="a wait" id="writing">' + (s.partial || "Reading the records.") + "</div>" : "");
   $("send").disabled = !!s.working;
