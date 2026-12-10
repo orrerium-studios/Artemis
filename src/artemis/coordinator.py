@@ -93,6 +93,16 @@ def project_name(slug):
     raise RuntimeError(f"{slug} has no entry in {SPEC['titles']}, so no session of it can be titled (C129)")
 
 
+def check_title(slug, issues, text):
+    # Raises ValueError unless the text is a title C129 sets for a session of this repository: `<Project>: #<issue> <issue title>` naming 1 of its issues, or `<Project>: Milestone <number> <milestone title>` (issue 3).
+    name = project_name(slug) if slug else None
+    found = re.fullmatch(r"(.+?): (?:#(\d+)|Milestone \d+) \S.*", text or "")
+    if not found or (name and found.group(1) != name):
+        raise ValueError(f"A session title is `{name or '<Project>'}: #<issue> <issue title>` or `{name or '<Project>'}: Milestone <number> <milestone title>` (C129).")
+    if found.group(2) and issues and int(found.group(2)) not in issues:
+        raise ValueError(f"The title names #{found.group(2)}, which is not an issue of this session ({', '.join('#' + str(n) for n in issues)}; C129).")
+
+
 def next_group(lines):
     # The issues `open_steps.py next` prints as the next group, as (number, title), from its lines; none when it printed `next: none`.
     if not lines or not lines[0].startswith("next: #"):

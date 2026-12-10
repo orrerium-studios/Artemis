@@ -81,6 +81,10 @@ NAMED = [
     ("PowerShell", {"command": "py -3.13 -m studio_jobs record"}),
     ("PowerShell", {"command": "py -3.13 -m studio_jobs book Beam"}),
     ("PowerShell", {"command": "py -3.13 -m artemis start orrerium-studios/artemis 44"}),
+    # The sessions Artemis runs, read and managed on JP's word (issue 3).
+    bash("py -3.13 -m artemis session list"),
+    bash('py -3.13 -m artemis session rename 0b1c "Artemis: #3 A full assistant"'),
+    ("PowerShell", {"command": "py -3.13 -m artemis session stop 0b1c"}),
     bash('ffprobe "D:/drops/clip.mp4"'),
     bash('ffmpeg -i "D:/drops/clip.mp4" -vf fps=1/5 -frames:v 12 "clip-%03d.png"'),
     ("Edit", {"file_path": "C:\\Users\\jp\\Orrery\\Worktrees\\ArtemisRuling20261209Scope\\docs\\DECISIONS.md", "old_string": "a", "new_string": "b"}),
@@ -174,7 +178,7 @@ class ToolGuardTest(unittest.TestCase):
     def test_each_rule_is_a_form_the_instructions_name(self):
         # A rule no named form uses is a permission the instructions never give: each rule of a command or an edit is matched by at least 1 named form.
         for rule in RULES:
-            if rule.split("(")[0] in ("Read", "Grep", "Glob"):
+            if rule.split("(")[0] in ("Read", "Grep", "Glob", "WebSearch", "WebFetch"):
                 continue
             with self.subTest(rule=rule):
                 self.assertTrue(any(rule_matches(rule, tool, given) for tool, given in NAMED))
@@ -190,6 +194,22 @@ class ToolGuardTest(unittest.TestCase):
         self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "deny"))
         self.assertIn("`git reset` is not 1 of the forms", out["permissionDecisionReason"])
         self.assertEqual(asyncio.run(tool_guard.hook({"tool_name": "Read", "tool_input": {"file_path": "C:/x"}}, "t2", None)), {})
+
+    def test_known_bad_in_jps_conversation_a_call_outside_the_forms_is_asked_not_denied(self):
+        # Before issue 3 the guard denied every call outside its forms in every run, so JP could not approve one; in his conversation it now asks, and the permission callback puts the call to him.
+        asked = asyncio.run(tool_guard.ask_hook({"tool_name": "Bash", "tool_input": {"command": "git -C x reset --hard"}}, "t1", None))
+        out = asked["hookSpecificOutput"]
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "ask"))
+        self.assertIn("`git reset` is not 1 of the forms", out["permissionDecisionReason"])
+        self.assertEqual(asyncio.run(tool_guard.ask_hook({"tool_name": "Bash", "tool_input": {"command": "py -3.13 -m artemis session list"}}, "t2", None)), {})
+        # Unattended runs still refuse it whole.
+        self.assertEqual(asyncio.run(tool_guard.hook({"tool_name": "Bash", "tool_input": {"command": "del x"}}, "t3", None))["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_web_search_is_allowed_as_a_whole_tool_and_nothing_else_new_is(self):
+        # WebSearch and WebFetch are whole tools of the list, bounded by the instructions (issue 3; C29).
+        for tool in ("WebSearch", "WebFetch"):
+            self.assertIn(tool, RULES)
+        self.assertEqual([rule for rule in RULES if "(" not in rule], ["Read", "Grep", "Glob", "WebSearch", "WebFetch"])
 
     def test_the_hook_reads_the_roots_from_the_settings(self):
         home = os.path.expanduser("~")

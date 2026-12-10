@@ -43,6 +43,35 @@ class Agent:
         return {"text": "Aimia stands at **step 2**, her master locked (`approved/LEDGER.md:11`).\n\n| Bug | Step |\n|---|---|\n| Aimia | 2 |", "cost_usd": 0.5, "usage": {"input_tokens": 10}, "turns": 2, "session": "run-1"}
 
 
+class ResultMessage:
+    def __init__(self, result="Done."):
+        self.result, self.total_cost_usd = result, 0.0
+
+
+class Client:
+    # Stands in for the SDK's client of 1 session: each message ends a turn at once.
+    def __init__(self):
+        self.turns, self.stopped = None, False
+
+    async def connect(self):
+        import asyncio
+        self.turns = asyncio.Queue()
+
+    async def query(self, prompt):
+        await self.turns.put(prompt)
+
+    async def receive_messages(self):
+        while True:
+            await self.turns.get()
+            yield ResultMessage()
+
+    async def interrupt(self):
+        self.stopped = True
+
+    async def disconnect(self):
+        pass
+
+
 def accepts(port, limit=20):
     # Waits until the server on the port the test bound accepts a connection, so the page is never opened before uvicorn listens (issue 72).
     deadline = time.monotonic() + limit
@@ -228,6 +257,47 @@ class PageCase(unittest.TestCase):
         self.assertEqual(sent.value.status, 400)
         self.page.wait_for_function("document.getElementById('saved').innerText.includes('cannot')")
         self.assertEqual(producer.settings()["model"], "a-model-of-its-own")
+        self.assertEqual(self.errors, [])
+
+    def running(self):
+        # A session Artemis runs, with its ledger entry, for the Sessions view.
+        import types
+        from artemis import coordinator, sessions
+        for owner, name, value in ((producer, "sdk", lambda: types.SimpleNamespace()), (coordinator, "project_name", lambda slug: "Artemis")):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+        held = coordinator.read_ledger()
+        held["started"].append({"session_id": "s-3", "repo": "o/r", "issues": [3], "title": "Artemis: #3 A full assistant", "folder": "C:/w", "branch": "group-3", "sdk": True, "state": "running"})
+        coordinator.write_ledger(held)
+        running = sessions.Sessions(client_factory=lambda session: Client())
+        self.addCleanup(running.close)
+        self.addCleanup(setattr, sessions, "RUNNING", sessions.RUNNING)
+        sessions.RUNNING = running
+        running.open("C:/w", "Artemis: #3 A full assistant", session_id="s-3", prompt="Go.")
+        deadline = time.monotonic() + 5
+        while running.live["s-3"].state != "idle" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return running
+
+    def test_jp_renames_and_archives_a_session_from_the_sessions_view(self):
+        # Issue 3: each session's card takes a new title, refused with its reason when C129 does not set it, and an archive.
+        running = self.running()
+        self.page.click("nav button:has-text('Sessions')")
+        self.page.wait_for_selector("#sessions-body article .archive")
+        self.assertIn("idle", self.page.inner_text("#sessions-body article"))
+        self.page.fill("#r-s-3", "A title of my own")
+        self.page.click("#sessions-body .rename button")
+        self.page.wait_for_function("document.querySelector('#sessions-body .rename [role=status]').innerText.includes('C129')")
+        self.assertEqual(running.live["s-3"].name, "Artemis: #3 A full assistant")
+        self.page.fill("#r-s-3", "Artemis: #3 Manage sessions")
+        self.page.click("#sessions-body .rename button")
+        self.page.wait_for_function("document.querySelector('#sessions-body h2').innerText === 'Artemis: #3 Manage sessions'")
+        for width, height in SIZES[:2]:
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.assertEqual(self.violations(), [], width)
+        self.page.click("#sessions-body .archive")
+        self.page.wait_for_function("document.querySelector('#sessions-body article .wait').innerText.startsWith('archived')")
+        self.assertEqual(running.live["s-3"].held_as, "archived")
         self.assertEqual(self.errors, [])
 
     def test_every_view_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):
