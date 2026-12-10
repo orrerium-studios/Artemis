@@ -1,8 +1,10 @@
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 from axe_playwright_python.sync_playwright import Axe
@@ -42,6 +44,19 @@ class Agent:
         return {"text": "Aimia stands at **step 2**, her master locked (`approved/LEDGER.md:11`).\n\n| Bug | Step |\n|---|---|\n| Aimia | 2 |", "cost_usd": 0.5, "usage": {"input_tokens": 10}, "turns": 2, "session": "run-1"}
 
 
+def accepts(port, limit=20):
+    # Waits until the server on the port the test bound accepts a connection, so the page is never opened before uvicorn listens (issue 72).
+    deadline = time.monotonic() + limit
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
 class PageCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -67,6 +82,7 @@ class PageCase(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        accepts(server.server_address[1])
         self.base = f"http://127.0.0.1:{server.server_address[1]}/"
         self.page = self.browser.new_page(viewport={"width": 1100, "height": 860})
         self.addCleanup(self.page.close)
