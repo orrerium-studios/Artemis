@@ -243,19 +243,23 @@ def open_and_start(slug, issue_title, body, opener=None, steps=None):
 
 
 def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
-    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", no group of the repository may be in progress (C27), and the session claims them at once from its worktree (C28), as the next group's session does.
+    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82), and the session claims them at once from its worktree (C28), as the next group's session does.
     from studio_jobs import jobs
     found = (steps or jobs.open_steps)(slug)
-    if found.get("error") or found.get("progress"):
-        raise RuntimeError(f"Not started: {found.get('error') or 'a group of ' + slug + ' is in progress'}, and 1 group is in progress per repository (C27).")
-    issues = []
+    if found.get("error"):
+        raise RuntimeError(f"Not started: {found['error']}.")
+    issues, all_found = [], True
     for number in numbers:
         held = (viewer or (lambda n: producer.gh_json("issue", "view", str(n), "--repo", slug, "--json", "number,title,state,labels")))(number)
         if not isinstance(held, dict) or held.get("state") != "OPEN":
             raise RuntimeError(f"Not started: #{number} of {slug} is not an open issue.")
-        if "do" not in [label.get("name", "").lower() for label in held.get("labels", [])]:
+        labels = [label.get("name", "").lower() for label in held.get("labels", [])]
+        if "do" not in labels:
             raise RuntimeError(f"Not started: #{number} of {slug} is not decided \"do\" (C130).")
+        all_found = all_found and "found" in labels
         issues.append((number, held["title"]))
+    if found.get("progress") and not all_found:
+        raise RuntimeError(f"Not started: a group of {slug} is in progress, and 1 group is in progress per repository unless every issue named carries the label found (C27, C28).")
     title(slug, issues)  # A repository with no name in the session titles list stops here, before anything changes (C129).
     entry = start(repository_of(slug), slug, issues, opener)
     producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])

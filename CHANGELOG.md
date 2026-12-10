@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-09: `py -3.13 -m artemis start <owner>/<name> #<number>` starts the session for issues that all carry the label `found` while another group of the repository is in progress, as `open_steps.py claim` allows (C28); it refused them, so a handed-off issue could not start in the window while a group was in progress (issue 82).
+
 ## [1.3.0] - 2026-12-09
 
 ### Added
