@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -14,6 +15,21 @@ from artemis import knowledge, producer, review
 from studio_jobs import jobs
 
 RULING = '| 2026-12-10 | Asked whether a release waits for an approval: "No approval per release, the required checks decide it" | Releases ship on passing checks. | COMPLETE |'
+# The stand-in model's meanings: words of 1 group share a meaning, so a question and a record can match with no word in common.
+CONCEPTS = [("launch", "release", "releases", "ship"), ("sign", "approval", "approve")]
+
+
+def meanings(texts, query):
+    # 1 unit vector per text, with 1 dimension per group of words it holds; a text with none has no meaning, which no floor keeps.
+    out = []
+    for text in texts:
+        words = set(re.findall(r"[a-z]+", text.lower()))
+        vec = [1.0 if words & set(group) else 0.0 for group in CONCEPTS]
+        norm = sum(v * v for v in vec) ** 0.5
+        out.append([v / norm for v in vec] if norm else vec)
+    return out
+
+
 RULE = "- A release is a tag on `working` that `ship.yml` cuts, with its version, from each merge whose required checks passed: no release branch, no second CI run and no approval per release (C13)"
 
 
@@ -28,6 +44,7 @@ class Case(unittest.TestCase):
         self.write("TOOL.md", "# Rules\n\nEvery level loads in under 3 seconds.\n")
         self.write("DEFINITION_OF_DONE.md", "# Done\n\nA level is done when its lightmaps are built and its tests pass on GitHub.\n")
         self.patch(knowledge, "managed_rules", lambda: [("studio policy", "rule", "C13", RULE)])
+        self.patch(knowledge, "EMBED", meanings)
         self.patch(jobs, "routine_repositories", lambda repos=None: [self.repo])
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
         self.issues = lambda slug, name: [(knowledge.domains(name, "ERPNext budget against actual."), "issue", f"{slug}#5", "The budget report is late (open)\nERPNext budget against actual.")]
@@ -50,6 +67,43 @@ class IndexCase(Case):
         self.assertEqual([hit["ref"] for hit in knowledge.search("lightmaps", kinds=("record",))], ["Beam DEFINITION_OF_DONE.md:3"])
         self.assertEqual([hit["ref"] for hit in knowledge.search("budget", domain="finance")], ["orrerium-studios/Beam#5"])
         self.assertEqual(knowledge.search("lightmaps", kinds=("ruling",)), [])
+
+    def test_known_bad_a_question_that_shares_no_word_with_its_ruling_finds_it_by_meaning(self):
+        # Issue 75: until 2026-12-10 the index searched by keyword only, so this question found nothing; JP chose local embeddings (docs/DECISIONS.md:34).
+        question = "Does a launch need sign-off?"
+        self.assertEqual({hit["ref"] for hit in knowledge.search(question)}, {"Beam docs/DECISIONS.md:5", "C13"})
+        self.assertEqual([hit["ref"] for hit in knowledge.search(question, kinds=("ruling",))], ["Beam docs/DECISIONS.md:5"])
+        self.assertEqual(knowledge.search(question, domain="finance"), [])
+
+    def test_with_no_model_the_search_keeps_to_keywords(self):
+        self.patch(knowledge, "EMBED", lambda texts, query: None)
+        knowledge.build(issues=self.issues)
+        self.assertEqual(knowledge.search("Does a launch need sign-off?"), [])
+        self.assertIn("C13", [hit["ref"] for hit in knowledge.search("approval per release")])
+
+    def test_rankings_are_fused_by_reciprocal_rank(self):
+        # An entry both rankings hold comes first; ties keep the order they were met in.
+        self.assertEqual(knowledge.fuse([[1, 2, 3], [3, 4]], 10), [3, 1, 2, 4])
+        self.assertEqual(knowledge.fuse([[1, 2, 3], [3, 4]], 2), [3, 1])
+
+    def test_known_bad_records_are_read_from_working_not_from_a_checkout_left_on_an_old_commit(self):
+        # Issue 75: on 2026-12-10 the Artemis checkout sat on its first commit with 1 decision row, so its rulings on origin/working were never indexed.
+        import subprocess
+        def run(*args, given=None):
+            # Bytes in, so Windows does not turn the tree listing's line ends into a file name ending in a carriage return.
+            return subprocess.run(["git", "-C", self.repo, *args], input=given.encode("utf-8") if given else None, capture_output=True, check=True).stdout.decode("utf-8").strip()
+        run("init", "--quiet")
+        held = "# Decision log\n\n| Date | Words | Ruling | Status |\n|---|---|---|---|\n" + RULING + "\n"
+        blob = run("hash-object", "-w", "--stdin", given=held)
+        docs = run("mktree", given=f"100644 blob {blob}\tDECISIONS.md\n")
+        tree = run("mktree", given=f"040000 tree {docs}\tdocs\n")
+        commit = run("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit-tree", tree, "-m", "Records on working")
+        run("update-ref", "refs/remotes/origin/working", commit)
+        self.write("docs/DECISIONS.md", "# Decision log\n")
+        knowledge.build(issues=self.issues)
+        self.assertEqual([hit["ref"] for hit in knowledge.search("approval per release", kinds=("ruling",))], ["Beam docs/DECISIONS.md:5"])
+        self.assertEqual(knowledge.current_text("Beam docs/DECISIONS.md:5", repos=[self.repo]), RULING)
+        self.assertEqual(knowledge.search("lightmaps", kinds=("record",)), [])
 
     def test_a_rebuild_replaces_the_whole_index(self):
         self.write("docs/DECISIONS.md", "# Decision log\n")
