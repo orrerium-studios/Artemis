@@ -4,8 +4,10 @@
 # back to that session (human-in-the-loop approval through the permission callback; orchestrator-workers, "Building effective agents").
 # The sessions run in 1 event loop on a thread of their own, so the service's page and its wakes go on while a session waits for JP.
 import asyncio
+import datetime
 import json
 import os
+import re
 import threading
 import uuid
 
@@ -34,9 +36,9 @@ def allowed(words):
 
 class Session:
     # 1 working session: its issue, its folder, its state, the steps it took and the SDK client that runs it.
-    def __init__(self, keeper, name, folder, session_id, slug=None, issues=None):
+    def __init__(self, keeper, name, folder, session_id, slug=None, issues=None, resume=False):
         self.keeper, self.name, self.folder, self.id = keeper, name, folder, session_id
-        self.slug, self.issues = slug, list(issues or [])
+        self.slug, self.issues, self.resume = slug, list(issues or []), resume
         self.state, self.steps, self.client, self.asked = "starting", [], None, []
         self.record = os.path.join(producer.file("sessions"), f"{session_id}.jsonl")
         os.makedirs(os.path.dirname(self.record), exist_ok=True)
@@ -69,6 +71,10 @@ class Session:
     async def permission(self, tool, data, context):
         # The SDK's permission callback: every question and every permission request of this session waits here for JP's answer in the window.
         types = producer.sdk()
+        if tool != "AskUserQuestion" and signoff() == "auto":
+            # A call the studio guard let through runs without asking: its refusals already stopped every call they cover, and in sign-off mode auto no call waits for JP (C100; JP, 2026-12-10, docs/DECISIONS.md, unattended permissions).
+            self.step("allowed", f"{tool}: {detail(tool, data)}", by="guard")
+            return types.PermissionResultAllow(updated_input=data)
         before, self.state = self.state, "waiting on JP"
         try:
             if tool == "AskUserQuestion":
@@ -106,15 +112,22 @@ class Session:
                     self.step("tool", f"{block.name}: {detail(block.name, getattr(block, 'input', {}) or {})}")
         elif kind == "ResultMessage":
             self.state = "idle"
-            self.step("turn ended", getattr(message, "result", "") or "", cost_usd=getattr(message, "total_cost_usd", None))
+            result = getattr(message, "result", "") or ""
+            self.step("turn ended", result, cost_usd=getattr(message, "total_cost_usd", None))
+            if getattr(message, "is_error", False) and USAGE_LIMIT.search(result):
+                # The plan's usage limit ended the turn: the supervisor halves its limit and holds every start until the reset (issue 88).
+                self.keeper.hit_limit(result)
             producer.journal([{"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}])
 
     def options(self, kit):
         # The session's options: its own folder, the settings and hooks of the user, the project and the PC, as a session JP starts has them, and this permission callback. It runs under the id Artemis recorded, so StudioPolicy's guard can match its mark to its id and to Artemis's ledger.
         hold = {"PreToolUse": [kit.HookMatcher(matcher=None, hooks=[self.keep_open])]}
+        # A session a restart ended resumes its own conversation under the same id (T2); a new one starts under the id Artemis recorded.
+        more = {"resume": self.id} if self.resume else {}
+        named = {"name": self.name} if self.resume else {"name": self.name, "session-id": self.id}
         return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
             cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],
-            env={MARK: self.id}, extra_args={"name": self.name, "session-id": self.id},
+            env={MARK: self.id}, extra_args=named, **more,
         )
 
     async def keep_open(self, data, tool_use_id, context):
@@ -166,21 +179,40 @@ class Sessions:
     def __init__(self, client_factory=None):
         self.loop = asyncio.new_event_loop()
         self.live, self.tasks, self.factory = {}, {}, client_factory
+        self.limited = None
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True, name="artemis-sessions")
         self.thread.start()
 
-    def open(self, folder, name, session_id=None, prompt="", slug=None, issues=None):
+    def hit_limit(self, text):
+        # Records that the plan's usage limit ended a session's turn, with the reset time its message names, for the supervisor's next pass.
+        self.limited = {"at": producer.stamp(), "reset": reset_time(text)}
+        producer.journal([{"at": producer.stamp(), "kind": "usage limit", "text": text[:300]}])
+
+    def limit_hit(self):
+        # Whether the plan's usage limit ended a turn since the last pass, and its reset, or None; each hit is counted once.
+        hit, self.limited = self.limited, None
+        return (True, hit["reset"]) if hit else (False, None)
+
+    def resume(self, entry):
+        # Resumes 1 session the ledger records, under its own id, in its own folder, after a restart ended its program (T2).
+        prompt = (
+            "Artemis resumed this session after the PC or its service restarted. Read `git status` and your pull request, then carry on with "
+            f"{', '.join('#' + str(n) for n in entry['issues'])} of {entry['repo']} until its pull request merges or it is blocked."
+        )
+        return self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
+
+    def open(self, folder, name, session_id=None, prompt="", slug=None, issues=None, resume=False):
         # Opens 1 session; the coordinator calls this in place of a terminal tab (its opener), with the folder, the title, the id and the first message.
         if session_id and not slug:
             # The coordinator records each session it starts, with its repository and issues, before it opens it.
             from artemis import coordinator
             entry = next((one for one in coordinator.read_ledger()["started"] if one.get("session_id") == session_id), {})
             slug, issues = entry.get("repo"), entry.get("issues")
-        session = Session(self, name, folder, session_id or str(uuid.uuid4()), slug, issues)
+        session = Session(self, name, folder, session_id or str(uuid.uuid4()), slug, issues, resume)
         self.live[session.id] = session
         client = self.factory(session) if self.factory else None
         self.tasks[session.id] = asyncio.run_coroutine_threadsafe(session.run(prompt, client), self.loop)
-        producer.journal([{"at": producer.stamp(), "kind": "session started", "session": session.id, "title": name, "folder": folder}])
+        producer.journal([{"at": producer.stamp(), "kind": "session resumed" if resume else "session started", "session": session.id, "title": name, "folder": folder}])
         return session.id
 
     def send(self, session_id, text, timeout=30):
@@ -235,6 +267,40 @@ class Sessions:
             producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": session.id, "title": session.name, "repo": session.slug, "issues": session.issues}])
             done.append(session.id)
         return done
+
+
+# The words of a turn the plan's usage limit ended, and the reset time such a message names, as "resets 3am" or "reset at 3:30 pm".
+USAGE_LIMIT = re.compile(r"usage limit|rate limit|limit (reached|will reset)|resets? (at )?\d", re.I)
+RESET = re.compile(r"resets? (?:at )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", re.I)
+
+
+def reset_time(text):
+    # The next moment the plan's usage limit resets, as the message names it in this PC's local time, or None when it names none.
+    found = RESET.search(text or "")
+    if not found:
+        return None
+    hour, minute, half = int(found.group(1)), int(found.group(2) or 0), (found.group(3) or "").lower()
+    if half == "pm" and hour < 12:
+        hour += 12
+    if half == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59:
+        return None
+    local = datetime.datetime.now().astimezone()
+    moment = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if moment <= local:
+        moment += datetime.timedelta(days=1)
+    return moment.astimezone(datetime.timezone.utc)
+
+
+def signoff():
+    # The studio's sign-off mode, from hooks/signoff.txt beside the guard (C100): "auto", "prompt" or "block"; "prompt" when it cannot be read, so a call waits for JP.
+    from studio_jobs import jobs
+    try:
+        with open(os.path.join(os.path.dirname(jobs.HOOKS), "hooks", "signoff.txt"), encoding="utf-8") as f:
+            return f.read().strip().lower() or "prompt"
+    except OSError:
+        return "prompt"
 
 
 def issue_closed(slug, number):

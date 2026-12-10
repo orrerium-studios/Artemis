@@ -71,7 +71,8 @@ class Client:
         pass
 
 
-class SessionsCase(unittest.TestCase):
+class Base(unittest.TestCase):
+    # The data folder, the stand-in SDK and the helpers every case of the sessions shares.
     def setUp(self):
         self.root = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(setattr, producer, "DATA", producer.DATA)
@@ -81,6 +82,10 @@ class SessionsCase(unittest.TestCase):
             self.addCleanup(setattr, producer, name, getattr(producer, name))
             setattr(producer, name, stand_in)
         self.clients = []
+        # These cases take the studio's sign-off mode as prompt, so a request waits for JP; AutoCase takes it as auto.
+        self.addCleanup(setattr, sessions, "signoff", sessions.signoff)
+        sessions.signoff = lambda: self.mode
+        self.mode = "prompt"
 
     def start(self, requests, prompt="Work on issue 7."):
         def factory(session):
@@ -110,6 +115,7 @@ class SessionsCase(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"the session is {running.live[one].state}, not {state}")
 
+class SessionsCase(Base):
     def test_a_permission_request_reaches_the_window_within_1_second_and_jp_allows_it(self):
         running, one = self.start([("Bash", {"command": "git push -u origin sessions-7"}, "run git push")])
         found, seconds = self.open_question()
@@ -248,6 +254,50 @@ class SessionsCase(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as bad:
             post("/sessions/start", slug="not a repo", issues="#7")
         self.assertEqual(bad.exception.code, 400)
+
+
+class AutoCase(Base):
+    def test_in_sign_off_mode_auto_a_call_the_guard_let_through_runs_without_asking(self):
+        # JP, 2026-12-10, docs/DECISIONS.md, unattended permissions: the guard's refusals stay refusals and no other call waits for him.
+        self.mode = "auto"
+        running, one = self.start([("Bash", {"command": "git push -u origin sessions-7"}, "run git push")])
+        self.settled(running, one)
+        self.assertIsInstance(self.clients[0].results[0], Allow)
+        self.assertIsNone(producer_store.next_question(producer.store()))
+        self.assertEqual([step["kind"] for step in running.live[one].steps], ["started", "allowed", "turn ended"])
+
+    def test_in_sign_off_mode_auto_a_question_still_reaches_jp(self):
+        self.mode = "auto"
+        running, one = self.start([("AskUserQuestion", {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}, "")])
+        found, _ = self.open_question()
+        self.assertEqual(found["question"], "Ship it?")
+
+
+class ResumeCase(Base):
+    def test_a_resumed_session_reopens_its_own_conversation_and_a_new_one_takes_its_recorded_id(self):
+        running = sessions.Sessions(client_factory=lambda session: None)
+        self.addCleanup(running.close)
+        kit = producer.sdk()
+        fresh = sessions.Session(running, "Beam: #4 Work", self.root, "id-4", "orrerium-studios/Beam", [4])
+        again = sessions.Session(running, "Beam: #4 Work", self.root, "id-4", "orrerium-studios/Beam", [4], resume=True)
+        self.assertEqual(fresh.options(kit).given["extra_args"], {"name": "Beam: #4 Work", "session-id": "id-4"})
+        self.assertNotIn("resume", fresh.options(kit).given)
+        self.assertEqual(again.options(kit).given["resume"], "id-4")
+        self.assertEqual(again.options(kit).given["extra_args"], {"name": "Beam: #4 Work"})
+
+    def test_a_turn_the_usage_limit_ended_is_counted_once_with_its_reset(self):
+        running = sessions.Sessions(client_factory=lambda session: None)
+        self.addCleanup(running.close)
+        session = sessions.Session(running, "Beam: #4 Work", self.root, "id-4")
+        message = ResultMessage("You've hit your usage limit. Your limit resets 3am.")
+        message.is_error = True
+        asyncio.run(session.seen(message))
+        hit, reset = running.limit_hit()
+        self.assertTrue(hit)
+        self.assertEqual(reset.astimezone().hour, 3)
+        self.assertEqual(running.limit_hit(), (False, None))
+        asyncio.run(session.seen(ResultMessage("Done.")))
+        self.assertEqual(running.limit_hit(), (False, None))
 
 
 if __name__ == "__main__":
