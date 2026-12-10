@@ -54,7 +54,7 @@ class Case(unittest.TestCase):
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
         self.patch(supervisor, "started_elsewhere", lambda: set())
         # No test pass builds a real knowledge index, which reads GitHub.
-        self.patch(knowledge, "start_if_missing", lambda: None)
+        self.patch(knowledge, "start_if_due", lambda: None)
         # No test pass starts a real night of forward planning.
         self.patch(planner, "start_if_due", lambda moment=None: None)
         self.awake = []

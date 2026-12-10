@@ -792,7 +792,7 @@ def status():
 
 def said(one, answer):
     # The line a session reads when JP has answered its question, or skipped it.
-    return f"JP answered question {one}: {answer}" if answer is not None else f"JP skipped question {one}; work without it."
+    return f"JP answered question {one}: {answer}\n{producer_store.FILE_RULING}" if answer is not None else f"JP skipped question {one}; work without it."
 
 
 def through_service(path, fields, timeout=180):

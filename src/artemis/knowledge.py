@@ -1,7 +1,8 @@
 # Artemis's knowledge index (docs/PLAN.md, part 4; issue 75): every active project's decision log rows, the studio's managed rules by control,
 # each project's rules file and docs, and its issues, held in SQLite FTS5 with each entry's meaning as a vector from a local model, searched by
 # keyword and by meaning fused by rank, filtered by domain and kind (ISO 30401:2018; hybrid retrieval as in Lewis et al., 2020). The records stay the source of truth: the index holds only what is rebuilt from them, each entry naming the
-# file and line or the issue it came from (C78). It is rebuilt whole each night, and at the service's start when it is missing.
+# file and line or the issue it came from (C78). It is rebuilt whole each night, and at the service's start when it is missing, and each build
+# names on each of JP's window answers the decision log row that files it as a ruling (C121).
 import json
 import os
 import re
@@ -184,15 +185,27 @@ def build(repos=None, issues=None):
     return counts
 
 
-def start_if_missing():
-    # Builds the index on a thread of its own when the service finds none, so the supervisor's passes go on meanwhile.
-    if os.path.exists(path()) or BUILDING.locked():
+def due(moment=None):
+    # Whether the index is due a rebuild: there is none, or none was built since the nightly hour last came (docs/PLAN.md, part 4: rebuilt nightly).
+    if not os.path.exists(path()):
+        return True
+    import datetime
+    from artemis import planner
+    built = datetime.datetime.fromtimestamp(os.path.getmtime(path())).astimezone().isoformat()
+    return planner.due({"planned": built}, moment)
+
+
+def start_if_due(moment=None):
+    # Builds the index on a thread of its own when it is due, so the supervisor's passes go on meanwhile, and then names the rows that file
+    # JP's answers; returns the thread or None.
+    if BUILDING.locked() or not due(moment):
         return None
 
     def work():
         with BUILDING:
             try:
                 build()
+                track_rulings()
             except Exception as error:  # A failed build is journaled; questions then go to JP.
                 producer.journal([{"at": producer.stamp(), "kind": "knowledge_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
 
@@ -299,6 +312,60 @@ def current_text(ref, repos=None):
     if re.fullmatch(r"C\d+", ref):
         return next((text for _, _, one, text in managed_rules() if one == ref), "")
     return ""
+
+
+def quoted(text):
+    # The text in lower case with its white space collapsed and its curly quotation marks made straight, so a quotation is found as written.
+    return re.sub(r"\s+", " ", re.sub(r"[“”]", '"', text or "")).strip().lower()
+
+
+def ruling_row(question, repos, taken=()):
+    # The decision log row that files JP's answer to the question: dated on or after the day he answered, quoting his words verbatim in quotation
+    # marks, and holding the most of the question's words; None when no row holds it. A row another answer already names is passed over.
+    day = str(question.get("answered") or "")[:10]
+    said = quoted(f'"{question.get("answer") or ""}"')
+    words = {word.lower() for word in WORD.findall(question.get("question") or "")} - set(SPEC["stop_words"])
+    best, score = None, 0
+    for repo in repos:
+        name = os.path.basename(os.path.normpath(repo))
+        for number, line in enumerate(record_lines(repo, "docs/DECISIONS.md"), 1):
+            dated = re.match(r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|", line)
+            ref = f"{name} docs/DECISIONS.md:{number}"
+            if not dated or dated.group(1) < day or said not in quoted(line) or ref in taken:
+                continue
+            overlap = len(words & {word.lower() for word in WORD.findall(line)})
+            if overlap > score:
+                best, score = ref, overlap
+    return best
+
+
+def unfiled(store=None):
+    # JP's answers to sessions that no decision log row is named for yet, permission requests aside (C121).
+    from artemis import producer_store
+    store = store or producer.store()
+    return [one for one in store.questions("answered") if producer_store.from_session(one["fact_key"]) and one["choices"] != producer_store.PERMISSION and not one.get("ruling")]
+
+
+def track_rulings(repos=None):
+    # Names on each of JP's answers to a session the decision log row on `working` that files it as a ruling (C121; issue 75), journaling each,
+    # and returns the ids no row files yet.
+    from studio_jobs import jobs
+    store = producer.store()
+    pending = unfiled(store)
+    if not pending:
+        return []
+    repos = jobs.routine_repositories() if repos is None else repos
+    taken = {one["ruling"] for one in store.questions() if one.get("ruling")}
+    left = []
+    for question in pending:
+        ref = ruling_row(question, repos, taken)
+        if ref:
+            store.set_ruling(question["id"], ref)
+            taken.add(ref)
+            producer.journal([{"at": producer.stamp(), "kind": "ruling filed", "id": question["id"], "ref": ref}])
+        else:
+            left.append(question["id"])
+    return left
 
 
 def flat(text):

@@ -434,7 +434,7 @@ class ProducerCase(unittest.TestCase):
         producer.take_answer(waiting["id"], "Yes")
         thread.join(10)
         self.assertFalse(thread.is_alive())
-        self.assertEqual(heard.getvalue().splitlines(), [f"JP answered question {waiting['id']}: Yes", "No question 999 waits in the Artemis window."])
+        self.assertEqual(heard.getvalue().splitlines(), [f"JP answered question {waiting['id']}: Yes", producer_store.FILE_RULING, "No question 999 waits in the Artemis window."])
         self.assertIsNone(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8")))
 
     def test_an_answer_closes_its_question_once_and_a_skip_closes_it_with_no_words(self):

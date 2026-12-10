@@ -11,7 +11,7 @@ import unittest
 # with stand-ins for GitHub, the managed rules, the model and open_steps.py.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import knowledge, producer, review
+from artemis import knowledge, producer, producer_store, review
 from studio_jobs import jobs
 
 RULING = '| 2026-12-10 | Asked whether a release waits for an approval: "No approval per release, the required checks decide it" | Releases ship on passing checks. | COMPLETE |'
@@ -109,6 +109,51 @@ class IndexCase(Case):
         self.write("docs/DECISIONS.md", "# Decision log\n")
         knowledge.build(issues=lambda slug, name: [])
         self.assertEqual(knowledge.search("approval per release", kinds=("ruling",)), [])
+
+
+class RulingCase(Case):
+    # Issue 75: an answer JP gives a session in the window is a ruling, filed as a row of the decision log of the repository it governs (C121).
+    def answered(self, question, words, at="2026-12-10T09:00:00-08:00", choices=("Ship on green", "Wait")):
+        store = producer.store()
+        one = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", question, list(choices), at)
+        producer_store.answer(store, one, words, at)
+        return one
+
+    def test_known_bad_an_answer_no_row_files_is_listed_until_a_row_quoting_it_lands(self):
+        # Before 2026-12-10 an answer in the window was kept only in artemis.db, and nothing showed that no decision log held it.
+        one = self.answered("Does a release wait for an approval?", "Ship on green")
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [one])
+        self.assertEqual([question["id"] for question in knowledge.unfiled()], [one])
+        self.write("docs/DECISIONS.md", "# Decision log\n\n| Date | Words | Ruling | Status |\n|---|---|---|---|\n" + RULING + "\n"
+                   "| 2026-12-10 | Asked whether a release waits for an approval: \"Ship on green\" | Releases ship on passing checks. | COMPLETE |\n")
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [])
+        self.assertEqual(producer_store.asked(producer.store(), one)["ruling"], "Beam docs/DECISIONS.md:6")
+        self.assertEqual(knowledge.unfiled(), [])
+        self.assertIn({"kind": "ruling filed", "id": one, "ref": "Beam docs/DECISIONS.md:6"}, [{k: v for k, v in entry.items() if k != "at"} for entry in producer.journal_tail(5)])
+
+    def test_a_row_dated_before_the_answer_or_named_by_another_answer_is_not_taken(self):
+        words = "No approval per release, the required checks decide it"
+        late = self.answered("Does a release wait for an approval?", words, at="2026-12-11T09:00:00-08:00")
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [late])
+        first = self.answered("Does a release wait for an approval?", words)
+        second = self.answered("Does a release wait for an approval?", words)
+        self.assertEqual(knowledge.track_rulings(repos=[self.repo]), [late, second])
+        self.assertEqual(producer_store.asked(producer.store(), first)["ruling"], "Beam docs/DECISIONS.md:5")
+
+    def test_a_permission_request_is_not_a_ruling(self):
+        self.answered("Beam: #5 Releases asks to use Bash: rm x", "Allow", choices=producer_store.PERMISSION)
+        self.assertEqual(knowledge.unfiled(), [])
+
+    def test_the_index_is_rebuilt_once_the_nightly_hour_has_passed_since_its_build(self):
+        # docs/PLAN.md, part 4: the index is rebuilt nightly; until 2026-12-10 it was built only when missing.
+        import datetime
+        moment = datetime.datetime.now().astimezone()
+        self.assertFalse(knowledge.due(moment))
+        old = (moment - datetime.timedelta(days=2)).timestamp()
+        os.utime(knowledge.path(), (old, old))
+        self.assertTrue(knowledge.due(moment))
+        os.remove(knowledge.path())
+        self.assertTrue(knowledge.due(moment))
 
 
 class AnswerCase(Case):
