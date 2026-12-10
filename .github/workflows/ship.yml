@@ -53,7 +53,7 @@ jobs:
       - name: Runner Python, which register_runner.ps1 copies to C:/Runners/Artemis; the runner has no other Python
         run: Add-Content -LiteralPath $env:GITHUB_PATH -Value 'C:\Runners\Artemis\python313', 'C:\Runners\Artemis\python313\Scripts'
       - name: Python 3.13 from the runner
-        run: python -c "import sys; assert sys.prefix.lower() == r'c:\Runners\Artemis\python313', sys.prefix; print(sys.version)"
+        run: python -c "import sys; assert sys.prefix.lower() == r'c:\runners\artemis\python313', sys.prefix; print(sys.version)"
       - name: Ship the next release
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
