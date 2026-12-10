@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window
+# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
@@ -572,7 +572,7 @@ def review(runner=None):
     # Checks each question that waits for JP and was not checked before against the records, in 1 run: one the records answer is closed with the reading, and the rest are marked checked so each is searched for once. Returns the keys settled.
     state = load("state", {})
     checked = set(state.get("reviewed") or [])
-    fresh = [question for question in store().questions("open") if question["id"] not in checked]
+    fresh = [question for question in store().questions("open") if question["id"] not in checked and not producer_store.from_session(question["fact_key"])]
     if not fresh:
         return []
     answer = run("review", review_prompt(fresh), runner)
@@ -844,6 +844,20 @@ def take_answer(one, words, skip=False):
     if key:
         journal([{"at": stamp(), "kind": "fact", "key": key, "skipped": bool(skip)}])
     return key
+
+
+def ask_jp(session, title, question, choices, wait=True, poll=2.0):
+    # Puts a working session's question to JP in this window, ahead of Artemis's own, and with wait returns his words once he answers there, or None when he skipped it (issue 51). A session runs it in the background, so it keeps working and is told when the command ends.
+    one = producer_store.ask_for_session(store(), session, title, question, choices, stamp())
+    journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
+    if not wait:
+        return one, None
+    while True:
+        found = producer_store.asked(store(), one)
+        if found and found["status"] != "open":
+            journal([{"at": stamp(), "kind": "session answer", "id": one, "session": session, "status": found["status"]}])
+            return one, found["answer"]
+        time.sleep(poll)
 
 
 def ask(question, runner=None):
@@ -1143,6 +1157,22 @@ def main(args=None):
             print(text)
     elif job == "wake":
         print(wake(args[args.index("--reason") + 1] if "--reason" in args else "events"))
+    elif job == "ask-jp":
+        # `ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question>`: a working session's question to JP, answered in this window (issue 51).
+        given, choices, words, rest = {}, [], [], iter(args[1:])
+        for word in rest:
+            if word in ("--session", "--title"):
+                given[word[2:]] = next(rest, "")
+            elif word == "--choice":
+                choices.append(next(rest, ""))
+            elif word == "--no-wait":
+                given["no_wait"] = True
+            else:
+                words.append(word)
+        if not given.get("session") or not words:
+            sys.exit("Usage: py -3.13 -m artemis ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question>")
+        one, answer = ask_jp(given["session"], given.get("title", ""), " ".join(words), choices, wait=not given.get("no_wait"))
+        print(f"Asked JP as question {one} in the {TITLE} window." if given.get("no_wait") else f"JP answered question {one}: {answer}" if answer is not None else f"JP skipped question {one}; work without it.")
     elif job == "ask":
         print(ask(" ".join(args[1:])))
     elif job == "service":
@@ -1157,7 +1187,7 @@ def main(args=None):
     elif job == "window":
         window()
     else:
-        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window")
+        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | setup | window")
 
 
 if __name__ == "__main__":

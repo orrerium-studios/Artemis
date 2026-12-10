@@ -561,6 +561,47 @@ class ProducerCase(unittest.TestCase):
         aside = [entry for entry in producer.journal_tail(3) if entry["kind"] == "wake"][-1]["set_aside"]
         self.assertEqual([(one["key"], one["why"]) for one in aside], [("projectbeam.idle", "it changes no decision"), ("projectbeam.game_place", "already held or already waiting on JP")])
 
+    def test_a_session_question_comes_first_and_no_wake_or_release_takes_it_from_jp(self):
+        # Issue 51: a working session's question outranks every wake's, survives the focus release, the review and a wake's settling, and stays out of the facts every run reads.
+        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["a", "b", "c"]}
+        producer.wake("events", Runner(self.needs(place)))
+        one, answer = producer.ask_jp("abc-123", "studio-policy: #9 A thing", "Retire main?", ["Yes", "No"], wait=False)
+        self.assertIsNone(answer)
+        first = producer_store.next_question(producer.store())
+        self.assertEqual((first["id"], first["question"], first["choices"], first["why"]), (one, "Retire main?", ["Yes", "No"], "From the session studio-policy: #9 A thing"))
+        key = first["fact_key"]
+        self.assertTrue(key.startswith("session.abc_123."))
+        self.assertEqual(producer_store.release(producer.store(), ["ProjectBeam"], producer.stamp()), [])
+        self.assertEqual(producer_store.settle(producer.store(), [{"key": key, "answer": "Yes", "basis": "row 1"}], producer.stamp()), [])
+        self.assertNotIn(key, producer_store.facts_text(producer.store()))
+        reviewer = Runner("```settled\n[]\n```")
+        producer.review(reviewer)
+        self.assertTrue(all("Retire main?" not in prompt for prompt in reviewer.prompts))
+        self.assertEqual(producer_store.next_question(producer.store())["id"], one)
+        self.assertEqual([entry["kind"] for entry in producer.journal_tail(5)].count("session question"), 1)
+
+    def test_ask_jp_waits_and_returns_jps_words_from_the_window(self):
+        # Issue 51: the command a session runs in the background ends with JP's words once he answers in the window, and the answer adds no fact.
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(zip(("id", "answer"), producer.ask_jp("s9", "Artemis: #51 Routing", "Ship it?", ["Yes"], poll=0.05))))
+        thread.start()
+        deadline = time.time() + 5
+        while not producer.store().questions("open") and time.time() < deadline:
+            time.sleep(0.05)
+        [waiting] = producer.store().questions("open")
+        self.assertEqual(producer.take_answer(waiting["id"], " Yes, ship it "), waiting["fact_key"])
+        thread.join(5)
+        self.assertEqual(result, {"id": waiting["id"], "answer": "Yes, ship it"})
+        self.assertEqual(producer.store().facts(), [])
+        skipped = {}
+        later = threading.Thread(target=lambda: skipped.update(zip(("id", "answer"), producer.ask_jp("s9", "", "Rename it?", [], poll=0.05))))
+        later.start()
+        while not producer.store().questions("open") and time.time() < deadline + 5:
+            time.sleep(0.05)
+        producer.take_answer(producer.store().questions("open")[0]["id"], "", skip=True)
+        later.join(5)
+        self.assertIsNone(skipped["answer"])
+
     def test_an_answer_becomes_a_fact_with_its_source_and_is_never_asked_again(self):
         place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]}
         played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["which steps are complete"]}

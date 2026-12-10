@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-09: `py -3.13 -m artemis ask-jp --session <id> [--title <session title>] [--choice <text>]... <question>` puts a working session's question to JP in Artemis's window, ahead of Artemis's own and naming the session, and ends with his words once he answers there, so a session runs it in the background and never waits on a question in its own tab. No focus release, review or wake settles such a question, its answer adds no fact, and both are journaled (JP, 2026-12-09: "Lets get that fixed"; issue 51). The store's setup waits and tries again when another program holds the file for a moment.
+
 ### Security
 
 - 2026-12-09: the unattended agent runs only the commands and edits its instructions name (issue 44; OWASP Top 10 for LLM Applications 2025, LLM01 Prompt Injection and LLM06 Excessive Agency). Its allowed tools name each git subcommand on its own in place of `git -C:*`, allow commit, push and worktree add only in the shape filing a ruling takes, open a pull request only from a `ruling-` branch into `working`, and edit only `~/code-orrery/*-ruling-*/docs/DECISIONS.md`, never a main checkout's decision log. Because a `*` in an allowed tool rule matches any text, spaces included, every tool call also passes `src/artemis/tool_guard.py`, a PreToolUse hook of each run that reads the command word by word and refuses what the instructions forbid, such as `git -C x push --force origin log --oneline`. `tests/test_tool_guard.py` fails when any allowed tool rule, with the guard, permits such a call.
