@@ -40,6 +40,8 @@ class Session:
         self.keeper, self.name, self.folder, self.id = keeper, name, folder, session_id
         self.slug, self.issues, self.resume = slug, list(issues or []), resume
         self.state, self.steps, self.client, self.asked = "starting", [], None, []
+        # The ledger state JP's word or the archive set, "stopped" or "archived", which follow-through keeps and never resumes (issue 3); None while the session is Artemis's to run.
+        self.held_as = None
         self.record = os.path.join(producer.file("sessions"), f"{session_id}.jsonl")
         os.makedirs(os.path.dirname(self.record), exist_ok=True)
 
@@ -148,9 +150,11 @@ class Session:
         # A session a restart ended resumes its own conversation under the same id (T2); a new one starts under the id Artemis recorded.
         more = {"resume": self.id} if self.resume else {}
         named = {"name": self.name} if self.resume else {"name": self.name, "session-id": self.id}
+        # The assistant's own instructions, as a session JP starts has them, with the bound on web search (issue 3; C29): the SDK gives a session no instructions at all when none are named.
+        told = {"type": "preset", "preset": producer.assistant() + "_code", "append": producer.SEARCH}
         return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
             cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],
-            env={MARK: self.id}, extra_args=named, **more,
+            env={MARK: self.id}, extra_args=named, system_prompt=told, **more,
         )
 
     async def keep_open(self, data, tool_use_id, context):
@@ -198,9 +202,9 @@ class Session:
             self.state = "stopped"
             self.step("stopped", "")
 
-    def view(self):
-        # What the window shows of the session.
-        return {"id": self.id, "name": self.name, "slug": self.slug, "issues": self.issues, "folder": self.folder, "state": self.state, "steps": self.steps[-50:]}
+    def view(self, steps=50):
+        # What the window shows of the session: its live state and its newest steps.
+        return {"id": self.id, "name": self.name, "slug": self.slug, "issues": self.issues, "folder": self.folder, "state": self.state, "steps": self.steps[-steps:]}
 
 
 class Sessions:
@@ -254,15 +258,52 @@ class Sessions:
         asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
         return True
 
-    def stop(self, session_id, timeout=30):
-        # Stops 1 session; False when Artemis runs no session by that id.
+    def stop(self, session_id, timeout=30, held=False):
+        # Stops 1 session; False when Artemis runs no session by that id. A stop on JP's word is held: the ledger records it and follow-through does not resume it (issue 3).
         session = self.live.get(session_id)
         if not session:
             return False
-        if session.client is not None:
+        if session.client is not None and not self.tasks[session_id].done():
             asyncio.run_coroutine_threadsafe(session.stop(), self.loop).result(timeout)
         self.tasks[session_id].cancel()
+        if held:
+            session.held_as = "stopped"
+            mark(session_id, state="stopped")
+            producer.journal([{"at": producer.stamp(), "kind": "session stopped", "session": session_id, "title": session.name}])
         return True
+
+    def archive(self, session_id, why, timeout=30):
+        # Archives 1 session: stops it, marks it archived in its window entry, its record and the ledger, and journals it (C29; issue 3). False when Artemis runs no session by that id.
+        session = self.live.get(session_id)
+        if not session:
+            return False
+        session.state = "archived"
+        if session.client is not None and not self.tasks[session_id].done():
+            self.stop(session_id, timeout)
+        session.state, session.held_as = "archived", "archived"
+        session.step("archived", why)
+        mark(session_id, state="archived")
+        producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": session.id, "title": session.name, "repo": session.slug, "issues": session.issues, "why": why}])
+        return True
+
+    def rename(self, session_id, name):
+        # Gives 1 session a new title, which must be 1 C129 sets for its repository and issues; the ledger keeps it, so a resume opens the session under it (issue 3). False when Artemis runs no session by that id; ValueError for a title C129 refuses.
+        session = self.live.get(session_id)
+        if not session:
+            return False
+        from artemis import coordinator
+        name = " ".join((name or "").split())
+        coordinator.check_title(session.slug, session.issues, name)
+        before, session.name = session.name, name
+        session.step("renamed", f"{before} -> {name}")
+        mark(session_id, title=name)
+        producer.journal([{"at": producer.stamp(), "kind": "session renamed", "session": session_id, "from": before, "title": name}])
+        return True
+
+    def one(self, session_id):
+        # The live state of 1 session with every step the window keeps, or None when Artemis runs no session by that id.
+        session = self.live.get(session_id)
+        return session.view(KEPT_STEPS) if session else None
 
     def close(self, timeout=30):
         # Stops every session and the loop that runs them, as the service stops.
@@ -291,13 +332,21 @@ class Sessions:
                 continue
             if not all(closed(session.slug, number) for number in session.issues):
                 continue
-            session.state = "archived"
-            self.stop(session.id)
-            session.state = "archived"
-            session.step("archived", f"issues {', '.join('#' + str(n) for n in session.issues)} of {session.slug} are closed")
-            producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": session.id, "title": session.name, "repo": session.slug, "issues": session.issues}])
+            self.archive(session.id, f"issues {', '.join('#' + str(n) for n in session.issues)} of {session.slug} are closed")
             done.append(session.id)
         return done
+
+
+def mark(session_id, **fields):
+    # Writes fields of 1 session's ledger entry, such as the state JP's word set or its new title; follow-through writes them again from the live session, so a pass that held an older ledger loses none of them.
+    from artemis import coordinator
+    held = coordinator.read_ledger()
+    found = [entry for entry in held["started"] if entry.get("session_id") == session_id]
+    for entry in found:
+        entry.update(fields)
+    if found:
+        coordinator.write_ledger(held)
+    return bool(found)
 
 
 # The words of a turn the plan's usage limit ended, and the reset time such a message names, as "resets 3am" or "reset at 3:30 pm".

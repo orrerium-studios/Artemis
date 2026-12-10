@@ -198,9 +198,14 @@ def follow(held, running, lister, puller):
             elif issues is not None:
                 expedite.append(slug)
             continue
+        session = running.live.get(entry["session_id"])
+        # What JP or the archive set on the live session holds in the ledger, whatever an older copy of it said: a stop on his word is never resumed, and a new title is kept (issue 3).
+        if getattr(session, "held_as", None):
+            entry["state"] = session.held_as
+        if session is not None and getattr(session, "name", None):
+            entry["title"] = session.name
         if entry.get("state", "running") != "running":
             continue
-        session = running.live.get(entry["session_id"])
         state = getattr(session, "state", None)
         if state in ("failed", "stopped"):
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
