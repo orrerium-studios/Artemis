@@ -44,6 +44,9 @@ class ProducerCase(unittest.TestCase):
         data, mark = producer.DATA, os.environ.pop(producer.RUN_MARK, None)
         producer.DATA = self.root
         self.addCleanup(setattr, producer, "DATA", data)
+        # No test writes Artemis's real poll record, which studio-policy's guard reads (issue 31).
+        self.addCleanup(setattr, producer, "POLL", producer.POLL)
+        producer.POLL = os.path.join(self.root, "poll.json")
         # No test measures the real lanes of this PC; the test of the measurement builds its own repository.
         self.addCleanup(setattr, producer, "places", producer.places)
         self.measure, producer.places = producer.places, lambda project, folder=None: ""
