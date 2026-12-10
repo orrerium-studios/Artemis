@@ -1,0 +1,237 @@
+# Artemis's knowledge index (docs/PLAN.md, part 4; issue 75): every active project's decision log rows, the studio's managed rules by control,
+# each project's rules file and docs, and its issues, held in SQLite FTS5 and searched by keyword, filtered by domain and kind (ISO 30401:2018;
+# retrieval as in Lewis et al., 2020). The records stay the source of truth: the index holds only what is rebuilt from them, each entry naming the
+# file and line or the issue it came from (C78). It is rebuilt whole each night, and at the service's start when it is missing.
+import json
+import os
+import re
+import sqlite3
+import threading
+
+from artemis import producer
+
+SPEC = producer.AUDIT["knowledge"]
+BUILDING = threading.Lock()
+ROW = re.compile(r"^\|\s*\d{4}-\d{2}-\d{2}\s*\|")
+CONTROL = re.compile(r"\((C\d+)\)\s*$")
+WORD = re.compile(r"[A-Za-z0-9]{3,}")
+
+
+def path():
+    return producer.file(SPEC["file"])
+
+
+def connect(where=None):
+    db = sqlite3.connect(where or path())
+    db.execute("create virtual table if not exists docs using fts5(domain, kind, ref, text, tokenize='porter')")
+    return db
+
+
+def domains(name, text):
+    # The domains an entry belongs to: its repository's, from the settings, and each domain whose words it holds.
+    found = {SPEC["repository_domains"].get(name.lower(), SPEC["default_domain"])}
+    low = text.lower()
+    for domain, words in SPEC["domain_words"].items():
+        if any(re.search(r"\b" + re.escape(word) + r"\b", low) for word in words):
+            found.add(domain)
+    return " ".join(sorted(found))
+
+
+def rules_name():
+    # The rules file of a project and of the studio, named after the assistant, which the settings do not spell out.
+    return producer.assistant().upper() + ".md"
+
+
+def lines_of(file_path):
+    try:
+        with open(file_path, encoding="utf-8", errors="replace") as f:
+            return f.read().replace("\r\n", "\n").split("\n")
+    except OSError:
+        return []
+
+
+def paragraphs(lines):
+    # The paragraphs of a text file, each with the line it starts on.
+    found, start, held = [], None, []
+    for number, line in enumerate(lines + [""], 1):
+        if line.strip():
+            start = start or number
+            held.append(line)
+        elif held:
+            found.append((start, "\n".join(held)))
+            start, held = None, []
+    return found
+
+
+def entries_of(repo):
+    # The entries of 1 project's checkout: each decision log row by its line, and each paragraph of its rules file and docs.
+    name = os.path.basename(os.path.normpath(repo))
+    out = []
+    for number, line in enumerate(lines_of(os.path.join(repo, "docs", "DECISIONS.md")), 1):
+        if ROW.match(line):
+            out.append((domains(name, line), "ruling", f"{name} docs/DECISIONS.md:{number}", line))
+    docs = os.path.join(repo, "docs")
+    files = [rules_name(), "README.md", "DEFINITION_OF_DONE.md"]
+    if os.path.isdir(docs):
+        files += sorted(os.path.join("docs", one) for one in os.listdir(docs) if one.endswith(".md") and one != "DECISIONS.md")
+    for relative in files:
+        for number, text in paragraphs(lines_of(os.path.join(repo, relative))):
+            out.append((domains(name, text), "record", f"{name} {relative.replace(os.sep, '/')}:{number}", text[:SPEC["entry_chars"]]))
+    return out
+
+
+def managed_rules():
+    # The studio's managed rules, 1 entry per rule, named by its control number.
+    from studio_jobs import jobs
+    out = []
+    for line in lines_of(os.path.join(os.path.dirname(jobs.HOOKS), rules_name())):
+        found = CONTROL.search(line)
+        if found and line.lstrip().startswith("-"):
+            out.append((domains("studiopolicy", line), "rule", found.group(1), line.strip()))
+    return out
+
+
+def issues_of(slug, name):
+    # The repository's issues, open and closed, each by its number.
+    held = producer.gh_json("issue", "list", "--repo", slug, "--state", "all", "--limit", str(SPEC["issue_limit"]), "--json", "number,title,body,state")
+    if not isinstance(held, list):
+        return []
+    return [(domains(name, f"{one['title']} {one.get('body') or ''}"), "issue", f"{slug}#{one['number']}", f"{one['title']} ({one.get('state', '').lower()})\n{(one.get('body') or '')[:SPEC['entry_chars']]}") for one in held]
+
+
+def build(repos=None, issues=None):
+    # Rebuilds the whole index into a new file and puts it in place of the old one, so a search never reads half an index; returns the count per kind.
+    from studio_jobs import jobs
+    repos = jobs.routine_repositories() if repos is None else repos
+    entries = managed_rules()
+    for repo in repos:
+        entries += entries_of(repo)
+        slug = jobs.github_slug(repo)
+        if slug:
+            entries += (issues or issues_of)(slug, os.path.basename(os.path.normpath(repo)))
+    fresh = path() + ".new"
+    if os.path.exists(fresh):
+        os.remove(fresh)
+    db = connect(fresh)
+    with db:
+        db.executemany("insert into docs (domain, kind, ref, text) values (?, ?, ?, ?)", entries)
+    db.close()
+    os.replace(fresh, path())
+    counts = {}
+    for _, kind, _, _ in entries:
+        counts[kind] = counts.get(kind, 0) + 1
+    producer.journal([{"at": producer.stamp(), "kind": "knowledge index", "entries": counts}])
+    return counts
+
+
+def start_if_missing():
+    # Builds the index on a thread of its own when the service finds none, so the supervisor's passes go on meanwhile.
+    if os.path.exists(path()) or BUILDING.locked():
+        return None
+
+    def work():
+        with BUILDING:
+            try:
+                build()
+            except Exception as error:  # A failed build is journaled; questions then go to JP.
+                producer.journal([{"at": producer.stamp(), "kind": "knowledge_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+
+    thread = threading.Thread(target=work, daemon=True, name="artemis-knowledge")
+    thread.start()
+    return thread
+
+
+def search(query, domain=None, kinds=None, limit=10):
+    # The entries that best match the query's words, best first (BM25), filtered by domain and kind; none when there is no index.
+    words = sorted({word.lower() for word in WORD.findall(query or "")} - set(SPEC["stop_words"]))
+    if not words or not os.path.exists(path()):
+        return []
+    match = " OR ".join(f'"{word}"' for word in words)
+    sql, values = "select domain, kind, ref, text from docs where docs match ?", [f"text : ({match})"]
+    if kinds:
+        sql += f" and kind in ({', '.join('?' for _ in kinds)})"
+        values += list(kinds)
+    if domain:
+        sql += " and domain like ?"
+        values.append(f"%{domain}%")
+    sql += " order by bm25(docs) limit ?"
+    values.append(limit)
+    db = connect()
+    try:
+        return [{"domain": d, "kind": k, "ref": r, "text": t} for d, k, r, t in db.execute(sql, values)]
+    finally:
+        db.close()
+
+
+def ask_model(prompt):
+    # 1 short model run with no tools, under the plan's sign-in, with the model and effort JP set for Artemis; returns its text and cost.
+    import asyncio
+    kit = producer.sdk()
+    set_ = producer.settings()
+    options = getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
+        allowed_tools=[], permission_mode="dontAsk", max_turns=1, cwd=producer.file("work"), env={producer.RUN_MARK: "1"},
+        **({"model": set_["model"]} if set_["model"] else {}), **({"effort": set_["effort"]} if set_["effort"] else {}),
+    )
+
+    async def run():
+        result = None
+        async for message in kit.query(prompt=prompt, options=options):
+            if type(message).__name__ == "ResultMessage":
+                result = message
+        return result
+
+    os.makedirs(producer.file("work"), exist_ok=True)
+    result = asyncio.run(asyncio.wait_for(run(), SPEC["answer_seconds"]))
+    if result is None or result.is_error:
+        raise RuntimeError(f"the run ended with no answer: {getattr(result, 'result', '')!s:.300}")
+    return {"text": result.result or "", "cost_usd": result.total_cost_usd, "turns": result.num_turns, "session": result.session_id}
+
+
+def current_text(ref, repos=None):
+    # The words the reference names as the records hold them now: the line of a decision log in its project's checkout, or the managed rule of a control; "" when it is gone.
+    from studio_jobs import jobs
+    found = re.fullmatch(r"(\S+) docs/DECISIONS\.md:(\d+)", ref)
+    if found:
+        for repo in jobs.routine_repositories() if repos is None else repos:
+            if os.path.basename(os.path.normpath(repo)).lower() == found.group(1).lower():
+                lines = lines_of(os.path.join(repo, "docs", "DECISIONS.md"))
+                number = int(found.group(2))
+                return lines[number - 1] if 0 < number <= len(lines) else ""
+        return ""
+    if re.fullmatch(r"C\d+", ref):
+        return next((text for _, _, one, text in managed_rules() if one == ref), "")
+    return ""
+
+
+def flat(text):
+    return re.sub(r"\s+", " ", re.sub(r"[\"“”]", "", text or "")).strip().lower()
+
+
+def answer_from_rulings(question, choices, run=None, repos=None):
+    # The answer a ruling gives to a session's question, as {"answer", "ref", "quote"}, or None: the model may answer only by quoting JP's words or
+    # the rule from 1 entry it was shown, and the program checks that the quote is in that entry before the answer is used (issue 71).
+    hits = search(f"{question} {' '.join(choices)}", kinds=("ruling", "rule"), limit=SPEC["candidates"])
+    if not hits:
+        return None
+    shown = "\n".join(f"[{hit['ref']}] {hit['text']}" for hit in hits)
+    prompt = (
+        "A working session of the studio asks the question below. Decide whether 1 of the records shown answers it outright, as JP's ruling or a studio rule. "
+        "Answer with only 1 JSON object: {\"answer\": the choice to take, word for word one of the choices when there are choices, else the answer, "
+        "\"ref\": the record's reference in brackets, as shown, \"quote\": the words of that record that decide it, copied exactly, at least 8 words}; "
+        "or {\"answer\": null} when no record decides it outright. Do not infer, combine records or fill a gap.\n\n"
+        f"Question: {question}\nChoices: {json.dumps(choices)}\n\nRecords:\n{shown}"
+    )
+    answer = (run or (lambda text: producer.run("answer", text, runner=lambda given: ask_model(given))))(prompt)
+    found = re.search(r"\{.*\}", answer.get("text") or "", re.S)
+    try:
+        held = json.loads(found.group(0)) if found else {}
+    except ValueError:
+        return None
+    hit = next((one for one in hits if one["ref"] == held.get("ref")), None)
+    quote, chosen = str(held.get("quote") or ""), held.get("answer")
+    # The quote must be in the entry shown and, as the file holds it now, on that line of that file.
+    if not hit or not chosen or len(quote.split()) < SPEC["quote_words"] or flat(quote) not in flat(hit["text"]) or flat(quote) not in flat(current_text(hit["ref"], repos)):
+        return None
+    if choices and chosen not in choices:
+        return None
+    return {"answer": chosen, "ref": hit["ref"], "quote": quote.strip()}

@@ -243,6 +243,14 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     from studio_jobs import jobs
     running = running or session_module.running()
     lister, ready, starter, memory, puller = lister or open_issues, ready or next_ready, starter or coordinator.start, memory or memory_load, puller or pull_of
+    # The knowledge index is built when the service finds none, and each ended turn of a session is checked against the rules (issues 71 and 75).
+    try:
+        from artemis import knowledge, review
+        knowledge.start_if_missing()
+        if hasattr(running, "review") and running.review is None:
+            running.review = review.start(running)
+    except Exception as error:  # Neither stops the pass.
+        producer.journal([{"at": producer.stamp(), "kind": "knowledge_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
     held = coordinator.read_ledger()
     limit = held.get("limit") or {"value": SPEC["start_limit"]}
     done, elsewhere = [], started_elsewhere()
