@@ -8,7 +8,9 @@ Issue 29 carries out JP's ruling of 2026-12-05, `docs/DECISIONS.md:14`. An actio
 
 | Function | What it changes | Journal kinds | Test |
 |---|---|---|---|
-| `coordinator.py:worktree` | Fetches `origin/working` in the checkout and adds the session's worktree on a new branch | `worktree added`, `worktree_add_failed` | `test_coordinator.py:test_a_worktree_made_and_one_that_fails_are_journaled` |
+| `coordinator.py:worktree` | Fetches `origin/working` in the checkout, removes a clean worktree an earlier start left for the branch, and adds the session's worktree on a new branch or on that branch again (issue 111) | `worktree added`, `worktree removed`, `worktree_add_failed` | `test_coordinator.py:test_a_branch_left_with_no_commits_of_its_own_is_cut_again_from_the_base` |
+| `projects.py:request_change` | Starts the session for 1 change JP makes to the project list in the window, or queues its issue (issue 16) | `project change` | `test_projects.py:test_each_change_starts_a_session_for_a_pull_request_into_studio_operations_and_is_journaled` |
+| `projects.py:queue_change` | Opens the issue of 1 change to the project list and records JP's "do" on it with `open_steps.py decide` | `issue opened`, `decided`, `decide_failed` | `test_projects.py:test_queue_change_records_jps_do_with_open_steps_decide` |
 | `coordinator.py:launch` | Starts a terminal tab that runs the session, when no service runs it | `launched`, `launch_failed` | `test_coordinator.py:test_a_terminal_tab_launched_and_one_that_fails_are_journaled` |
 | `coordinator.py:record_and_launch` | Opens the session of every start, on JP's word or in the supervisor's pass | `start`, `start_failed` | `test_coordinator.py:test_each_start_is_journaled_once_its_session_opens_and_a_failed_one_too` |
 | `coordinator.py:start` | The supervisor's start of a group: its worktree, then its session | `worktree added`, `start` | `test_coordinator.py:test_the_supervisors_start_journals_its_worktree_and_its_start` |

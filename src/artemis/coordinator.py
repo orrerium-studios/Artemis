@@ -142,20 +142,55 @@ def brief(slug, issues, claim):
     )
 
 
-def worktree(repo, branch):
+def worktree(repo, branch, root=None):
     # Makes the worktree the session works in, in the studio's Worktrees folder as <Repository><Branch> in PascalCase (JP, 2026-12-09,
-    # StudioPolicy docs/DECISIONS.md; issue 254), on a new branch cut from origin/working (C84), and returns its folder.
+    # StudioPolicy docs/DECISIONS.md; issue 254), on a new branch cut from origin/working (C84), and returns its folder. A branch an earlier
+    # start left is used again, where `worktree add -b` refused it on every pass (issue 111): a clean worktree left for it elsewhere is removed,
+    # and git refuses one with uncommitted work, which then stays for its owner and fails the start; the branch is cut again from origin/working
+    # when it holds no commits of its own and kept as it is when it does.
     from studio_jobs import jobs
-    # The new worktree, or the reason it could not be made, is journaled before the start goes on (issue 29).
-    folder = os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
+    # The worktree made or used again, each leftover worktree removed, or the reason it could not be made, is journaled before the start goes on (issue 29).
+    folder = os.path.join(root or jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
+    base = f"origin/{SPEC['base']}"
     try:
         jobs.git_ok(repo, "fetch", "--quiet", "origin", SPEC["base"])
-        jobs.git_ok(repo, "worktree", "add", "-b", branch, folder, f"origin/{SPEC['base']}")
+        jobs.git_ok(repo, "worktree", "prune")
+        held = [entry["worktree"] for entry in listed_worktrees(repo) if entry.get("branch") == f"refs/heads/{branch}"]
+        if held and same_folder(held[0], folder):
+            producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": repo, "branch": branch, "folder": folder, "reused": True}])
+            return folder
+        for left in held:
+            jobs.git_ok(repo, "worktree", "remove", left)
+            producer.journal([{"at": producer.stamp(), "kind": "worktree removed", "repo": repo, "branch": branch, "folder": left}])
+        if jobs.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[0] != 0:
+            jobs.git_ok(repo, "worktree", "add", "-b", branch, folder, base)
+        elif jobs.git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", base)[0] == 0:
+            jobs.git_ok(repo, "worktree", "add", "-B", branch, folder, base)
+        else:
+            jobs.git_ok(repo, "worktree", "add", folder, branch)
     except Exception as error:
         producer.journal([{"at": producer.stamp(), "kind": "worktree_add_failed", "repo": repo, "branch": branch, "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
         raise
     producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": repo, "branch": branch, "folder": folder}])
     return folder
+
+
+def listed_worktrees(repo):
+    # The repository's worktrees as `git worktree list --porcelain` gives them: 1 dict per worktree, with its folder and its branch when it has one.
+    from studio_jobs import jobs
+    found = []
+    for line in jobs.git_ok(repo, "worktree", "list", "--porcelain").splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            found.append({"worktree": value})
+        elif found and key:
+            found[-1][key] = value
+    return found
+
+
+def same_folder(one, other):
+    # True when 2 paths name 1 folder, with case and slashes as Windows reads them.
+    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
 
 
 def launch(folder, name, session_id, prompt):

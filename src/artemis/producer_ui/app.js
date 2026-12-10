@@ -3,7 +3,8 @@
 const $ = id => document.getElementById(id);
 const plain = text => { const e = document.createElement("span"); e.textContent = text; return e.innerHTML; };
 const send = (path, fields) => fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields || {}) });
-let seen = "", asking = 0, drawn = "", view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "";
+// talking: the project whose own conversation the Conversation view shows, or "" for the studio's (issue 4).
+let seen = "", asking = 0, drawn = "", view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "", project = "", talking = "";
 
 function atEnd() {
   const box = $("scroll");
@@ -50,7 +51,7 @@ function drawQuestion(list) {
 async function load() {
   // Reads of the state can cross: only the newest one asked for is drawn, so a slow earlier read never puts an older state back on the page.
   const mine = ++reads;
-  const s = await (await fetch("/state")).json();
+  const s = await (await fetch(talking ? "/state?" + new URLSearchParams({ project: talking }) : "/state")).json();
   if (mine !== reads) return;
   const stay = atEnd();
   $("meta").textContent = s.meta;
@@ -109,6 +110,51 @@ async function loadSessions() {
   }
 }
 
+async function loadProjects() {
+  // The catalog of the projects Artemis attends to (issues 4 and 16): 1 click moves to a project's own view, and the one chosen stays chosen.
+  const list = await (await fetch("/projects")).json();
+  const box = $("catalog");
+  if (!list.length) { box.innerHTML = "<p>The routine covers no project.</p>"; return; }
+  if (!list.some(one => one.name === project)) project = list[0].name;
+  box.innerHTML = list.map(one => '<button type="button" class="plain' + (one.active ? "" : " parked") + '" data-name="' + plain(one.name) + '">' + plain(one.name) + (one.active ? "" : " (parked)") + "</button>").join("");
+  for (const button of box.querySelectorAll("button")) button.addEventListener("click", () => { project = button.dataset.name; loadProject(); });
+  loadProject();
+}
+
+async function loadProject() {
+  for (const button of $("catalog").querySelectorAll("button")) button.dataset.name === project ? button.setAttribute("aria-current", "true") : button.removeAttribute("aria-current");
+  const chosen = project;
+  const reply = await fetch("/projects/one?" + new URLSearchParams({ name: chosen }));
+  if (chosen !== project) return;
+  const body = $("project");
+  if (!reply.ok) { body.innerHTML = "<p>" + plain(await reply.text()) + "</p>"; return; }
+  const p = await reply.json();
+  const sessions = p.sessions.length ? "<ul>" + p.sessions.map(s => "<li><b>" + plain(s.title || s.id) + "</b>: " + plain(s.state || s.ledger) + (s.blocked ? ", blocked: " + plain(s.blocked) : "") + "</li>").join("") + "</ul>" : "<p>Artemis started no session here.</p>";
+  const issues = p.issues.length ? "<ul>" + p.issues.map(i => "<li>#" + i.number + " " + plain(i.title) + (i.labels.length ? ' <span class="wait">' + plain(i.labels.join(", ")) + "</span>" : "") + "</li>").join("") + "</ul>" : "<p>No open issue.</p>";
+  body.innerHTML = "<h1>" + plain(p.name) + (p.active ? "" : " (parked)") + "</h1>" + (p.slug ? '<p class="wait">' + plain(p.slug) + "</p>" : "") +
+    "<h2>State</h2><ul>" + p.state.map(line => "<li>" + plain(line) + "</li>").join("") + "</ul>" +
+    "<h2>Sessions</h2>" + sessions + "<h2>Open issues</h2>" + issues +
+    '<h2>Morning report</h2><div class="card">' + (p.report || "<p>The morning report has no section for this project yet.</p>") + "</div>" +
+    '<p><button type="button" id="talk-about">Talk with ' + plain(document.title) + " about " + plain(p.name) + "</button></p>" +
+    '<h2>Change</h2><p>A change is a pull request into StudioOperations, made by a session ' + plain(document.title) + " starts; it takes effect once it merges and installs.</p>" +
+    '<p><button type="button" class="change" data-action="' + (p.active ? "park" : "activate") + '">' + (p.active ? "Park" : "Make active") + "</button> " +
+    '<button type="button" class="change" data-action="remove">Remove</button></p><p role="status" id="change-status"></p>';
+  $("talk-about").addEventListener("click", () => talkAbout(p.name));
+  for (const button of body.querySelectorAll("button.change")) button.addEventListener("click", () => changeProject(button.dataset.action, p.name, $("change-status")));
+}
+
+async function changeProject(action, name, status) {
+  // 1 change to the project list at JP's word (issue 16): the service starts the session that makes its pull request, or queues its issue.
+  status.textContent = "Sending.";
+  const reply = await send("/projects/change", { action, name });
+  if (!reply.ok) { status.textContent = await reply.text(); return false; }
+  const done = await reply.json();
+  status.textContent = done.queued
+    ? "Issue #" + done.issue + " of " + done.repo + " waits in the Ready queue: a group there is in progress, and its session starts once that group merges."
+    : "Issue #" + done.issue + " of " + done.repo + " is open, and the session " + done.session + " makes its pull request.";
+  return true;
+}
+
 async function loadActivity() {
   const a = await (await fetch("/activity")).json();
   $("days").tBodies[0].innerHTML = a.days.map(d => "<tr><td>" + plain(d.day) + "</td><td>" + d.runs + "</td><td>" + d.cost_usd.toFixed(2) + "</td></tr>").join("");
@@ -133,20 +179,35 @@ async function loadSettings() {
 function show(name) {
   view = name;
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
-  for (const button of document.querySelectorAll("nav button")) button.dataset.view === name ? button.setAttribute("aria-current", "page") : button.removeAttribute("aria-current");
+  for (const button of document.querySelectorAll("header nav button")) button.dataset.view === name ? button.setAttribute("aria-current", "page") : button.removeAttribute("aria-current");
   if (name === "activity") loadActivity();
   if (name === "sessions") loadSessions();
+  if (name === "projects") loadProjects();
   if (name === "settings" && !settingsLoaded) loadSettings();
 }
 
-for (const button of document.querySelectorAll("nav button")) button.addEventListener("click", () => show(button.dataset.view));
+for (const button of document.querySelectorAll("header nav button")) button.addEventListener("click", () => show(button.dataset.view));
 $("form").addEventListener("submit", event => {
   event.preventDefault();
   const q = $("q").value.trim();
-  if (q && !$("send").disabled) { $("q").value = ""; $("send").disabled = true; send("/chat", { q }).then(() => { load().then(toEnd); }); }
+  if (q && !$("send").disabled) { $("q").value = ""; $("send").disabled = true; send("/chat", { q, project: talking }).then(() => { load().then(toEnd); }); }
 });
 $("q").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); } });
-$("fresh").addEventListener("click", () => send("/new").then(load));
+$("fresh").addEventListener("click", () => send("/new", { project: talking }).then(load));
+function talkAbout(name) {
+  // Moves the Conversation view to 1 project's own conversation, or back to the studio's.
+  talking = name;
+  $("about-text").textContent = name ? "The conversation about " + name : "The studio's conversation";
+  $("studio-talk").hidden = !name;
+  show("talk");
+  load();
+}
+$("studio-talk").addEventListener("click", () => talkAbout(""));
+$("add-project").addEventListener("submit", event => {
+  event.preventDefault();
+  const name = $("add-name").value.trim();
+  if (name) changeProject("add", name, $("add-status")).then(ok => { if (ok) $("add-name").value = ""; });
+});
 // A file dropped anywhere on the window puts its full path in the message box; a pasted picture is saved to the work folder and its path is put in the message (issue 113).
 function addPath(path) {
   const box = $("q"), start = box.selectionStart, end = box.selectionEnd;

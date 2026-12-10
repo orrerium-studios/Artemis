@@ -417,5 +417,84 @@ class TitleCase(Case):
         self.assertEqual(started[0][1]["creationflags"], coordinator.NO_WINDOW)
 
 
+class WorktreeCase(unittest.TestCase):
+    # The worktree a start makes, on real git repositories in a folder of their own: an origin with the base branch and a checkout of it (issue 111).
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        # The journal entries the worktree writes (issue 29) go to a data folder of the test's own, never Artemis's real one.
+        self.addCleanup(setattr, producer, "DATA", producer.DATA)
+        producer.DATA = os.path.join(self.root, "data")
+        os.makedirs(producer.DATA)
+        self.base = coordinator.SPEC["base"]
+        origin, seed = os.path.join(self.root, "origin.git"), os.path.join(self.root, "seed")
+        self.repo = os.path.join(self.root, "Repo")
+        self.git(self.root, "init", "--quiet", "--bare", f"--initial-branch={self.base}", origin)
+        self.git(self.root, "clone", "--quiet", origin, seed)
+        self.commit(seed, "first")
+        self.git(seed, "push", "--quiet", "origin", f"HEAD:{self.base}")
+        self.git(self.root, "clone", "--quiet", "--branch", self.base, origin, self.repo)
+        self.seed = seed
+
+    def git(self, folder, *args):
+        done = subprocess.run(["git", "-C", folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def commit(self, folder, name):
+        with open(os.path.join(folder, name + ".txt"), "w", encoding="utf-8") as handle:
+            handle.write(name)
+        self.git(folder, "add", name + ".txt")
+        self.git(folder, "commit", "--quiet", "-m", name)
+        return self.git(folder, "rev-parse", "HEAD")
+
+    def advance_origin(self):
+        # A merge into the base branch after the earlier start, so a branch with no commits of its own is behind it.
+        tip = self.commit(self.seed, "later")
+        self.git(self.seed, "push", "--quiet", "origin", f"HEAD:{self.base}")
+        return tip
+
+    def leftover(self, commit=None):
+        # The worktree and branch an earlier start left, at another folder, as the old layout put it.
+        folder = os.path.join(self.root, "old", "RepoGroup2")
+        self.git(self.repo, "worktree", "add", "--quiet", "-b", "group-2", folder, f"origin/{self.base}")
+        made = self.commit(folder, commit) if commit else None
+        return folder, made
+
+    def test_a_new_branch_is_cut_from_the_base(self):
+        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
+        self.assertEqual(folder, os.path.join(self.root, "Worktrees", "RepoGroup2"))
+        self.assertEqual(self.git(folder, "rev-parse", "HEAD"), self.git(self.repo, "rev-parse", f"origin/{self.base}"))
+
+    def test_a_branch_left_with_no_commits_of_its_own_is_cut_again_from_the_base(self):
+        old, _ = self.leftover()
+        tip = self.advance_origin()
+        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
+        self.assertEqual(self.git(folder, "rev-parse", "HEAD"), tip)
+        kinds = [entry["kind"] for entry in producer.journal_tail(2)]
+        self.assertEqual(sorted(kinds), ["worktree added", "worktree removed"])
+
+    def test_a_branch_left_with_a_commit_of_its_own_keeps_it(self):
+        old, made = self.leftover("work")
+        self.advance_origin()
+        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
+
+    def test_a_branch_already_at_the_folder_is_used_as_it_is(self):
+        first = coordinator.worktree(self.repo, "group-2", root=self.root)
+        self.assertEqual(coordinator.worktree(self.repo, "group-2", root=self.root), first)
+
+    def test_known_bad_a_leftover_worktree_with_uncommitted_work_fails_the_start_and_stays(self):
+        old, _ = self.leftover()
+        with open(os.path.join(old, "unsaved.txt"), "w", encoding="utf-8") as handle:
+            handle.write("not committed")
+        with self.assertRaises(RuntimeError):
+            coordinator.worktree(self.repo, "group-2", root=self.root)
+        self.assertTrue(os.path.isfile(os.path.join(old, "unsaved.txt")))
+        self.assertEqual(producer.journal_tail(1)[0]["kind"], "worktree_add_failed")
+
+
 if __name__ == "__main__":
     unittest.main()

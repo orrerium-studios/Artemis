@@ -4,6 +4,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -52,6 +53,44 @@ class ProducerCase(unittest.TestCase):
             setattr(owner, name, value)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
+
+    def windowless(self, fixed):
+        # Runs a write to stdout and stderr in pythonw.exe, started by Windows PowerShell's Start-Process so it has no standard handles, as the
+        # task starts the service; `fixed` calls producer.standard_streams first. Returns what the program wrote to its result file.
+        pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        self.assertTrue(os.path.isfile(pythonw), pythonw)
+        script, result = os.path.join(self.root, "windowless.py"), os.path.join(self.root, f"windowless-{fixed}.txt")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(
+                "import sys\n"
+                f"sys.path.insert(0, {os.path.join(HERE, '..', 'src')!r})\n"
+                "out = open(sys.argv[1], 'w', encoding='utf-8')\n"
+                "try:\n"
+                "    if sys.argv[2] == 'True':\n"
+                "        from artemis import producer\n"
+                "        producer.standard_streams()\n"
+                "    sys.stderr.write('a progress bar\\n')\n"
+                "    sys.stdout.write('a line\\n')\n"
+                "    out.write('written')\n"
+                "except Exception as error:\n"
+                "    out.write(type(error).__name__ + ': ' + str(error))\n"
+                "out.close()\n"
+            )
+        quoted = lambda text: "'" + text.replace("'", "''") + "'"
+        command = f"Start-Process -Wait -FilePath {quoted(pythonw)} -ArgumentList {quoted(chr(34) + script + chr(34))},{quoted(chr(34) + result + chr(34))},{quoted(str(fixed))}"
+        powershell = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        done = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(result, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_the_service_writes_to_stdout_and_stderr_under_pythonw(self):
+        # The service runs under pythonw.exe, where a library's progress bar failed the meaning model's download (issue 110).
+        self.assertEqual(self.windowless(True), "written")
+
+    def test_known_bad_pythonw_without_standard_streams_fails_a_write(self):
+        # The control: with no call to standard_streams, the same write fails as fastembed's download did in the service.
+        self.assertEqual(self.windowless(False), "AttributeError: 'NoneType' object has no attribute 'write'")
 
     def test_markdown_renders_as_headings_lists_and_code(self):
         out = producer.to_html("# Studio\n- **Beam**: `active` <b>\n\ntext & more")
@@ -127,6 +166,22 @@ class ProducerCase(unittest.TestCase):
         talk = producer.load("chat", {})
         self.assertEqual([turn["q"] for turn in talk["turns"]], ["Where is Aimia?", "And the Moth?"])
         self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "ask"]), 2)
+
+    def test_known_bad_each_project_has_its_own_conversation_apart_from_the_studios(self):
+        # Issue 4: until 2026-12-10 the window held 1 conversation for the whole studio, so talk about 1 project ran on in the same thread as every other.
+        studio = Runner("Studio answer.", session="run-studio")
+        producer.chat("Where is the studio?", studio)
+        beam = Runner("Beam answer.", session="run-beam")
+        producer.chat("Where is Beam?", beam, project="Beam")
+        self.assertEqual(beam.resumed, [None])
+        self.assertIn("about the project Beam alone", beam.prompts[0])
+        producer.chat("And its lightmaps?", beam, project="Beam")
+        self.assertEqual(beam.resumed, [None, "run-beam"])
+        self.assertEqual([turn["q"] for turn in producer.load(producer.chat_key("Beam"), {})["turns"]], ["Where is Beam?", "And its lightmaps?"])
+        self.assertEqual([turn["q"] for turn in producer.load("chat", {})["turns"]], ["Where is the studio?"])
+        self.assertEqual([turn["q"] for turn in producer.view("Beam")["turns"]], ["Where is Beam?", "And its lightmaps?"])
+        self.assertEqual([turn["q"] for turn in producer.view()["turns"]], ["Where is the studio?"])
+        self.assertEqual(producer.chat_key("Project Beam"), "chat.project_beam")
 
     def test_a_conversation_that_cannot_be_resumed_starts_again(self):
         producer.chat("Where is Aimia?", Runner("First.", session="run-1"))
@@ -222,7 +277,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 20)
+        self.assertEqual(tried, 7 * 23)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
