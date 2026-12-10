@@ -13,7 +13,6 @@
   <nav aria-label="Views">
     <button type="button" data-view="talk" aria-current="page">Conversation</button>
     <button type="button" data-view="sessions">Sessions</button>
-    <button type="button" data-view="picture">Picture</button>
     <button type="button" data-view="activity">Activity</button>
     <button type="button" data-view="settings">Settings</button>
   </nav>
@@ -36,9 +35,6 @@
   <section id="sessions" aria-label="Sessions" hidden>
     <div class="scroll" tabindex="0" role="region" aria-label="The sessions {name} runs"><div id="sessions-body" aria-live="polite"><p>{name} runs no session.</p></div></div>
   </section>
-  <section id="picture" aria-label="Picture" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="The whole picture of the studio"><div id="picture-body"></div></div>
-  </section>
   <section id="activity" aria-label="Activity" hidden>
     <div class="scroll" tabindex="0" role="region" aria-label="Runs and their cost">
       <h2>Cost by day</h2>
@@ -57,13 +53,6 @@
         <input id="model-other" name="model_other" type="text" autocomplete="off">
         <label for="effort">Effort</label>
         <select id="effort" name="effort"><option value="">The default of the model</option></select>
-        <h2>When {name} wakes</h2>
-        <label for="event_pause_minutes">Minutes between wakes on session work (1 to 1440)</label>
-        <input id="event_pause_minutes" name="event_pause_minutes" type="number" min="1" max="1440" required>
-        <label for="timer_minutes">Minutes between timed looks through the day (0 turns the timer off)</label>
-        <input id="timer_minutes" name="timer_minutes" type="number" min="0" max="1440" required>
-        <label for="nightly_hour">Hour of the nightly check (0 to 23)</label>
-        <input id="nightly_hour" name="nightly_hour" type="number" min="0" max="23" required>
         <p><button>Save</button> <span id="saved" role="status"></span></p>
       </form>
     </div>

@@ -2,14 +2,9 @@
  "producer": {
   "port": 8765,
   "poll_seconds": 30,
-  "event_pause_minutes": 30,
-  "timer_minutes": 0,
   "nightly_hour": 22,
   "name": "Artemis",
   "agent": "associate-producer",
-  "focus": "Beam",
-  "stale_pull_days": 1,
-  "stale_issue_days": 2,
   "sdk_version": "0.2.189",
   "chat_turns": 50,
   "effort": "",
@@ -20,12 +15,8 @@
   "roots": [
    "Orrery"
   ],
-  "lanes": {
-   "BeamLanes": "Beam"
-  },
   "add_dirs": [
    "~/Orrery",
-   "D:/BeamLanes",
    "%LOCALAPPDATA%/OrreriumStudios",
    "~/.{assistant}/projects"
   ],
@@ -54,8 +45,6 @@
    "Bash(gh pr view:*)",
    "Bash(gh issue list:*)",
    "Bash(gh issue view:*)",
-   "Bash(py -3.13 -m artemis message:*)",
-   "PowerShell(py -3.13 -m artemis message:*)",
    "Bash(py -3.13 -m artemis start:*)",
    "PowerShell(py -3.13 -m artemis start:*)",
    "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)",

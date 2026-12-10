@@ -55,7 +55,6 @@ async function load() {
   const stay = atEnd();
   $("meta").textContent = s.meta;
   $("opening").innerHTML = s.opening;
-  $("picture-body").innerHTML = s.picture || "<p>The picture is not written yet.</p>";
   drawQuestion(s.questions || (s.question ? [s.question] : []));
   $("log").innerHTML = s.turns.map(t => '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>").join("") +
     (s.working ? '<div class="q">' + s.working + '</div><div class="a wait" id="writing">' + (s.partial || "Reading the records.") + "</div>" : "");
@@ -67,7 +66,7 @@ async function load() {
 
 function pulse(p) {
   // The answer in flight comes straight from the stream; anything else that changed is read with the whole state.
-  const key = [p.working, p.turns, p.wake, p.questions].join("|");
+  const key = [p.working, p.turns, p.questions].join("|");
   const marks = JSON.stringify(p.sessions || []);
   if (marks !== sessionsSeen) { sessionsSeen = marks; if (view === "sessions") loadSessions(); }
   if (key !== seen) { seen = key; load(); return; }
@@ -121,7 +120,6 @@ async function loadSettings() {
   $("model").value = known ? s.model : "";
   $("model-other").value = known ? "" : s.model;
   $("effort").value = s.effort;
-  for (const name of ["event_pause_minutes", "timer_minutes", "nightly_hour"]) $(name).value = s[name];
   settingsLoaded = true;
 }
 

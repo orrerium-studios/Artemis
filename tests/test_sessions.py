@@ -124,7 +124,7 @@ class SessionsCase(Base):
         self.assertEqual(json.loads(found["choices"]) if isinstance(found["choices"], str) else found["choices"], ["Allow", "Deny"])
         self.assertEqual(found["why"], "From the session Artemis: #7 A session")
         self.assertEqual(running.live[one].state, "waiting on JP")
-        producer_store.answer(producer.store(), found["id"], "Allow", "window", producer.stamp())
+        producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
         self.settled(running, one)
         result = self.clients[0].results[0]
         self.assertIsInstance(result, Allow)
@@ -139,7 +139,7 @@ class SessionsCase(Base):
         running, one = self.start([("Write", {"file_path": "C:/x.txt", "content": "x"}, None)])
         found, _ = self.open_question()
         self.assertEqual(found["question"], "Artemis: #7 A session asks to use Write:\nC:/x.txt")
-        producer_store.answer(producer.store(), found["id"], "Not that file", "window", producer.stamp())
+        producer_store.answer(producer.store(), found["id"], "Not that file", producer.stamp())
         self.settled(running, one)
         result = self.clients[0].results[0]
         self.assertIsInstance(result, Deny)
@@ -148,7 +148,7 @@ class SessionsCase(Base):
     def test_a_skipped_request_is_denied(self):
         running, one = self.start([("Bash", {"command": "rm x"}, None)])
         found, _ = self.open_question()
-        producer_store.answer(producer.store(), found["id"], "", "window", producer.stamp(), skip=True)
+        producer_store.answer(producer.store(), found["id"], "", producer.stamp(), skip=True)
         self.settled(running, one)
         self.assertIsInstance(self.clients[0].results[0], Deny)
 
@@ -158,7 +158,7 @@ class SessionsCase(Base):
         found, seconds = self.open_question()
         self.assertLess(seconds, 1.0)
         self.assertEqual(found["question"], "Which branch?")
-        producer_store.answer(producer.store(), found["id"], "working", "window", producer.stamp())
+        producer_store.answer(producer.store(), found["id"], "working", producer.stamp())
         self.settled(running, one)
         result = self.clients[0].results[0]
         self.assertIsInstance(result, Allow)
@@ -309,7 +309,7 @@ class RulingCase(Base):
         running, one = self.start([("AskUserQuestion", {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}, {"question": "Which color?", "options": [{"label": "Red"}]}]}, "")])
         found, _ = self.open_question()
         self.assertEqual(found["question"], "Which color?")
-        producer_store.answer(producer.store(), found["id"], "Red", "window", producer.stamp())
+        producer_store.answer(producer.store(), found["id"], "Red", producer.stamp())
         self.settled(running, one)
         answers = self.clients[0].results[0].updated_input["answers"]
         self.assertTrue(answers["Ship it?"].startswith("Yes (answered by Artemis from Beam docs/DECISIONS.md:5"))

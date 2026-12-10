@@ -18,19 +18,16 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | report | setup | window
-# The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
-# as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
-# session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
+# Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | status | report | setup
+# The associate producer as a program (docs/DECISIONS.md, 2026-12-02; docs/PLAN.md): a service that starts with the PC, runs the supervisor's
+# passes, holds the questions for JP, serves the page JP opens and answers him there. The agent he talks to is the definition `associate-producer`,
+# run inside this program by run_agent.
 from artemis import producer_store, tool_guard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The studio's settings come from the installed StudioOperations package; Artemis's own, `producer` and `coordinator`, from artemis.json beside this file.
 AUDIT = {**json.load(open(os.path.join(os.path.dirname(importlib.util.find_spec("studio_jobs").origin), "studio_audit.json"), encoding="utf-8")), **json.load(open(os.path.join(HERE, "artemis.json"), encoding="utf-8"))}
 CONFIG = AUDIT["producer"]
-# The type folders a studio root holds its projects in, and its worktrees folder, lowercased (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md; issue 254).
-TYPE_FOLDERS = ("games", "apps", "studio", "tools")
-WORKTREES_FOLDER = "worktrees"
 # Artemis's data folder, 1 folder per app under the company folder (JP, 2026-12-04, Artemis `docs/DECISIONS.md`); the folder of StudioOperations 1.26.0 and earlier is moved here once.
 OLD_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "StudioOperations", "producer")
 NEW_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "Artemis")
@@ -52,12 +49,9 @@ def data_folder(old=None, new=None):
 
 # Loading this module never moves a folder: until the service's first start has moved the old folder, every program keeps using it.
 DATA = NEW_DATA if os.path.isdir(NEW_DATA) or not os.path.isdir(OLD_DATA) else OLD_DATA
-# The hook events that are worth a line of the journal, and the text a session's brief opens with.
 # A console program started without this flag opens a console window of its own when the parent has none, as the service under pythonw.exe has none (Microsoft, Process Creation Flags; issue 107).
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-KINDS = ("SessionStart", "Stop", "SessionEnd", "commit", "note")
-BRIEF_CAP = 10000
-# The environment variable that marks the agent's own run, whose hook events are not queued.
+# The environment variable that marks the agent's own run, which StudioPolicy's guard reads to tell an Artemis run from a session.
 RUN_MARK = "STUDIO_PRODUCER_RUN"
 
 
@@ -74,40 +68,8 @@ def file(name):
 
 
 def store():
-    # Opens the store beside the picture. The first open in a data folder brings in what the program kept in loose files before version 1.19.0.
-    path = file("artemis.db")
-    fresh = not os.path.isfile(path)
-    held = producer_store.Store(path)
-    if fresh:
-        import_files(held)
-    return held
-
-
-def import_files(held):
-    # Moves the loose files of the earlier versions into the store, once: the queued events, the journal, the wake state and the conversation. Each file is kept beside the store with `.imported` on its name.
-    folder = file("events")
-    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        if name.endswith(".json"):
-            try:
-                with open(os.path.join(folder, name), encoding="utf-8") as f:
-                    held.add_event(json.load(f))
-            except (OSError, ValueError):
-                continue
-            os.replace(os.path.join(folder, name), os.path.join(folder, name + ".imported"))
-    try:
-        with open(file("journal.jsonl"), encoding="utf-8") as f:
-            entries = [json.loads(line) for line in f if line.strip()]
-        held.journal(entries)
-        os.replace(file("journal.jsonl"), file("journal.jsonl.imported"))
-    except (OSError, ValueError):
-        pass
-    for name, key in (("state.json", "state"), ("chat.json", "chat")):
-        try:
-            with open(file(name), encoding="utf-8") as f:
-                held.put(key, json.load(f))
-            os.replace(file(name), file(name + ".imported"))
-        except (OSError, ValueError):
-            pass
+    # Opens the store in the data folder.
+    return producer_store.Store(file("artemis.db"))
 
 
 def load(key, default):
@@ -116,15 +78,6 @@ def load(key, default):
 
 def save(key, value):
     store().put(key, value)
-
-
-def read_picture():
-    # Returns the picture the agent last wrote, or "" before its first wake.
-    try:
-        with open(file("picture.md"), encoding="utf-8") as f:
-            return f.read()
-    except OSError:
-        return ""
 
 
 def write_atomic(path, text):
@@ -136,33 +89,6 @@ def write_atomic(path, text):
     os.replace(part, path)
 
 
-def post_event(kind, fields):
-    # Puts 1 event in the queue and returns its id; it costs no model run.
-    event = {"at": stamp(), "kind": kind, "machine": os.environ.get("COMPUTERNAME", ""), **fields}
-    return store().add_event(event)
-
-
-def hook_event(text, kind=""):
-    # Turns the JSON a session hook receives on its input into an event; a hook event the journal does not keep, or one from a folder outside the studio, returns None.
-    try:
-        given = json.loads(text) if text.strip() else {}
-    except ValueError:
-        given = {}
-    kind = kind or given.get("hook_event_name", "")
-    if kind not in KINDS or os.environ.get(RUN_MARK):
-        return None
-    # A session outside the studio's folders, such as a personal project, is not the associate producer's to track and must not wake it.
-    if not project_of(given.get("cwd") or ""):
-        return None
-    keep = {key: given[key] for key in ("session_id", "cwd", "transcript_path", "reason", "source") if given.get(key)}
-    return post_event(kind, keep)
-
-
-def pending():
-    # Returns the queued events, oldest first, each with its id.
-    return store().events()
-
-
 def journal(entries):
     store().journal(entries)
 
@@ -171,104 +97,10 @@ def journal_tail(count):
     return store().journal_tail(count)
 
 
-def digest(events):
-    # Folds a batch of events into 1 line per session: its folder, how many turns it finished and whether it ended.
-    sessions = {}
-    for event in events:
-        key = event.get("session_id") or event.get("cwd") or event["kind"]
-        row = sessions.setdefault(key, {"cwd": event.get("cwd", ""), "machine": event.get("machine", ""), "first": event["at"], "last": event["at"], "kinds": {}, "notes": [], "transcript": event.get("transcript_path", "")})
-        row["last"] = event["at"]
-        row["kinds"][event["kind"]] = row["kinds"].get(event["kind"], 0) + 1
-        if event.get("text"):
-            row["notes"].append(event["text"])
-    lines = []
-    for key, row in sessions.items():
-        kinds = ", ".join(f"{kind} {n}" for kind, n in row["kinds"].items())
-        note = f" Notes: {' | '.join(row['notes'])}" if row["notes"] else ""
-        lines.append(f"- {row['machine']} {row['cwd'] or key}: {kinds}; {row['first']} to {row['last']}; transcript {row['transcript'] or 'not given'}.{note}")
-    return "\n".join(lines)
-
-
-def due(state, queued, moment):
-    # Returns why the agent should wake now, or "": the nightly check once past its hour, queued events once the pause since the last wake has passed, the timer once its interval has; nothing while the pause after a failed wake runs.
-    last = datetime.datetime.fromisoformat(state["last_wake"]) if state.get("last_wake") else None
-    since = (moment - last).total_seconds() / 60 if last else None
-    set_ = settings()
-    # A wake that failed is not tried again until the pause between wakes has passed, whatever the reason, so a nightly check that cannot run does not start again at every look.
-    failed = datetime.datetime.fromisoformat(state["last_failed"]) if state.get("last_failed") else None
-    if failed and (moment - failed).total_seconds() / 60 < set_["event_pause_minutes"]:
-        return ""
-    if moment.hour >= set_["nightly_hour"] and state.get("last_nightly") != moment.date().isoformat():
-        return "nightly"
-    if queued and (since is None or since >= set_["event_pause_minutes"]):
-        return "events"
-    if set_["timer_minutes"] and (since is None or since >= set_["timer_minutes"]):
-        return "timer"
-    return ""
-
-
-def git_out(folder, *words):
-    # 1 git command's output in a folder, or nothing when it fails.
-    try:
-        done = subprocess.run(["git", "-C", folder, *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return done.stdout.strip() if done.returncode == 0 else ""
-
-
-def project_folder(name):
-    # The main checkout of a company project: in a type folder of the first studio root (Games, Apps, Studio, Tools), else directly under it (StudioPolicy issue 254).
-    root = os.path.join(os.path.expanduser("~"), CONFIG["roots"][0])
-    for kind in TYPE_FOLDERS:
-        for folder in (os.listdir(root) if os.path.isdir(root) else []):
-            if folder.lower() == kind and os.path.isdir(os.path.join(root, folder, name)):
-                return os.path.join(root, folder, name)
-    return os.path.join(root, name)
-
-
-def places(project, folder=None):
-    # Measures every place that holds a project's work beside `working`: each lane worktree with its newest commit, its size, how it stands against `origin/working`, against GitHub and against the other lanes, and the rows of the decision log that name it. The agent reads which place is which from this and does not ask JP.
-    folder = folder or project_folder(project)
-    names = [name.lower() for name, owner in CONFIG["lanes"].items() if owner == project]
-    lanes, path = [], ""
-    for line in git_out(folder, "worktree", "list", "--porcelain").splitlines():
-        if line.startswith("worktree "):
-            path = line[9:]
-        elif line.startswith("branch refs/heads/") and any(part.startswith(name) for part in re.split(r"[\\/]+", path.lower()) for name in names):
-            lanes.append((line[18:], path))
-    if not lanes:
-        return ""
-    log = git_out(folder, "show", "origin/working:docs/DECISIONS.md").splitlines()
-    out = [f"`working` (origin): newest commit {git_out(folder, 'log', '-1', '--format=%cs', 'origin/working')}, {len(git_out(folder, 'ls-tree', '-r', '--name-only', 'origin/working').splitlines())} files. It is the reviewed line: work reaches it only through a pull request."]
-    for branch, path in lanes:
-        others = [other for other, _ in lanes if other != branch]
-        ahead, _, behind = git_out(folder, "rev-list", "--left-right", "--count", f"{branch}...origin/working").partition("\t")
-        rows = [f"{number} ({line.split('|')[1].strip()})" for number, line in enumerate(log, 1) if re.search(r"(?<![\w-])" + re.escape(branch) + r"(?![\w-])", line) and line.startswith("|")]
-        out.append(
-            f"`{branch}` ({path}): newest commit {git_out(folder, 'log', '-1', '--format=%cs %s', branch)[:110]}; {len(git_out(folder, 'ls-tree', '-r', '--name-only', branch).splitlines())} files; "
-            f"{ahead or '?'} commits not on `working` and {behind or '?'} of `working` not in it; {git_out(folder, 'rev-list', '--count', branch, '--not', '--remotes=origin') or '?'} commits not on GitHub; "
-            f"{len(git_out(path, 'status', '--porcelain').splitlines())} uncommitted files; {git_out(folder, 'rev-list', '--count', branch, '--not', *others, 'origin/working') or '?'} commits in no other lane; "
-            f"decision log rows naming it: {', '.join(rows[-6:]) or 'none'}"
-        )
-    return "\n".join(out)
-
-
-def places_text():
-    # The measurement of every project that has lanes, as the wake hands it to the agent.
-    found = [(project, places(project)) for project in sorted(set(CONFIG["lanes"].values()))]
-    return "\n\n".join(f"The places that hold {project}'s work, measured from git just now (decision log rows are lines of `docs/DECISIONS.md` on `origin/working`; read a row before you lean on it):\n{text}" for project, text in found if text)
-
-
-DEDUCE = (
-    "Settle what the records can settle before you name a need. A later row of a decision log outranks an earlier row and any older line of any file, your own instructions included. A measurement settles what exists where: git, the book, the places measured above. "
-    "When the records and the measurements point to 1 answer, state it in the picture as your reading, with the rows and the numbers it rests on, and work from it; JP corrects a reading he disagrees with. A reading closes the question: never keep or raise a question to have him confirm what you have already read, and never hand him a question whose likeliest answer you can name with its basis. "
-    "A need is only a choice that is JP's to make or something that exists only in his head: a preference, a ruling, what he did away from the PC. Which branch is newest, which holds more, what a later row replaced and what a file says are never needs. Before you call something unrecorded, search for it with Grep in every decision log and its archive under `docs`, in the design document, the roadmap and the ledger, under more than 1 wording. How the book or your picture is organized is never his question either: when the book's item list lacks what a record names, say so in the picture as a defect of the book for a session to fix."
-)
 COMMANDS = (
     "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. A command that holds `cd`, `&&`, `;`, a pipe, a loop, a redirect or a script is refused, and so is PowerShell for anything but the 2 jobs. "
     "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch to list branches, worktree list, ls-tree, diff, fetch with no refspec that writes a local branch; commit, push and worktree add only to file a ruling, in exactly the forms below; never merge, reset, switch, make, delete or change another branch, and never put an option between the folder and the subcommand), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
-    "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form. "
-    "To tell a working session something, use `py -3.13 -m artemis message <session id> <text>`; it reaches the session when its turn ends."
+    "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form."
 )
 # What Artemis does on JP's word in the chat (issue 113): it starts the session for a piece of work he names, files a ruling he states, and reads the pictures and videos he drops.
 ON_HIS_WORD = (
@@ -294,28 +126,6 @@ def held_to_standard(text, kind):
     return kept
 
 
-def attended():
-    # The projects the associate producer gives its attention to: the project in focus, then the studio's own repositories, which are the open projects of the weekly audit and the folders the routine also covers. Empty when the settings name no focus.
-    project = CONFIG.get("focus")
-    return [project] + [os.path.basename(one) for one in AUDIT["weekly"]["open_projects"]] + list(AUDIT["routine"]["also_covered"]) if project else []
-
-
-def focus_text():
-    # Where the associate producer's attention goes, as every run is told it: JP's 2 rulings of 2026-12-03 in `docs/DECISIONS.md`. Empty when the settings name no focus.
-    names = attended()
-    if not names:
-        return ""
-    project, own = names[0], ", ".join(names[1:])
-    return (
-        f"Your full attention is on {project}, by JP's rulings of 2026-12-03 in the `docs/DECISIONS.md` of StudioOperations, and this outranks any line of your instructions that says otherwise. "
-        f"{project} gets a section named `# {project}` in your picture, with where it stands, what is stuck, the drift, what you would do and your needs. "
-        f"The studio's own repositories stay in your attention, because {project} runs on them: {own}. Each one that is active gets its own section in the same shape, and you may name a need about one. "
-        f"Every other company project is a product other than {project}: it is named under `# Studio` as active or parked, and its progress is logged in 1 section named `# Log of the other projects`, 1 dated line for each thing finished, started, decided or broken, with the record that proves it. "
-        f"About such a project you state no drift, recommend nothing and never name a need, and time JP spends on one is never drift of {project}. "
-        f"A key of a fact or a need starts with the name of its project in lower case with nothing but letters and digits, then a dot."
-    )
-
-
 def gh_json(*words):
     # What 1 gh command prints as JSON, or an empty list when gh fails or prints none.
     try:
@@ -323,99 +133,6 @@ def gh_json(*words):
         return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []
-
-
-def days_since(when, moment):
-    # Whole days from an ISO time to the moment.
-    return (moment - datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))).days
-
-
-def stale(moment=None):
-    # What sits unfinished in the projects the associate producer attends to, measured from GitHub and git: an open pull request whose checks all passed and that has not changed for the set days, an issue the session account holds that has not changed for the set days, and a clean worktree whose branch is wholly in `working` and has no commit for a day.
-    moment, out = moment or now(), []
-    for name in attended():
-        repo = f"{AUDIT['github_accounts'][0]}/{name}"
-        for pull in gh_json("pr", "list", "--repo", repo, "--state", "open", "--json", "number,title,updatedAt,isDraft,statusCheckRollup"):
-            checks = [check.get("conclusion") for check in pull.get("statusCheckRollup") or []]
-            days = days_since(pull["updatedAt"], moment)
-            if not pull.get("isDraft") and checks and all(check == "SUCCESS" for check in checks) and days >= CONFIG["stale_pull_days"]:
-                out.append(f"{name}: pull request {pull['number']}, \"{pull['title']}\", passed its checks and has not changed for {days} days")
-        for issue in gh_json("issue", "list", "--repo", repo, "--assignee", "@me", "--state", "open", "--json", "number,title,updatedAt"):
-            days = days_since(issue["updatedAt"], moment)
-            if days >= CONFIG["stale_issue_days"]:
-                out.append(f"{name}: issue {issue['number']}, \"{issue['title']}\", is claimed and has not changed for {days} days")
-        folder, path, seen = project_folder(name), "", 0
-        for line in git_out(folder, "worktree", "list", "--porcelain").splitlines():
-            if line.startswith("worktree "):
-                path, seen = line[9:], seen + 1
-            elif line.startswith("branch refs/heads/") and seen > 1:  # The first entry is the project's own checkout.
-                branch = line[18:]
-                last = git_out(folder, "log", "-1", "--format=%cI", branch)
-                if last and days_since(last, moment) >= 1 and git_out(folder, "rev-list", "--count", f"origin/working..{branch}") == "0" and os.path.isdir(path) and not git_out(path, "status", "--porcelain"):
-                    out.append(f"{name}: the worktree {path} is clean and its branch `{branch}` is wholly in `working`")
-    return out
-
-
-def plans():
-    # Each plan in progress: a row of an attended project's decision log on `origin/working` that sets out stages and stands IN PROGRESS, as (project, line number, row).
-    out = []
-    for name in attended():
-        folder = project_folder(name)
-        for number, line in enumerate(git_out(folder, "show", "origin/working:docs/DECISIONS.md").splitlines(), 1):
-            if "Stage 1" in line and line.rstrip().endswith("| IN PROGRESS |"):
-                out.append((name, number, line.strip()))
-    return out
-
-
-def track_text():
-    # The plans in progress and the stale work, as the wake hands them to the agent with what to write from them.
-    held, old = plans(), stale()
-    return "\n\n".join([
-        "Plans in progress, read from the decision logs just now:\n" + ("\n".join(f"{name} `docs/DECISIONS.md:{number}`: {row}" for name, number, row in held) or "None."),
-        "Stale work, measured from GitHub and git just now:\n" + ("\n".join(old) or "None."),
-        "Right after `# Studio`, write `# Plans` and then `# Stale`. "
-        "Under `# Plans`, for each plan above: its record, then 1 line per stage with its status (COMPLETE, IN PROGRESS, NOT STARTED or BLOCKED) and the record that proves it (the issue a session claimed for it, its pull request, the measured result of what the stage is done by), then under the words `Ready to start` each stage whose earlier stages are COMPLETE and that no session has claimed an issue for, with the folder its session starts in and an opening text JP can paste into a new session there: the plan's record, what the stage builds and what it is done by. A stage that has been ready for more than 1 day is named as stuck. With no plan above, the section holds `No plan is in progress.` "
-        "Under `# Stale`, write each stale line above word for word, 1 per line, and for each what would clear it; with none, `Nothing is stale.` These 2 sections are measured: state no plan and no stale item the lists above do not hold.",
-    ])
-
-
-def wake_prompt(reason, events, picture):
-    # The message a wake hands the agent: why it woke, what the sessions did, the picture it wrote last time and the shape of the answer.
-    asked = {
-        "nightly": "This is the nightly check. Read the studio record and the whole book, bring the book in the site up to the files with the book job, check every line of your picture against the records, and correct what drifted.",
-        "events": "Sessions have worked since your last wake. Read what each one did, from its transcript's last turns and from git, and update only the parts of your picture those sessions touched.",
-        "timer": "This is the timed look. Read the studio record and look for what no session reports: work gone quiet, work that is only on this PC, issues and pull requests waiting.",
-        "first": "This is your first wake. Read the studio record and the whole book and write your picture from them.",
-    }[reason]
-    measured = places_text()
-    return "\n\n".join([
-        f"You are woken by the associate producer service, with no one present. Reason: {reason}. {asked}",
-        "What the sessions did since your last wake:\n" + (digest(events) or "No session event is queued."),
-        "Your picture as you last wrote it:\n" + (picture or "You have not written one yet."),
-        *([measured] if measured else []),
-        DEDUCE,
-        *([focus_text()] if focus_text() else []),
-        track_text(),
-        "Answer with your whole picture, rewritten, as markdown and nothing else, in these sections in this order: `# Studio` (every company project as active or parked, 1 line each), then `# Plans` and `# Stale` as told above, then 1 section per active project named `# <project>` holding `## Where it stands`, `## What changed`, `## Stuck and waiting`, `## Drift from the plan` (with what you would do about each point) and `## In flight`, and nothing after them. Every line names the record that proves it, or the fact JP gave as `fact:<key>`. File nothing in this run.",
-        producer_store.facts_text(store()) + "You never ask JP in the picture. After the picture, end your answer with 2 blocks, in this order. First 1 block fenced as ```settled that holds a JSON array, empty when it has nothing: 1 entry for each question waiting on him above that the records and the measurements answer, with `key` (the waiting key), `answer` (your reading, in a sentence) and `basis` (the rows and numbers it rests on); go through every waiting question for this, search the records again for each, settle each one for which your picture states a reading, and say the reading in the picture too. Then 1 block fenced as ```needs that holds a JSON array, empty when you need nothing. Each entry names 1 fact that no record, no measurement and no fact above holds and that only JP can give: `key` (a short name starting with the project, such as `beam.game_place`; never a key held or waiting above), `question` (about exactly 1 thing, answerable in a sentence), `choices` (2 to 4 short likely answers read from the records; he can always write his own), `why` (why you ask), `searched` (each record you searched for the answer with the words you searched for, and it must cover every decision log with its archive, the design document, the roadmap, the ledger and the files of the lanes; a need that names no search is set aside), and `decisions` (each thing you would state or recommend differently once you know). Leave out a need that changes nothing.",
-    ])
-
-
-def closing_block(text, name):
-    # Parts an answer into what comes before its closing block fenced under the given name and the JSON array that block holds; an answer without the block, or with one that does not parse, holds nothing.
-    found = re.search(r"\n```" + name + r"[ \t]*\n(.*?)\n?```\s*$", text, re.S)
-    if not found:
-        return text.strip(), []
-    try:
-        held = json.loads(found.group(1) or "[]")
-    except ValueError:
-        held = []
-    return text[:found.start()].strip(), held if isinstance(held, list) else []
-
-
-def split_needs(text):
-    # Parts the agent's answer into its picture and the facts it needs from JP, read from the closing block fenced as needs.
-    return closing_block(text, "needs")
 
 
 def assistant():
@@ -442,13 +159,13 @@ def agent_options():
     work = file("work")
     os.makedirs(work, exist_ok=True)
     options = {
-        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in (role(), DEDUCE, focus_text(), COMMANDS, ON_HIS_WORD, RECOMMEND) if part)},
+        "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in (role(), COMMANDS, ON_HIS_WORD, RECOMMEND) if part)},
         "allowed_tools": list(CONFIG["allowed_tools"]),
         "permission_mode": "dontAsk",
         "max_turns": CONFIG["max_turns"],
         "cwd": work,
         "add_dirs": [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]],
-        # The agent's own run fires the same hooks as any session; this mark keeps its events out of the queue, or each wake would cause the next.
+        # The mark StudioPolicy's guard reads to tell the agent's own run from a session.
         "env": {RUN_MARK: "1"},
     }
     set_ = settings()
@@ -570,113 +287,6 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     return {**answer, "run": run_id}
 
 
-def review_prompt(questions):
-    # The message of the run that checks the questions waiting for JP against the records, so none reaches him that the records answer.
-    asked = [{"key": question["fact_key"], "question": question["question"], "why": question["why"]} for question in questions]
-    measured = places_text()
-    return "\n\n".join([
-        "You are run by the associate producer service, with no one present, for 1 job: these questions wait for JP, and none may reach him that the records or a look at this PC can answer. Write no picture in this run.",
-        "The questions:\n" + json.dumps(asked, ensure_ascii=False),
-        *([measured] if measured else []),
-        producer_store.facts_text(store()) + DEDUCE,
-        "For each question, look for the answer before you judge it. Search with Grep, under more than 1 wording, in `docs/DECISIONS.md` and every file under `docs/archive` of the project it concerns, in its design document, roadmap and ledger, and in the files of its lanes. A question about what is installed or present on this PC is answered by looking, with Glob and Read. A question that came from how the book lists its items is answered from the record that names the items.",
-        "Answer with 1 block fenced as ```settled and nothing else: a JSON array with 1 entry per question, each holding `key`, `answer` (your reading in a sentence, or empty when only JP can say) and `basis` (the rows, files and numbers the answer rests on, or for an empty answer the records you searched and the words you searched for).",
-    ])
-
-
-def review(runner=None):
-    # Checks each question that waits for JP and was not checked before against the records, in 1 run: one the records answer is closed with the reading, and the rest are marked checked so each is searched for once. Returns the keys settled.
-    state = load("state", {})
-    checked = set(state.get("reviewed") or [])
-    fresh = [question for question in store().questions("open") if question["id"] not in checked and not producer_store.from_session(question["fact_key"])]
-    if not fresh:
-        return []
-    answer = run("review", review_prompt(fresh), runner)
-    _, settled = closing_block(chr(10) + (answer.get("text") or "").strip(), "settled")
-    done = producer_store.settle(store(), settled, stamp())
-    state = load("state", {})
-    state["reviewed"] = sorted(checked | {question["id"] for question in fresh})
-    save("state", state)
-    kept = [{"key": one.get("key"), "searched": one.get("basis")} for one in settled if isinstance(one, dict) and not str(one.get("answer") or "").strip()]
-    journal([{"at": stamp(), "kind": "review", "questions": len(fresh), "deduced": done, "kept": kept, "run": answer.get("run"), "cost_usd": answer.get("cost_usd")}])
-    return done
-
-
-def wake(reason, runner=None):
-    # Wakes the agent once: hands it the queued events, its last picture and the facts JP gave, keeps the picture it answers with, puts what it needs from JP to the question broker, and moves the events to the journal.
-    queued = pending()
-    events = [event for _, event in queued]
-    state = load("state", {})
-    picture = read_picture()
-    reason = "first" if not picture and reason != "nightly" else reason
-    started = now()
-    released = producer_store.release(store(), attended(), stamp())
-    answer = run("wake", wake_prompt(reason, events, picture), runner)
-    text, needs = split_needs((answer.get("text") or "").strip())
-    text, settled = closing_block(text, "settled")
-    kept = text.startswith("# Studio")
-    text = held_to_standard(text, "wake") if kept else text
-    deduced = producer_store.settle(store(), settled, stamp()) if kept else []
-    asked, aside = producer_store.submit(store(), needs, stamp(), attended()) if kept else ([], [])
-    if kept:
-        write_atomic(file("picture.md"), text + "\n")
-    store().drop_events([one for one, _ in queued])
-    state["last_wake"] = stamp()
-    if reason == "nightly":
-        state["last_nightly"] = started.date().isoformat()
-    save("state", state)
-    journal(events + [{"at": stamp(), "kind": "wake", "reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": deduced, "set_aside": aside, "released": released, "run": answer.get("run"), "seconds": round((now() - started).total_seconds()), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
-    try:
-        deduced = deduced + review(runner)
-    except Exception as problem:  # A failed check of the questions leaves them waiting and the wake done.
-        journal([{"at": stamp(), "kind": "review", "error": f"{type(problem).__name__}: {problem}"}])
-    return {"reason": reason, "events": len(events), "kept": kept, "asked": len(asked), "deduced": len(deduced), "cost_usd": answer.get("cost_usd")}
-
-
-def project_of(cwd):
-    # Names the company project a folder belongs to: the folder under a type folder of a studio root (Games, Apps, Studio, Tools), the project a
-    # worktree in the root's Worktrees folder is named after (<Repository><Branch>), the folder directly under a studio root, or the project a lane folder is named after (StudioPolicy issue 254).
-    parts = re.split(r"[\\/]+", os.path.normpath(cwd))
-    lowered = [part.lower() for part in parts]
-    for root in CONFIG["roots"]:
-        if root.lower() in lowered and lowered.index(root.lower()) + 1 < len(parts):
-            at = lowered.index(root.lower()) + 1
-            if lowered[at] in TYPE_FOLDERS and at + 1 < len(parts):
-                return parts[at + 1]
-            if lowered[at] == WORKTREES_FOLDER and at + 1 < len(parts):
-                base = os.sep.join(parts[:at])
-                known = sorted((n for t in TYPE_FOLDERS for n in (os.listdir(os.path.join(base, t)) if os.path.isdir(os.path.join(base, t)) else [])), key=len, reverse=True)
-                return next((name for name in known if lowered[at + 1].startswith(name.lower())), parts[at + 1])
-            return parts[at]
-    for part in parts:
-        for name in CONFIG["lanes"]:
-            if part.lower().startswith(name.lower()):
-                return CONFIG["lanes"][name]
-    return ""
-
-
-def section(picture, title):
-    # Returns the top-level section of the picture with this title, heading included, or "".
-    found = re.search(rf"^# {re.escape(title)}[ \t]*\n.*?(?=^# |\Z)", picture, re.M | re.S)
-    return found.group(0).strip() if found else ""
-
-
-def brief(cwd):
-    # The text a session is handed at its start: the associate producer's section for its project, within the cap a hook's text is held to.
-    picture = read_picture()
-    folder = project_of(cwd)
-    # A worktree folder beside a project carries the project's name and a suffix, so the longest section title the folder's name starts with is its project.
-    titles = [title.strip() for title in re.findall(r"^# (.+)$", picture, re.M) if folder.lower().startswith(title.strip().lower())]
-    project = max(titles, key=len) if folder and titles else ""
-    part = section(picture, project) if project else ""
-    if not part:
-        return ""
-    written = load("state", {}).get("last_wake", "an unknown time")
-    head = f"Brief from the associate producer, written {written}, for {project}. It is a report of the records as they stood then: check a line against its record before you act on it, and rulings stay JP's.\n\n"
-    text = head + part
-    return text if len(text) <= BRIEF_CAP else text[:BRIEF_CAP - 60].rsplit("\n", 1)[0] + "\n(The brief is cut here at the limit of a hook's text.)"
-
-
 def to_html(markdown):
     # Renders the agent's markdown as plain HTML: headings, list lines, tables, bold and code spans.
     out, block = [], ""
@@ -715,25 +325,6 @@ def to_html(markdown):
     return "\n".join(out)
 
 
-def opening(picture):
-    # The report the window opens with, taken from the picture with no model run: the plans in progress, the stale work, what changed, what is stuck and where the work drifted from the plan. The question for JP comes from the broker, beside it.
-    if not picture:
-        return "I have not written my picture of the studio yet. My first wake writes it."
-    apart = ("Studio", "Questions for JP", "Plans", "Stale", "Log of the other projects")
-    projects = [title.strip() for title in re.findall(r"^# (.+)$", picture, re.M) if title.strip() not in apart]
-    # The plans and the stale work lead the report, since they are what JP acts on first.
-    out = [part for part in (section(picture, "Plans"), section(picture, "Stale")) if part]
-    for theme in ("What changed", "Stuck and waiting", "Drift from the plan"):
-        parts = []
-        for project in projects:
-            found = re.search(rf"^## {re.escape(theme)}[ \t]*\n(.*?)(?=^##? |\Z)", section(picture, project), re.M | re.S)
-            if found and found.group(1).strip():
-                parts.append(f"## {project}\n{found.group(1).strip()}")
-        if parts:
-            out.append(f"# {theme}\n" + "\n".join(parts))
-    return "\n".join(out) or "My picture holds no change, nothing stuck and no drift."
-
-
 def spend_today():
     # Adds up what today's runs cost, every kind of run in the runs table (issue 46).
     runs = store().runs_of_day(now().date().isoformat())
@@ -749,7 +340,7 @@ LOCK = threading.Lock()
 
 UI = os.path.join(HERE, "producer_ui")
 # What JP sets in the window's settings view, each with its bounds; a value he has not set is the one in artemis.json.
-SETTINGS = {"model": None, "effort": ("", *CONFIG["efforts"]), "event_pause_minutes": (1, 1440), "timer_minutes": (0, 1440), "nightly_hour": (0, 23)}
+SETTINGS = {"model": None, "effort": ("", *CONFIG["efforts"])}
 
 
 def page():
@@ -771,14 +362,10 @@ def set_settings(given):
             if not re.fullmatch(r"[A-Za-z0-9._\[\]-]{0,80}", value):
                 return f"{name} holds a character a model's name cannot."
             kept[name] = value
-        elif isinstance(bounds[0], str):
+        else:
             if value not in bounds:
                 return f"{name} is 1 of: {', '.join(one or 'the default' for one in bounds)}."
             kept[name] = value
-        else:
-            if not value.isdigit() or not bounds[0] <= int(value) <= bounds[1]:
-                return f"{name} is a whole number from {bounds[0]} to {bounds[1]}."
-            kept[name] = int(value)
     before = settings()
     save("settings", kept)
     journal([{"at": stamp(), "kind": "settings", "changed": {name: [before[name], kept[name]] for name in kept if before[name] != kept[name]}}])
@@ -797,22 +384,18 @@ def activity():
 
 
 def view():
-    # What the page shows, as 1 JSON object: the status line, the opening report, the question the broker hands JP, the picture, the conversation, and the question in flight with the answer as far as it is written.
-    # The opening is the newest morning report (issue 90), and the picture's opening only until the service has written the first report.
+    # What the page shows, as 1 JSON object: the status line, the opening report, the questions the broker holds for JP, the conversation, and the question in flight with the answer as far as it is written.
+    # The opening is the newest morning report (issue 90).
     from artemis import report
-    picture = read_picture()
     runs, cost = spend_today()
-    written = load("state", {}).get("last_wake", "not yet")
     sweep_questions()
     asked = producer_store.next_question(store())
     listed = producer_store.ranked(store())
     return {
         "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"]} for one in listed],
-        "meta": f"Picture written {written}. Today: {runs} runs, {cost} US dollars. Events waiting: {len(pending())}.",
-        "written": written,
-        "opening": to_html(report.latest() or opening(picture)),
+        "meta": f"Today: {runs} runs, {cost} US dollars.",
+        "opening": to_html(report.latest() or "The morning report is not written yet: the service writes it after its first pass."),
         "question": {"id": asked["id"], "question": asked["question"], "choices": asked["choices"], "why": asked["why"], "decisions": asked["decisions"], "waiting": len(store().questions("open"))} if asked else None,
-        "picture": to_html(picture),
         "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in load("chat", {}).get("turns", [])],
         "working": html.escape(WORKING["question"]) if WORKING else None,
         "partial": to_html(WORKING.get("text") or "") if WORKING else "",
@@ -838,20 +421,20 @@ def session_marks():
 
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "wake": load("state", {}).get("last_wake"), "questions": len(store().questions("open")), "sessions": session_marks()}
+    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "questions": len(store().questions("open")), "sessions": session_marks()}
 
 
 def chat(question, runner=None, heard=None):
-    # 1 turn of JP's conversation with the agent in its window. The first turn hands it its picture and the facts he gave; a later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
+    # 1 turn of JP's conversation with the agent in its window. A later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
     talk = load("chat", {})
     answer = None
     if talk.get("session"):
         try:
             answer = run("chat", f"JP says: {question}", runner, resume=talk["session"], heard=heard)
-        except Exception as error:  # A conversation the SDK can no longer resume starts again below with the picture in hand.
+        except Exception as error:  # A conversation the SDK can no longer resume starts again below.
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
-        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}\n\nYour picture as you last wrote it, to check against the records before you answer:\n{read_picture() or 'You have not written one yet.'}\n\n{producer_store.facts_text(store())}\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
+        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages. He says: {question}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
     text = held_to_standard((answer.get("text") or "").strip(), "chat")
     talk = {"session": answer.get("session") or talk.get("session"), "turns": (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]}
     save("chat", talk)
@@ -885,10 +468,10 @@ def start_chat(question, runner=None):
 
 
 def take_answer(one, words, skip=False):
-    # Takes JP's answer to the broker's question from the window and holds it as a fact with its source, so it is asked once; the next wake reads it.
-    key = producer_store.answer(store(), one, words, f"JP in the {TITLE} window, {stamp()}", stamp(), skip)
+    # Takes JP's answer to a question in the broker from the window and closes it, so the session waiting on it reads his words.
+    key = producer_store.answer(store(), one, words, stamp(), skip)
     if key:
-        journal([{"at": stamp(), "kind": "fact", "key": key, "skipped": bool(skip)}])
+        journal([{"at": stamp(), "kind": "answer", "key": key, "skipped": bool(skip)}])
     return key
 
 
@@ -922,9 +505,8 @@ def next_asked():
 
 
 def ask(question, runner=None):
-    # Puts JP's question to the agent with its picture in hand and returns the answer; the run is journaled with its cost.
-    picture = read_picture()
-    answer = run("ask", f"JP asks you, through your page: {question}\n\nYour picture as you last wrote it, to check against the records before you answer:\n{picture or 'You have not written one yet.'}\n\n{producer_store.facts_text(store())}\nAnswer him as his associate producer, with the record behind each statement. File nothing in this run.", runner)
+    # Puts JP's question to the agent and returns the answer; the run is journaled with its cost.
+    answer = run("ask", f"JP asks you, through your page: {question}\n\nAnswer him as his associate producer, with the record behind each statement. File nothing in this run.", runner)
     journal([{"at": stamp(), "kind": "ask", "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     return held_to_standard((answer.get("text") or "").strip(), "ask")
 
@@ -1052,10 +634,7 @@ def site(runner=None, port=None):
             # The page builds its lists from the choices: the models by their exact IDs and the effort levels, from artemis.json.
             return JSONResponse({**await run_in_threadpool(settings), "choices": {"models": CONFIG["models"], "efforts": CONFIG["efforts"]}}, headers=fresh)
         problem = await run_in_threadpool(set_settings, await form(request))
-        return PlainTextResponse(problem, 400) if problem else PlainTextResponse("Saved. It holds from the next wake and the next message.")
-
-    async def picture(request):
-        return PlainTextResponse(read_picture(), media_type="text/markdown; charset=utf-8", headers=fresh)
+        return PlainTextResponse(problem, 400) if problem else PlainTextResponse("Saved. It holds from the next message.")
 
     async def events(request):
         async def stream():
@@ -1106,7 +685,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -1148,7 +727,7 @@ def serve(runner=None, port=None):
 
 
 def service(runner=None, rounds=None, pause=None):
-    # The service: serves the page and, every pause, wakes the agent when a wake is due. A wake that fails is journaled and the service goes on.
+    # The service: serves the page and, every pause, runs the supervisor's pass once its interval has passed, then builds the morning report again and archives finished sessions.
     server = serve(runner)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # Every session the coordinator starts runs inside this program, through the Agent SDK, in the window (issue 69).
@@ -1169,16 +748,6 @@ def service(runner=None, rounds=None, pause=None):
                     sessions.RUNNING.tidy()
                 except Exception as error:  # A failed tidy is journaled and the service goes on.
                     journal([{"at": stamp(), "kind": "session_tidy_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
-            reason = due(load("state", {}), pending(), now())
-            if reason:
-                try:
-                    print(f"{stamp()} wake: {wake(reason, runner)}", flush=True)
-                except Exception as error:  # A failed run must not stop the service that every later wake depends on.
-                    journal([{"at": stamp(), "kind": "wake_failed", "reason": reason, "error": f"{type(error).__name__}: {error}"[:500]}])
-                    state = load("state", {})
-                    state["last_wake"] = state["last_failed"] = stamp()
-                    save("state", state)
-                    print(f"{stamp()} wake failed: {type(error).__name__}: {error}", flush=True)
             done += 1
             time.sleep(CONFIG["poll_seconds"] if pause is None else pause)
     finally:
@@ -1211,32 +780,14 @@ def look_over(looked, moment=None):
 
 
 def status():
-    state = load("state", {})
-    runs, cost = spend_today()
-    return f"Last wake: {state.get('last_wake', 'none')}. Last nightly check: {state.get('last_nightly', 'none')}. Events waiting: {len(pending())}. Today: {runs} runs, {cost} US dollars. Picture: {'written' if os.path.isfile(file('picture.md')) else 'not written'}."
-
-
-
-
-def window():
-    # Opens the associate producer's window: the app each release installs under the user's programs, started through the folder that always names the newest version.
-    exe = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", TITLE, "current", TITLE + ".exe")
-    if not os.path.isfile(exe):
-        sys.exit(f"{exe} is missing: the window app is installed by a release of Artemis.")
-    subprocess.Popen([exe], close_fds=True, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-
-
-def stop_message(text):
-    # What the Stop hook prints for a session Artemis messaged: the decision that keeps the session going with the messages as its reason, delivered once; "" for any other hook event or session.
-    from artemis import coordinator
+    # The line the install check prints from the installed package (DEFINITION_OF_DONE.md, step 3): the supervisor's last pass, the open questions and the day's spend.
     try:
-        given = json.loads(text) if text.strip() else {}
-    except ValueError:
-        return ""
-    if given.get("hook_event_name") != "Stop":
-        return ""
-    waiting = coordinator.deliver(given.get("session_id") or "")
-    return json.dumps({"decision": "block", "reason": waiting}) if waiting else ""
+        with open(POLL, encoding="utf-8") as f:
+            polled = json.load(f).get("polled") or "none"
+    except (OSError, ValueError):
+        polled = "none"
+    runs, cost = spend_today()
+    return f"Last pass: {polled}. Open questions: {len(store().questions('open'))}. Today: {runs} runs, {cost} US dollars."
 
 
 def said(one, answer):
@@ -1270,16 +821,7 @@ def started_by_service(fields):
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     job = args[0] if args else ""
-    if job == "event":
-        given = sys.stdin.read() if not sys.stdin.isatty() else ""
-        hook_event(given, args[1] if len(args) > 1 else "")
-        handed = stop_message(given)
-        if handed:
-            print(handed)
-    elif job == "coordinate":
-        from artemis import supervisor
-        print(json.dumps(supervisor.supervise(), indent=1, default=str))
-    elif job == "start" and len(args) > 2 and all(re.fullmatch(r"#\d+", one) for one in args[2:]):
+    if job == "start" and len(args) > 2 and all(re.fullmatch(r"#\d+", one) for one in args[2:]):
         # Issues that already exist, by their numbers: `start <owner>/<name> #<number> [#<number> ...]`.
         from artemis import coordinator
         entry = started_by_service({"slug": args[1], "issues": " ".join(args[2:])})
@@ -1298,23 +840,6 @@ def main(args=None):
             except (RuntimeError, ValueError) as error:
                 sys.exit(str(error))
         print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
-    elif job == "message" and len(args) > 2:
-        from artemis import coordinator
-        try:
-            print(f"Queued: {coordinator.message(args[1], ' '.join(args[2:]))} waiting for {args[1]}.")
-        except ValueError as error:
-            sys.exit(str(error))
-    elif job == "brief":
-        try:
-            given = json.loads(sys.stdin.read()) if not sys.stdin.isatty() else {}
-        except ValueError:
-            given = {}
-        hook_event(json.dumps(given), "SessionStart")
-        text = brief(given.get("cwd") or os.getcwd())
-        if text:
-            print(text)
-    elif job == "wake":
-        print(wake(args[args.index("--reason") + 1] if "--reason" in args else "events"))
     elif job == "ask-jp":
         # `ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question>`: a working session's question to JP, answered in this window (issue 51).
         given, choices, words, rest = {}, [], [], iter(args[1:])
@@ -1356,10 +881,8 @@ def main(args=None):
         report.show()
     elif job == "setup":
         print(setup())
-    elif job == "window":
-        window()
     else:
-        sys.exit("Usage: py -3.13 -m artemis service | wake [--reason <text>] | event [<kind>] | brief | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | coordinate | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | message <session id> <text> | status | report | setup | window")
+        sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | status | report | setup")
 
 
 if __name__ == "__main__":

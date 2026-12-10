@@ -230,8 +230,8 @@ class ServedCase(Case):
         with open(os.path.join(self.root, "report.md"), encoding="utf-8") as f:
             self.assertEqual(f.read(), printed.getvalue())
 
-    def test_the_window_opens_with_the_newest_report_and_with_the_pictures_opening_until_one_is_written(self):
-        self.assertIn("not written my picture", producer.view()["opening"])
+    def test_the_window_opens_with_the_newest_report_and_says_so_until_one_is_written(self):
+        self.assertIn("The morning report is not written yet", producer.view()["opening"])
         report.make(moment=MORNING)
         opening = producer.view()["opening"]
         self.assertIn("<h1>Morning report</h1>", opening)

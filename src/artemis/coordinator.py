@@ -5,9 +5,9 @@ import re
 import subprocess
 import uuid
 
-# Usage: py -3.13 -m artemis coordinate | start <owner>/<name> <issue title> <issue body> | message <session id> <text>
+# Usage: py -3.13 -m artemis start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...]
 # Artemis as JP's coordinator (StudioPolicy docs/DECISIONS.md:176 and :177; issues 109 and 110): after a group's pull request merges, Artemis alone
-# starts the session for that repository's next group, and it can message a working session. This is the service delivery manager role of the
+# starts the session for that repository's next group. This is the service delivery manager role of the
 # Kanban Method (Anderson, Kanban, 2010): one role pulls the next item when capacity frees. Every recommendation Artemis gives names, in the same
 # sentence, the industry standard it comes from and the decision log row it rests on (C16); `refused` names each one that does not.
 from artemis import producer
@@ -269,25 +269,3 @@ def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
     entry = start(repository_of(slug), slug, issues, opener)
     producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
     return entry
-
-
-def message(session_id, text):
-    # Queues a message to a working session, delivered when its turn next ends. A message with a recommendation that names no industry standard and no decision log row is refused whole (issue 110).
-    gone = refused(text)
-    if gone:
-        raise ValueError("refused: each recommendation names its industry standard and its decision log row in the same sentence (C16): " + " | ".join(gone))
-    inbox = producer.load("inbox", {})
-    inbox.setdefault(session_id, []).append({"at": producer.stamp(), "text": text})
-    producer.save("inbox", inbox)
-    producer.journal([{"at": producer.stamp(), "kind": "message", "session_id": session_id, "text": text}])
-    return len(inbox[session_id])
-
-
-def deliver(session_id):
-    # The messages waiting for a session, taken out of the inbox, as the text its Stop hook hands back; "" when none waits.
-    inbox = producer.load("inbox", {})
-    waiting = inbox.pop(session_id, []) if session_id else []
-    if not waiting:
-        return ""
-    producer.save("inbox", inbox)
-    return "\n\n".join(f"Message from Artemis, {one['at']}: {one['text']}" for one in waiting)

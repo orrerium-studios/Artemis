@@ -22,7 +22,7 @@ from artemis import producer, producer_store
 
 APP = os.path.join(HERE, "..", "app")
 EXE = os.path.join(APP, "dist", "win-unpacked", "Artemis.exe")
-PICTURE = "# Studio\n- Beam: active (studio record line 13)\n\n# Beam\n## What changed\n- Moth wings locked (`approved/LEDGER.md:30`)\n"
+REPORT = "# Morning report\n\n## Beam\n- Merged: Moth wings locked (`approved/LEDGER.md:30`)\n"
 user = ctypes.windll.user32
 user.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
@@ -100,7 +100,7 @@ class AppCase(unittest.TestCase):
         data, producer.DATA = producer.DATA, os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(setattr, producer, "DATA", data)
         self.addCleanup(producer.WORKING.clear)
-        producer.write_atomic(producer.file("picture.md"), PICTURE)
+        producer.write_atomic(producer.file("report.md"), REPORT)
         self.port, self.debug, self.profile = free_port(), free_port(), tempfile.mkdtemp()
         self.server, self.procs, self.last = None, [], None
         self.play = sync_playwright().start()

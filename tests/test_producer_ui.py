@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 # Usage: py -3.13 tests/test_producer_ui.py
 # Drives the associate producer's page in the installed Microsoft Edge, headless, against the real service with a stand-in for the agent run:
-# what JP sees and does in each of the 4 views, at the window's sizes, and the page's accessibility under the WCAG 2.2 AA rules of axe-core
+# what JP sees and does in each of its views, at the window's sizes, and the page's accessibility under the WCAG 2.2 AA rules of axe-core
 # (the measure of ProtoZoa's `scripts\measure.py`).
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
@@ -20,10 +20,9 @@ from artemis import producer, producer_store
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 SIZES = ((1100, 860), (520, 480), (320, 568))
-PICTURE = "# Studio\n- Beam: active (studio record line 13)\n\n# Beam\n## Where it stands\n- Aimia: master locked (`approved/LEDGER.md:11`)\n## What changed\n" + "\n".join(f"- Change {n} of the day (`docs/DECISIONS.md:{400 + n}`)" for n in range(60)) + "\n## Stuck and waiting\n- The rig waits on JP since 2026-11-28\n## Drift from the plan\n- The roadmap says maps first and the work is on bugs. I would finish the Moth, then return to maps.\n"
-NEEDS = [{"key": "beam.game_place", "question": "Which place holds the game?", "choices": ["lane-i", "lane-k", "game-build"], "why": "The book measures 2 places.", "searched": ["docs/DECISIONS.md"], "decisions": ["what the book measures", "what I call the build"]},
-         {"key": "beam.played", "question": "What have you played?", "choices": [], "why": "", "searched": ["docs/DECISIONS.md"], "decisions": ["which steps are complete"]}]
-
+REPORT = "# Morning report\n\n## Beam\n" + "\n".join(f"- Merged: change {n} of the day (`docs/DECISIONS.md:{400 + n}`)" for n in range(60)) + "\n- Blocked: the rig waits on JP since 2026-11-28\n- Next: the Moth\n"
+# The questions 2 working sessions put to JP.
+ASKED = [("s1", "Beam: #4 Place", "Which place holds the game?", ["lane-i", "lane-k", "game-build"]), ("s2", "Beam: #5 Play", "What have you played?", [])]
 
 class Agent:
     # Stands in for the agent run: writes its answer in pieces, as the real one does, and waits at a gate when the test holds one.
@@ -32,8 +31,8 @@ class Agent:
 
     def __call__(self, prompt, resume=None):
         self.prompts.append(prompt)
-        if prompt.startswith("You are woken"):
-            return {"text": PICTURE + "\n```needs\n" + json.dumps(NEEDS) + "\n```", "cost_usd": 1.25, "usage": {"input_tokens": 10}, "turns": 4, "session": None}
+        if prompt.startswith("You plan"):
+            return {"text": "No gap.", "cost_usd": 1.25, "usage": {"input_tokens": 10}, "turns": 4, "session": None}
         heard = producer.STREAM.get()
         if heard:
             heard(None)
@@ -70,14 +69,13 @@ class PageCase(unittest.TestCase):
 
     def setUp(self):
         data, producer.DATA = producer.DATA, os.path.realpath(tempfile.mkdtemp())
-        # The page tests ask neither GitHub nor the real repositories for stale work, plans or places.
-        for measure, empty in (("stale", lambda moment=None: []), ("plans", lambda: []), ("places", lambda project, folder=None: "")):
-            self.addCleanup(setattr, producer, measure, getattr(producer, measure))
-            setattr(producer, measure, empty)
         self.addCleanup(setattr, producer, "DATA", data)
         self.addCleanup(producer.WORKING.clear)
         self.agent = Agent()
-        producer.wake("events", self.agent)
+        producer.write_atomic(producer.file("report.md"), REPORT)
+        for session, title, question, choices in ASKED:
+            producer.ask_jp(session, title, question, choices, wait=False)
+        producer.run("plan", "You plan ahead.", self.agent)
         server = producer.serve(self.agent, port=0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -98,9 +96,8 @@ class PageCase(unittest.TestCase):
     def test_the_window_opens_with_the_report_and_the_brokers_question(self):
         self.assertEqual(self.page.title(), "Artemis")
         report = self.page.inner_text("#opening")
-        for part in ("What changed", "Change 59 of the day", "Stuck and waiting", "Drift from the plan"):
+        for part in ("Morning report", "change 59 of the day", "the rig waits on JP", "Next: the Moth"):
             self.assertIn(part, report)
-        self.assertNotIn("Where it stands", report)
         asked = self.page.inner_text("#asked")
         self.assertIn("Which place holds the game?", asked)
         self.assertIn("A question for you, 1 of 2", asked)
@@ -167,14 +164,17 @@ class PageCase(unittest.TestCase):
         self.assertFalse(self.page.is_disabled("#send"))
         self.assertEqual(self.errors, [])
 
-    def test_a_tapped_choice_and_typed_words_become_facts_and_the_next_question_shows(self):
+    def answers(self):
+        # JP's answer to each question, by its words, as the session that asked reads it.
+        return {one["question"]: one["answer"] for one in producer.store().questions() if one["status"] == "answered"}
+
+    def test_a_tapped_choice_and_typed_words_answer_the_questions_and_the_next_question_shows(self):
         self.page.click("#choices button:has-text('lane-k')")
         self.page.wait_for_function("document.getElementById('asked').innerText.includes('What have you played?')")
         self.page.fill("#words", "Race on the Workshop map")
         self.page.click("#own button:has-text('Answer')")
         self.page.wait_for_function("document.getElementById('asked').hidden")
-        facts = {fact["key"]: (fact["value"], fact["state"]) for fact in producer.store().facts()}
-        self.assertEqual(facts, {"beam.game_place": ("lane-k", "known"), "beam.played": ("Race on the Workshop map", "known")})
+        self.assertEqual(self.answers(), {"Which place holds the game?": "lane-k", "What have you played?": "Race on the Workshop map"})
         self.assertIsNone(producer_store.next_question(producer.store()))
         self.assertEqual(self.errors, [])
 
@@ -190,50 +190,44 @@ class PageCase(unittest.TestCase):
         self.page.fill("#words", "Race on the Workshop map")
         self.page.click("#own button:has-text('Answer')")
         self.page.wait_for_function("document.getElementById('asked').innerText.includes('Which place holds the game?') && !document.getElementById('next')")
-        facts = {fact["key"]: fact["value"] for fact in producer.store().facts()}
-        self.assertEqual(facts, {"beam.played": "Race on the Workshop map"})
+        self.assertEqual(self.answers(), {"What have you played?": "Race on the Workshop map"})
         self.assertEqual(self.errors, [])
 
-    def test_the_picture_and_the_activity_views_show_the_whole_picture_and_each_run_with_its_cost(self):
-        self.page.click("nav button:has-text('Picture')")
-        self.assertTrue(self.page.is_hidden("#talk"))
-        self.assertIn("Where it stands", self.page.inner_text("#picture"))
-        self.assertEqual(self.page.get_attribute("nav button:has-text('Picture')", "aria-current"), "page")
-        self.assertIsNone(self.page.get_attribute("nav button:has-text('Conversation')", "aria-current"))
+    def test_the_activity_view_shows_each_run_with_its_cost(self):
         self.page.click("nav button:has-text('Activity')")
+        self.assertTrue(self.page.is_hidden("#talk"))
+        self.assertEqual(self.page.get_attribute("nav button:has-text('Activity')", "aria-current"), "page")
+        self.assertIsNone(self.page.get_attribute("nav button:has-text('Conversation')", "aria-current"))
         self.page.wait_for_selector("#runs tbody tr")
-        row = self.page.locator("#runs tbody tr", has=self.page.locator("td", has_text="wake")).first.locator("td").all_inner_texts()
-        self.assertEqual((row[1], row[3], row[4], row[5]), ("wake", "4", "1.25", "done"))
+        row = self.page.locator("#runs tbody tr", has=self.page.locator("td", has_text="plan")).first.locator("td").all_inner_texts()
+        self.assertEqual((row[1], row[3], row[4], row[5]), ("plan", "4", "1.25", "done"))
         today = self.page.locator("#days tbody tr").first.locator("td").all_inner_texts()
-        # The wake (1.25) and the review of the questions it asked (0.5) are both runs of the day (issue 46).
-        self.assertEqual(today[1:], ["2", "1.75"])
+        # Every run of the day counts toward its spend (issue 46).
+        self.assertEqual(today[1:], ["1", "1.25"])
         self.assertEqual(self.page.locator("#days tbody tr").count(), 7)
         self.assertEqual(self.errors, [])
 
     def test_the_settings_view_keeps_what_jp_sets_and_refuses_what_is_out_of_bounds(self):
         self.page.click("nav button:has-text('Settings')")
-        self.page.wait_for_function("document.getElementById('event_pause_minutes').value !== ''")
-        self.assertEqual((self.page.input_value("#event_pause_minutes"), self.page.input_value("#timer_minutes"), self.page.input_value("#nightly_hour"), self.page.input_value("#model")), ("30", "0", "22", ""))
+        self.page.wait_for_function("document.getElementById('effort').options.length > 1")
+        self.assertEqual((self.page.input_value("#model"), self.page.input_value("#effort")), ("", ""))
         self.assertEqual(self.page.eval_on_selector_all("#model option", "options => options.map(o => o.value)"), ["", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
         self.assertEqual(self.page.eval_on_selector_all("#effort option", "options => options.map(o => o.value)"), ["", "low", "medium", "high", "xhigh", "max"])
         self.page.select_option("#model", "claude-sonnet-5-5")
         self.page.select_option("#effort", "medium")
-        self.page.fill("#event_pause_minutes", "45")
-        self.page.fill("#timer_minutes", "120")
         self.page.click("#settings-form button")
         self.page.wait_for_function("document.getElementById('saved').innerText.startsWith('Saved.')")
-        self.assertEqual(producer.settings(), {"model": "claude-sonnet-5-5", "effort": "medium", "event_pause_minutes": 45, "timer_minutes": 120, "nightly_hour": 22})
+        self.assertEqual(producer.settings(), {"model": "claude-sonnet-5-5", "effort": "medium"})
         self.page.fill("#model-other", "a-model-of-its-own")
         with self.page.expect_response(lambda reply: reply.url.endswith("/settings") and reply.request.method == "POST"):
             self.page.click("#settings-form button")
         self.assertEqual(producer.settings()["model"], "a-model-of-its-own")
-        self.page.evaluate("document.getElementById('nightly_hour').removeAttribute('max')")
-        self.page.fill("#nightly_hour", "31")
+        self.page.fill("#model-other", "a model; rm")
         with self.page.expect_response(lambda reply: reply.url.endswith("/settings") and reply.request.method == "POST") as sent:
             self.page.click("#settings-form button")
         self.assertEqual(sent.value.status, 400)
-        self.page.wait_for_function("document.getElementById('saved').innerText.includes('whole number from 0 to 23')")
-        self.assertEqual(producer.settings()["nightly_hour"], 22)
+        self.page.wait_for_function("document.getElementById('saved').innerText.includes('cannot')")
+        self.assertEqual(producer.settings()["model"], "a-model-of-its-own")
         self.assertEqual(self.errors, [])
 
     def test_every_view_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):
@@ -241,7 +235,7 @@ class PageCase(unittest.TestCase):
         self.page.fill("#q", "Where is Aimia?")
         self.page.keyboard.press("Enter")
         self.page.wait_for_selector("#log .a table")
-        for name in ("Conversation", "Picture", "Activity", "Settings"):
+        for name in ("Conversation", "Activity", "Settings"):
             self.page.click(f"nav button:has-text('{name}')")
             self.page.wait_for_timeout(300)
             for width, height in SIZES[:2]:
