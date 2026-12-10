@@ -21,7 +21,7 @@ import uuid
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02): a service that starts with the PC, takes in what every session does
 # as events, wakes the agent on them, on a timer and for the nightly check, keeps the agent's standing picture of the studio, hands each
 # session its brief, and serves the page JP opens. The agent itself is the definition `associate-producer`, run unattended inside this program by run_agent.
-from artemis import producer_store
+from artemis import producer_store, tool_guard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The studio's settings come from the installed studio-operations package; Artemis's own, `producer` and `coordinator`, from artemis.json beside this file.
@@ -250,7 +250,7 @@ DEDUCE = (
 )
 COMMANDS = (
     "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. A command that holds `cd`, `&&`, `;`, a pipe, a loop, a redirect or a script is refused, and so is PowerShell for anything but the 2 jobs. "
-    "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch, worktree list, ls-tree, diff, fetch; commit, push and worktree add only to file a ruling as below; never merge, reset, switch or change another branch), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
+    "The forms: `git -C \"<folder>\" <subcommand> ...` (read with it: log, show, rev-list, merge-base, status, branch to list branches, worktree list, ls-tree, diff, fetch with no refspec that writes a local branch; commit, push and worktree add only to file a ruling, in exactly the forms below; never merge, reset, switch, make, delete or change another branch, and never put an option between the folder and the subcommand), `gh pr list --repo <owner>/<name> ...`, `gh pr view`, `gh issue list`, `gh issue view` (each with `--repo`), `py -3.13 -m studio_jobs record` and `py -3.13 -m studio_jobs book ...`. "
     "Read a file or a part of one with the Read tool by offset and limit, a transcript included, and search with Grep and Glob. When a command is refused, write it again in one of these forms; do not report that you could not reach git or GitHub before you have tried the form. "
     "To tell a working session something, use `py -3.13 -m artemis message <session id> <text>`; it reaches the session when its turn ends."
 )
@@ -494,7 +494,9 @@ def run_agent(prompt, resume=None):
     # Runs the agent once through the SDK and returns its text, its cost in US dollars, its token counts, its turns and the run's id; `resume` continues the run with that id, which is how a conversation keeps what was said.
     kit = sdk()
     heard = STREAM.get()
-    options = getattr(kit, assistant().capitalize() + "AgentOptions")(**agent_options(), **({"resume": resume} if resume else {}), **({"include_partial_messages": True} if heard else {}))
+    # Every tool call passes the tool guard first, which refuses a command the allowed tools' text patterns would let through and the instructions forbid (issue 44).
+    guard = {"PreToolUse": [kit.HookMatcher(matcher=None, hooks=[tool_guard.hook])]}
+    options = getattr(kit, assistant().capitalize() + "AgentOptions")(**agent_options(), hooks=guard, **({"resume": resume} if resume else {}), **({"include_partial_messages": True} if heard else {}))
 
     async def run():
         result = None
