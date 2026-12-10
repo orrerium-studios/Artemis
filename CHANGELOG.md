@@ -4,6 +4,10 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-09: the task `\Orrerium\Associate producer` starts a stopped service again within 5 minutes: its sign-in trigger repeats every 5 minutes with no end, and a running service is left alone. Task Scheduler restarts a task only when it fails to start, so when the service ended with 0xC0000005 right after the 1.2.0 install started it, it stayed down until it was started by hand (issue 63).
+
 ## [1.2.0] - 2026-12-09
 
 ### Added
