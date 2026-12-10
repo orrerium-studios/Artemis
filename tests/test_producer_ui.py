@@ -230,6 +230,38 @@ class PageCase(unittest.TestCase):
         self.assertEqual(producer.settings()["model"], "a-model-of-its-own")
         self.assertEqual(self.errors, [])
 
+    def test_known_bad_the_catalog_moves_from_project_to_project_in_1_click(self):
+        # Known bad: before issues 4 and 16 the window had no catalog of the projects and no view of 1 project, so JP could not move from one to another.
+        from artemis import projects, supervisor
+        from studio_jobs import jobs
+        repos = ["C:/o/Games/Beam", "C:/o/Studio/StudioPolicy", "C:/o/Games/SlowLight"]
+        issues = {"o/beam": [{"number": 14, "title": "The moth flies", "labels": [{"name": "do"}]}], "o/studiopolicy": [{"number": 7, "title": "A rule", "labels": [{"name": "bug"}]}]}
+        for owner, name, value in ((jobs, "repositories", lambda: repos), (jobs, "routine_repositories", lambda found=None: [repo for repo in found if "SlowLight" not in repo]),
+                                   (jobs, "github_slug", lambda repo: "o/" + repo.rsplit("/", 1)[-1].lower()), (supervisor, "open_issues", issues.get)):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+        self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
+        jobs.CONFIG["routine"]["parked"] = ["SlowLight"]
+        producer.write_atomic(producer.file("report.md"), "# Morning report\n\n# Beam\n- **Next:** the moth\n\n# StudioPolicy\n- **Merged:** the rule of 7\n")
+        self.page.click("header nav button:has-text('Projects')")
+        self.page.wait_for_selector("#project h1")
+        self.assertEqual(self.page.locator("#catalog button").all_inner_texts(), ["Beam", "StudioPolicy", "SlowLight (parked)"])
+        self.assertEqual(self.page.get_attribute("#catalog button:has-text('Beam')", "aria-current"), "true")
+        beam = self.page.inner_text("#project")
+        for words in ("o/beam", "#14 The moth flies", "Next: the moth", "No session of Artemis runs here"):
+            self.assertIn(words, beam)
+        self.page.click("#catalog button:has-text('StudioPolicy')")
+        self.page.wait_for_function("document.querySelector('#project h1').innerText === 'StudioPolicy'")
+        policy = self.page.inner_text("#project")
+        for words in ("#7 A rule", "1 labeled `bug`", "the rule of 7"):
+            self.assertIn(words, policy)
+        self.assertNotIn("moth", policy)
+        self.assertIsNone(self.page.get_attribute("#catalog button:has-text('Beam')", "aria-current"))
+        for width, height in SIZES[:2]:
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.assertEqual(self.violations(), [], width)
+        self.assertEqual(self.errors, [])
+
     def test_every_view_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):
         self.agent.gate = None
         self.page.fill("#q", "Where is Aimia?")

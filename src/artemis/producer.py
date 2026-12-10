@@ -640,6 +640,17 @@ def site(runner=None, port=None):
         done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.stop, (given.get("id") or "").strip())
         return PlainTextResponse("Stopped.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
 
+    async def projects_list(request):
+        # The catalog of the projects Artemis attends to, active ones first, Beam first among them (issues 4 and 16).
+        from artemis import projects
+        return JSONResponse(await run_in_threadpool(projects.catalog), headers=fresh)
+
+    async def project_one(request):
+        # 1 project's own view: its state, its sessions, its open issues and its section of the morning report (issues 4 and 16).
+        from artemis import projects
+        found = await run_in_threadpool(projects.view, request.query_params.get("name") or "")
+        return JSONResponse(found, headers=fresh) if found else PlainTextResponse("The catalog holds no project by that name.", 404)
+
     async def asset(request):
         # The page's own 2 files, and no other file of the folder.
         name = request.path_params["name"]
@@ -707,7 +718,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
