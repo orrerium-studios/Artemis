@@ -539,7 +539,7 @@ def run_agent(prompt, resume=None):
 
 
 def run(kind, prompt, runner=None, resume=None, heard=None):
-    # 1 run of the agent in a folder of its own (the run folders of GlassSpear): the prompt, every message of the SDK, the answer, and a record with the seconds, the cost in US dollars and the token counts. A run that fails keeps its folder and its error.
+    # 1 run of the agent in a folder of its own (the run folders of ProtoZoa): the prompt, every message of the SDK, the answer, and a record with the seconds, the cost in US dollars and the token counts. A run that fails keeps its folder and its error.
     runner = runner or run_agent
     started = now()
     run_id = f"{started.strftime('%Y%m%dT%H%M%S')}-{kind}-{uuid.uuid4().hex[:6]}"

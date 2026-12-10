@@ -276,7 +276,7 @@ class TitleCase(Case):
         hooks = os.path.join(self.root, "policy", "git-hooks")
         os.makedirs(os.path.join(self.root, "policy", "hooks"))
         with open(os.path.join(self.root, "policy", "hooks", "session_titles.json"), "w", encoding="utf-8") as f:
-            json.dump({"projects": {"Beam": ["Beam"], "GlassSpear": ["GlassSpear", "Glass Spear"]}}, f)
+            json.dump({"projects": {"Beam": ["Beam"], "ProtoZoa": ["ProtoZoa", "Glass Spear"]}}, f)
         self.patch(jobs, "HOOKS", hooks)
         self.assertEqual(coordinator.project_name("orrerium-studios/beam"), "Beam")
         with self.assertRaises(RuntimeError):

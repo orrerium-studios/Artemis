@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 # Usage: py -3.13 tests/test_producer_ui.py
 # Drives the associate producer's page in the installed Microsoft Edge, headless, against the real service with a stand-in for the agent run:
 # what JP sees and does in each of the 4 views, at the window's sizes, and the page's accessibility under the WCAG 2.2 AA rules of axe-core
-# (the measure of GlassSpear's `scripts\measure.py`).
+# (the measure of ProtoZoa's `scripts\measure.py`).
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from artemis import producer, producer_store
