@@ -4,12 +4,15 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-09: the smoke test fails when the task `\Orrerium\Associate producer` runs anything but `-m artemis service`, when the program on the page's port is not Artemis's service, and when the window app's folder `current` does not lead to the installed version; it passed while the studio-operations service ran in Artemis's place (issue 45; Continuous Delivery, Humble and Farley, 2010: the deployed state is verified, not assumed). `--no-tasks` leaves out the task and the port, for an install made with `-NoTasks`.
+
 ## [1.2.1] - 2026-12-09
 
 ### Fixed
 
 - 2026-12-09: the task `\Orrerium\Associate producer` starts a stopped service again within 5 minutes: its sign-in trigger repeats every 5 minutes with no end, and a running service is left alone. Task Scheduler restarts a task only when it fails to start, so when the service ended with 0xC0000005 right after the 1.2.0 install started it, it stayed down until it was started by hand (issue 63).
-- 2026-12-09: the smoke test fails when the task `\Orrerium\Associate producer` runs anything but `-m artemis service`, when the program on the page's port is not Artemis's service, and when the window app's folder `current` does not lead to the installed version; it passed while the studio-operations service ran in Artemis's place (issue 45; Continuous Delivery, Humble and Farley, 2010: the deployed state is verified, not assumed). `--no-tasks` leaves out the task and the port, for an install made with `-NoTasks`.
 
 ## [1.2.0] - 2026-12-09
 
