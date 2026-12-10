@@ -69,8 +69,10 @@ def started_elsewhere():
 
 def next_ready(repo, slug):
     # The Ready group StudioPolicy's open_steps.py names next for the repository, defects first and blocked groups passed over, as (number, title).
+    # Its run first removes the checkout's finished worktrees and branches (C29), and each 1 it names is journaled (issue 29).
     from studio_jobs import jobs
     code, out = coordinator.run_text(["py", "-3.13", "-I", jobs.open_steps_script(), "next", "--repo", slug], cwd=repo)
+    coordinator.cleaned(slug, out.splitlines())
     lines = [line for line in out.splitlines() if line.strip()]
     start = next((i for i, line in enumerate(lines) if line.startswith("next: #")), None)
     return [] if code or start is None else coordinator.next_group(lines[start:])
@@ -96,13 +98,22 @@ def memory_load():
         return 0
 
 
+# Whether the last pass held the PC awake, so the journal records each change and not each pass (issue 29); None before the first pass.
+AWAKE = None
+
+
 def keep_awake(on):
     # Holds the PC awake while a session runs and lets it sleep again when none does (SetThreadExecutionState; JP, 2026-12-10, docs/DECISIONS.md).
+    # Each change is journaled (issue 29).
+    global AWAKE
     try:
         flags = 0x80000000 | (0x00000001 if on else 0)
         ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(flags))
     except (AttributeError, OSError):
-        pass
+        return
+    if on != AWAKE:
+        AWAKE = on
+        producer.journal([{"at": producer.stamp(), "kind": "keep awake", "on": on}])
 
 
 def adapt(limit, short, waited, most):
@@ -168,7 +179,10 @@ def block(entry, running, reason, on=None):
         except Exception as error:  # A session that cannot stop is still marked blocked.
             producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": entry["session_id"], "error": f"stop: {type(error).__name__}: {error}"[:500]}])
     if not on:
-        producer_store.ask_for_session(producer.store(), entry["session_id"], entry["title"], f"{entry['title']} is blocked: {reason}", ["Seen"], producer.stamp())
+        # The reason put to JP is journaled as every question to him is (issue 29).
+        question = f"{entry['title']} is blocked: {reason}"
+        one = producer_store.ask_for_session(producer.store(), entry["session_id"], entry["title"], question, ["Seen"], producer.stamp())
+        producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": entry["session_id"], "title": entry["title"], "question": question, "choices": ["Seen"]}])
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "blocked", "why": reason}
 
 

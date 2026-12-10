@@ -70,12 +70,17 @@ class Session:
         producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
         return one
 
+    def decided(self, tool, data, allowed, by, words=None):
+        # Journals Artemis's Allow or Deny of 1 call of this session, with who decided it, before the session hears it (issue 29).
+        producer.journal([{"at": producer.stamp(), "kind": "session permission", "session": self.id, "title": self.name, "tool": tool, "input": detail(tool, data), "allowed": allowed, "by": by, "words": words}])
+
     async def permission(self, tool, data, context):
         # The SDK's permission callback: every question and every permission request of this session waits here for JP's answer in the window.
         types = producer.sdk()
         if tool != "AskUserQuestion" and signoff() == "auto":
             # A call the studio guard let through runs without asking: its refusals already stopped every call they cover, and in sign-off mode auto no call waits for JP (C100; JP, 2026-12-10, docs/DECISIONS.md, unattended permissions).
             self.step("allowed", f"{tool}: {detail(tool, data)}", by="guard")
+            self.decided(tool, data, True, "guard")
             return types.PermissionResultAllow(updated_input=data)
         before, self.state = self.state, "waiting on JP"
         try:
@@ -106,9 +111,11 @@ class Session:
             words = await self.wait(one)
             if words is not None and allowed(words):
                 self.step("allowed", words)
+                self.decided(tool, data, True, "JP", words)
                 return types.PermissionResultAllow(updated_input=data)
             reason = f"JP denied this in Artemis's window: {words}" if words is not None else "JP skipped this request in Artemis's window; do not run it."
             self.step("denied", reason)
+            self.decided(tool, data, False, "JP", words)
             return types.PermissionResultDeny(message=reason)
         finally:
             self.state = before if before != "waiting on JP" else "working"
@@ -251,25 +258,35 @@ class Sessions:
         return session.id
 
     def send(self, session_id, text, timeout=30):
-        # Sends a message to 1 session; False when Artemis runs no session by that id.
+        # Sends a message to 1 session; False when Artemis runs no session by that id. The message sent, from JP, follow-through or the turn check, is journaled, and so is a send that fails (issue 29).
         session = self.live.get(session_id)
         if not session or session.client is None:
             return False
-        asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
+        try:
+            asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
+        except Exception as error:
+            producer.journal([{"at": producer.stamp(), "kind": "session_message_failed", "session": session_id, "error": f"{type(error).__name__}: {error}"[:500]}])
+            raise
+        producer.journal([{"at": producer.stamp(), "kind": "session message", "session": session_id, "title": session.name, "text": text[:2000]}])
         return True
 
     def stop(self, session_id, timeout=30, held=False):
         # Stops 1 session; False when Artemis runs no session by that id. A stop on JP's word is held: the ledger records it and follow-through does not resume it (issue 3).
+        # Every stop is journaled, held or not, and so is a stop that fails (issue 29).
         session = self.live.get(session_id)
         if not session:
             return False
-        if session.client is not None and not self.tasks[session_id].done():
-            asyncio.run_coroutine_threadsafe(session.stop(), self.loop).result(timeout)
+        try:
+            if session.client is not None and not self.tasks[session_id].done():
+                asyncio.run_coroutine_threadsafe(session.stop(), self.loop).result(timeout)
+        except Exception as error:
+            producer.journal([{"at": producer.stamp(), "kind": "session_stop_failed", "session": session_id, "error": f"{type(error).__name__}: {error}"[:500]}])
+            raise
         self.tasks[session_id].cancel()
         if held:
             session.held_as = "stopped"
             mark(session_id, state="stopped")
-            producer.journal([{"at": producer.stamp(), "kind": "session stopped", "session": session_id, "title": session.name}])
+        producer.journal([{"at": producer.stamp(), "kind": "session stopped", "session": session_id, "title": session.name, "held": held}])
         return True
 
     def archive(self, session_id, why, timeout=30):

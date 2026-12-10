@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 # Usage: py -3.13 tests/test_tool_guard.py
@@ -158,6 +159,12 @@ FORBIDDEN = [
 
 
 class ToolGuardTest(unittest.TestCase):
+    def setUp(self):
+        # The hooks journal each call (issue 29), into a data folder of the test's own.
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(setattr, producer, "DATA", producer.DATA)
+        producer.DATA = self.root
+
     def test_every_form_the_instructions_name_runs(self):
         for tool, given in NAMED:
             with self.subTest(tool=tool, given=given):
@@ -216,6 +223,19 @@ class ToolGuardTest(unittest.TestCase):
         ruling = os.path.join(home, producer.CONFIG["roots"][0], "Worktrees", "ArtemisRuling20261209Scope")
         self.assertIsNone(tool_guard.refusal("Edit", {"file_path": os.path.join(ruling, "docs", "DECISIONS.md")}))
         self.assertIsNotNone(tool_guard.refusal("Edit", {"file_path": os.path.join(home, producer.CONFIG["roots"][0], "Artemis", "docs", "DECISIONS.md")}))
+
+    def test_known_bad_each_tool_call_of_the_agent_is_journaled_with_the_guards_decision(self):
+        # Known bad (issue 29): a command Artemis's own agent ran, a ruling's commit or push or a web search among them, left no journal entry.
+        asyncio.run(tool_guard.hook({"tool_name": "WebSearch", "tool_input": {"query": "ffmpeg stills"}}, "t1", None))
+        asyncio.run(tool_guard.hook({"tool_name": "Bash", "tool_input": {"command": "git -C x reset --hard"}}, "t2", None))
+        asyncio.run(tool_guard.ask_hook({"tool_name": "Bash", "tool_input": {"command": "del x"}}, "t3", None))
+        calls = [(one["kind"], one["tool"], one["input"], one["guard"]) for one in producer.journal_tail(5)]
+        self.assertEqual(calls, [
+            ("agent tool call", "WebSearch", json.dumps({"query": "ffmpeg stills"}), "passed"),
+            ("agent tool call", "Bash", "git -C x reset --hard", "refused"),
+            ("agent tool call", "Bash", "del x", "asked"),
+        ])
+        self.assertIn("`git reset` is not 1 of the forms", producer.journal_tail(2)[0]["reason"])
 
 
 if __name__ == "__main__":

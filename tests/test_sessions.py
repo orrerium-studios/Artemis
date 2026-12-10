@@ -245,6 +245,9 @@ class SessionsCase(Base):
         self.assertEqual(missing.exception.code, 404)
         self.assertEqual(post("/sessions/stop", id=one).read().decode("utf-8"), "Stopped.")
         self.assertEqual(running.live[one].state, "stopped")
+        # JP's message and his stop from the window are journaled, the stop as held (issue 29).
+        done = [(entry["kind"], entry.get("text", entry.get("held"))) for entry in producer.journal_tail(10) if entry["kind"] in ("session message", "session stopped")]
+        self.assertEqual(done, [("session message", "Go on."), ("session stopped", True)])
         # The command line's start reaches the coordinator in this program, which opens the session through the window's runner.
         from artemis import coordinator
         begun = []
@@ -320,6 +323,8 @@ class RulingCase(Base):
         self.assertTrue(answers["Ship it?"].startswith("Yes (answered by Artemis from Beam docs/DECISIONS.md:5"))
         self.assertEqual(answers["Which color?"], f"Red\n\n(Artemis: {producer_store.FILE_RULING})")
         self.assertEqual(len(producer.store().questions()), 1)
+        # The answer Artemis gave from the ruling is journaled with the ruling it quotes (issue 29).
+        self.assertEqual([(entry["question"], entry["ref"]) for entry in producer.journal_tail(20) if entry["kind"] == "answered from ruling"], [("Ship it?", "Beam docs/DECISIONS.md:5")])
 
 
 class ManageCase(Base):
@@ -445,6 +450,122 @@ class WithdrawCase(Base):
             time.sleep(0.05)
         self.assertEqual(producer_store.asked(producer.store(), found["id"])["status"], "withdrawn")
         self.assertIsNone(producer_store.next_question(producer.store()))
+
+
+class JournalCase(Base):
+    # Issue 29 (JP's ruling of 2026-12-05, docs/DECISIONS.md:14): each action on a session Artemis runs writes its
+    # journal entry, from JP's word, follow-through or the turn check alike, with the stand-in for the Agent SDK.
+    def kinds(self, count=50):
+        return [entry["kind"] for entry in producer.journal_tail(count)]
+
+    def entries(self, kind):
+        return [entry for entry in producer.journal_tail(50) if entry["kind"] == kind]
+
+    def ledgered(self, running, session_id="s-9"):
+        from artemis import coordinator
+        entry = {"session_id": session_id, "repo": "o/r", "issues": [9], "title": "Artemis: #9 Work", "folder": self.root, "branch": "group-9", "sdk": True, "state": "running"}
+        held = coordinator.read_ledger()
+        held["started"].append(entry)
+        coordinator.write_ledger(held)
+        return entry
+
+    def test_a_session_started_and_one_resumed_are_journaled(self):
+        running, one = self.start([])
+        self.settled(running, one)
+        self.assertEqual(self.entries("session started")[0]["session"], one)
+        entry = self.ledgered(running)
+        running.resume(entry)
+        self.settled(running, "s-9")
+        self.assertEqual(self.entries("session resumed")[0]["session"], "s-9")
+
+    def test_a_message_sent_and_one_that_fails_are_journaled(self):
+        # Known bad: a message sent to a session, by JP, follow-through or the turn check, left no entry.
+        running, one = self.start([])
+        self.settled(running, one)
+        self.assertTrue(running.send(one, "Push the branch now."))
+        self.assertEqual([(entry["session"], entry["text"]) for entry in self.entries("session message")], [(one, "Push the branch now.")])
+
+        async def broken(prompt):
+            raise ConnectionError("the session's program ended")
+        self.clients[0].query = broken
+        with self.assertRaises(ConnectionError):
+            running.send(one, "Again.")
+        self.assertEqual(self.kinds()[-1], "session_message_failed")
+
+    def test_every_stop_is_journaled_held_or_not_and_a_failed_stop_too(self):
+        # Known bad: a stop not on JP's word, from a block, an archive or the service's end, left no entry.
+        running, one = self.start([])
+        self.settled(running, one)
+        self.assertTrue(running.stop(one))
+        self.assertEqual([(entry["session"], entry["held"]) for entry in self.entries("session stopped")], [(one, False)])
+        other = running.open(self.root, "Artemis: #8 Another", prompt="Go.")
+        self.settled(running, other)
+
+        async def stuck():
+            raise TimeoutError("the session did not answer")
+        self.clients[1].interrupt = stuck
+        with self.assertRaises(TimeoutError):
+            running.stop(other)
+        self.assertEqual(self.kinds()[-1], "session_stop_failed")
+
+    def test_the_service_stopping_journals_each_session_it_stops(self):
+        def factory(session):
+            self.clients.append(Client(session, []))
+            return self.clients[-1]
+
+        running = sessions.Sessions(client_factory=factory)
+        one = running.open(self.root, "Artemis: #7 A session", prompt="Go.")
+        self.settled(running, one)
+        running.close()
+        self.assertEqual([entry["session"] for entry in self.entries("session stopped")], [one])
+
+    def test_each_allow_and_deny_of_a_sessions_call_is_journaled_with_who_decided(self):
+        # Known bad: a call Artemis let a session run in sign-off mode auto, and JP's Allow or Deny, left no entry that named the call.
+        running, one = self.start([("Bash", {"command": "git push -u origin group-7"}, "run git push"), ("Bash", {"command": "rm x"}, None)])
+        found, _ = self.open_question()
+        self.assertEqual(self.entries("session question")[0]["id"], found["id"])
+        producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
+        begun = time.monotonic()
+        while len(producer_store.ranked(producer.store())) == 0 and time.monotonic() - begun < 5:
+            time.sleep(0.01)
+        second = producer_store.next_question(producer.store())
+        producer_store.answer(producer.store(), second["id"], "Not that", producer.stamp())
+        self.settled(running, one)
+        decided = [(entry["input"], entry["allowed"], entry["by"], entry["words"]) for entry in self.entries("session permission")]
+        self.assertEqual(decided, [("git push -u origin group-7", True, "JP", "Allow"), ("rm x", False, "JP", "Not that")])
+        self.mode = "auto"
+        running, other = self.start([("Bash", {"command": "git status"}, None)])
+        self.settled(running, other)
+        self.assertEqual([(entry["session"], entry["allowed"], entry["by"]) for entry in self.entries("session permission")][-1], (other, True, "guard"))
+
+    def test_follow_through_journals_the_message_it_sends(self):
+        from artemis import supervisor
+        running, one = self.start([])
+        self.settled(running, one)
+        supervisor.nudge({"session_id": one, "repo": "o/r", "issues": [7], "title": "Artemis: #7 A session"}, running, "Carry on and push.")
+        self.assertEqual(self.entries("session message")[0]["text"], "Carry on and push.")
+
+    def test_a_blocked_item_journals_its_stop_and_the_question_put_to_jp(self):
+        # Known bad: the reason a blocked item put to JP was the 1 question to him with no entry.
+        from artemis import supervisor
+        running, one = self.start([])
+        self.settled(running, one)
+        supervisor.block({"session_id": one, "repo": "o/r", "issues": [7], "title": "Artemis: #7 A session"}, running, "3 attempts made no progress")
+        self.assertEqual(self.entries("session stopped")[0]["session"], one)
+        asked = self.entries("session question")[0]
+        self.assertEqual((asked["session"], asked["question"]), (one, "Artemis: #7 A session is blocked: 3 attempts made no progress"))
+
+    def test_follow_through_journals_the_resume_of_a_stopped_session(self):
+        from artemis import supervisor
+        running, one = self.start([])
+        self.settled(running, one)
+        entry = self.ledgered(running, one)
+        running.stop(one)
+        from artemis import coordinator
+        done, _ = supervisor.follow(coordinator.read_ledger(), running, lambda slug: [{"number": 9}], lambda slug, branch: None)
+        self.assertEqual(done[0]["did"], "resumed")
+        self.settled(running, one)
+        self.assertEqual(self.entries("session resumed")[0]["session"], entry["session_id"])
 
 
 if __name__ == "__main__":

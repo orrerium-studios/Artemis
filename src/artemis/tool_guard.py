@@ -217,9 +217,17 @@ def refusal(tool, given, home=None, names=None):
     return None
 
 
+def journaled(given, guard, reason):
+    # Journals 1 tool call of Artemis's own agent with the guard's decision, before the call runs, so every command, edit and web search the agent makes is in the journal (issue 29). "passed" leaves the call to the allowed tools; "asked" puts it to JP, whose answer the permission callback journals.
+    from artemis import producer, sessions
+    tool = given.get("tool_name", "")
+    producer.journal([{"at": producer.stamp(), "kind": "agent tool call", "tool": tool, "input": sessions.detail(tool, given.get("tool_input") or {}), "guard": guard, "reason": reason}])
+
+
 async def hook(given, tool_use_id, context):
     # The PreToolUse hook of every run: a refused call is denied with its reason, which the agent reads and writes its command again by; any other call goes on to the allowed tools.
     reason = refusal(given.get("tool_name", ""), given.get("tool_input") or {})
+    journaled(given, "passed" if reason is None else "refused", reason)
     if reason is None:
         return {}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Refused by Artemis's tool guard (issue 44): " + reason + "."}}
@@ -228,6 +236,7 @@ async def hook(given, tool_use_id, context):
 async def ask_hook(given, tool_use_id, context):
     # The PreToolUse hook of JP's conversation (issue 3): a call the guard refuses is not denied but asked, so the permission callback puts it to JP in the window and it runs only on his Allow; any other call goes on to the allowed tools.
     reason = refusal(given.get("tool_name", ""), given.get("tool_input") or {})
+    journaled(given, "passed" if reason is None else "asked", reason)
     if reason is None:
         return {}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "Outside the forms of Artemis's tool guard (issue 44), so JP approves it: " + reason + "."}}

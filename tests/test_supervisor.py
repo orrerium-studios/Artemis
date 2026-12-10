@@ -12,6 +12,8 @@ from artemis import coordinator, knowledge, planner, producer, producer_store, s
 from studio_jobs import jobs
 
 REPOS = ["C:/s/StudioPolicy", "C:/s/Beam", "C:/s/ProtoZoa"]
+# The real hold on the PC's sleep, which every pass of these tests replaces with a stand-in.
+KEEP_AWAKE = supervisor.keep_awake
 
 
 def issue(number, *tags, title="Work"):
@@ -289,6 +291,28 @@ class ResetCase(unittest.TestCase):
         self.assertIsNone(sessions.reset_time("The tests failed."))
         self.assertTrue(sessions.USAGE_LIMIT.search("You've hit your usage limit"))
         self.assertFalse(sessions.USAGE_LIMIT.search("2 tests failed"))
+
+
+class JournalCase(Case):
+    # Issue 29: each action of a pass is journaled as it happens, not only in the pass's entry written at its end.
+    def test_the_worktrees_and_branches_open_steps_next_removes_are_journaled(self):
+        out = "cleanup: removed the worktree C:/w/BeamGroup7 of group-7\ncleanup: deleted the branch group-7\nnext: #9 (defects)\n  #9 Fix the loader"
+        self.patch(coordinator, "run_text", lambda args, cwd=None, data=None: (0, out))
+        self.assertEqual(supervisor.next_ready("C:/s/Beam", "orrerium-studios/Beam"), [(9, "Fix the loader")])
+        entry = producer.journal_tail(1)[0]
+        self.assertEqual((entry["kind"], entry["repo"]), ("cleanup", "orrerium-studios/Beam"))
+        self.assertEqual(entry["notes"], ["cleanup: removed the worktree C:/w/BeamGroup7 of group-7", "cleanup: deleted the branch group-7"])
+        self.patch(coordinator, "run_text", lambda args, cwd=None, data=None: (0, "next: none (no issue is waiting)"))
+        supervisor.next_ready("C:/s/Beam", "orrerium-studios/Beam")
+        self.assertEqual(len(producer.journal_tail(5)), 1)
+
+    @unittest.skipUnless(sys.platform == "win32", "SetThreadExecutionState exists on Windows only")
+    def test_each_change_of_the_hold_on_the_pcs_sleep_is_journaled(self):
+        self.patch(supervisor, "AWAKE", None)
+        KEEP_AWAKE(True)
+        KEEP_AWAKE(True)
+        KEEP_AWAKE(False)
+        self.assertEqual([(one["kind"], one["on"]) for one in producer.journal_tail(5)], [("keep awake", True), ("keep awake", False)])
 
 
 if __name__ == "__main__":
