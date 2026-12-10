@@ -219,3 +219,4 @@ Each one JP decides "do" is opened as its own issue; this issue builds no fix. H
 | 2, a knowledge index searched by domain | `docs/DECISIONS.md:17` | #75 |
 | 3, an AI policy and register, an evaluation set, the role file shipped | `docs/DECISIONS.md:18` | studio-policy #301; #76 |
 | 4, finance records in ERPNext and Artemis's spend priced and explained, no cap | `docs/DECISIONS.md:19` | frappe-stack #9; #77 |
+| 4, follow-up: Artemis reads the books through a read-only, logged key | `docs/DECISIONS.md:20`; frappe-stack `docs/DECISIONS.md:92` | frappe-stack #10, pull request 11 |
