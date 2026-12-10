@@ -1,6 +1,8 @@
 import datetime
+import http.client
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -306,6 +308,63 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.post(base + "/new").status, 200)
         self.assertEqual(self.state(base)["turns"], [])
 
+    def test_new_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
+        # Issue 36: a server that answers with request data unread makes Windows reset the connection, so /new must read the body before its 409. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        class Slow(Runner):
+            def __call__(self, prompt, resume=None):
+                gate.wait(10)
+                return super().__call__(prompt, resume)
+
+        base, server = self.served(Slow("Done.", session="run-1"))
+        self.assertEqual(self.post(base + "/chat", "Where is it?").status, 202)
+        body = urllib.parse.urlencode({"q": "Again?"}).encode()
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as conn:
+            conn.sendall(b"POST /new HTTP/1.1\r\nHost: 127.0.0.1:" + str(server.server_address[1]).encode() + b"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n")
+            conn.settimeout(1)
+            with self.assertRaises(socket.timeout, msg="/new answered before it read the request"):
+                conn.recv(1024)
+            conn.settimeout(10)
+            conn.sendall(body)
+            answer = b""
+            while chunk := conn.recv(4096):
+                answer += chunk
+        self.assertTrue(answer.startswith(b"HTTP/1.1 409"), answer)
+        self.assertTrue(answer.endswith(b"A turn is still running."), answer)
+
+    def test_every_route_refuses_a_foreign_origin_and_a_foreign_host(self):
+        # Issue 43: any web page in JP's browser could send to the page, and through DNS rebinding read it. Every route of the app is sent a foreign Host, a foreign Origin and both; the test fails when any 1 is served, and a route added later is covered with no change here.
+        runner = Runner("Served.")
+        base, server = self.served(runner)
+        port = server.server_address[1]
+        own = f"127.0.0.1:{port}"
+        tried = 0
+        for route in producer.site(port=port).routes:
+            path = route.path.replace("{name}", "app.css")
+            self.assertNotIn("{", path, f"{route.path} has a path parameter this test does not fill")
+            for method in sorted(route.methods - {"HEAD"}):
+                for headers in ({"Host": "evil.example"}, {"Host": f"evil.example:{port}"}, {"Host": "127.0.0.1"}, {"Host": own, "Origin": "http://evil.example"}, {"Host": own, "Origin": "null"}, {"Host": "evil.example", "Origin": "http://evil.example"}, {"Host": own, "Origin": f"http://localhost:{port}"}):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    self.addCleanup(conn.close)
+                    conn.request(method, path, body=b"q=Where+is+it%3F&id=1&words=yes" if method == "POST" else None, headers={**headers, "Content-Type": "application/x-www-form-urlencoded"})
+                    answer = conn.getresponse()
+                    self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
+                    answer.read()
+                    tried += 1
+        self.assertEqual(tried, 7 * 13)
+        self.assertEqual(runner.prompts, [], "a refused request reached a handler")
+        self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
+        # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
+        for host in (own, f"localhost:{port}"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/answer", body=b"id=x", headers={"Host": host, "Origin": f"http://{host}", "Content-Type": "application/x-www-form-urlencoded"})
+            answer = conn.getresponse()
+            self.assertEqual((answer.status, answer.read()), (400, b"An answer names the question's id and holds words, or skips."))
+        self.assertEqual(urllib.request.urlopen(base + "/picture.md", timeout=10).status, 200)
+
     def test_a_turn_that_fails_is_shown_as_the_answer_and_frees_the_window(self):
         base, _ = self.served(Runner(error=RuntimeError("limit reached")))
         self.post(base + "/chat", "Where is it?")
@@ -368,7 +427,11 @@ class ProducerCase(unittest.TestCase):
             if result is not None:
                 yield ResultMessage(**result)
 
-        kit.ToolAgentOptions, kit.query = ToolAgentOptions, query
+        class HookMatcher:
+            def __init__(self, matcher=None, hooks=()):
+                self.matcher, self.hooks = matcher, list(hooks)
+
+        kit.ToolAgentOptions, kit.query, kit.HookMatcher = ToolAgentOptions, query, HookMatcher
 
         def sdk():
             if missing:
@@ -394,11 +457,11 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(options["env"], {producer.RUN_MARK: "1"})
         self.assertTrue(os.path.isdir(options["cwd"]))
         allowed = options["allowed_tools"]
-        # The 1 file a run may edit is a decision log, to file a ruling JP states (issue 113).
-        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/code-orrery/**/docs/DECISIONS.md)"])
+        # The 1 file a run may edit is the decision log of a ruling worktree, to file a ruling JP states (issues 113 and 44); tests/test_tool_guard.py holds every rule to the instructions.
+        self.assertEqual([tool for tool in allowed if tool.split("(")[0] in ("Edit", "Write", "NotebookEdit")], ["Edit(~/code-orrery/*-ruling-*/docs/DECISIONS.md)"])
         self.assertEqual([tool for tool in allowed if tool in ("Bash", "PowerShell")], [])
         # On JP's word a run starts a session, files a ruling through a pull request and cuts a video into stills (issue 113).
-        for tool in ("Bash(py -3.13 -m artemis start:*)", "Bash(gh pr " + "create:*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
+        for tool in ("Bash(py -3.13 -m artemis start:*)", "Bash(gh pr " + "create --repo * --base working --head ruling-*)", "Bash(ffmpeg:*)", "Bash(ffprobe:*)"):
             self.assertIn(tool, allowed)
         for words in ("artemis start <owner>/<name>", "worktree add -b ruling-", "--base working", "-frames:v 12", "Read a picture by its path"):
             self.assertIn(words, told)
@@ -424,6 +487,9 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(len(kit.runs), 2)
         self.assertEqual(kit.runs[0][0], "the prompt")
         self.assertEqual(kit.runs[0][1]["permission_mode"], "dontAsk")
+        # Every tool call of every run passes the tool guard first (issue 44).
+        (matcher,) = kit.runs[0][1]["hooks"]["PreToolUse"]
+        self.assertEqual((matcher.matcher, matcher.hooks), (None, [producer.tool_guard.hook]))
 
     def test_a_run_that_ends_in_an_error_or_with_no_result_raises(self):
         self.engine({"is_error": True, "result": "limit reached", "total_cost_usd": 0, "usage": {}, "num_turns": 1, "session_id": "run-1"})
@@ -494,6 +560,47 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual((first["fact_key"], first["question"], first["choices"], first["score"]), ("projectbeam.game_place", "Which place holds the game?", ["lane-i", "lane-k", "game-build", "another"], 2))
         aside = [entry for entry in producer.journal_tail(3) if entry["kind"] == "wake"][-1]["set_aside"]
         self.assertEqual([(one["key"], one["why"]) for one in aside], [("projectbeam.idle", "it changes no decision"), ("projectbeam.game_place", "already held or already waiting on JP")])
+
+    def test_a_session_question_comes_first_and_no_wake_or_release_takes_it_from_jp(self):
+        # Issue 51: a working session's question outranks every wake's, survives the focus release, the review and a wake's settling, and stays out of the facts every run reads.
+        place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["a", "b", "c"]}
+        producer.wake("events", Runner(self.needs(place)))
+        one, answer = producer.ask_jp("abc-123", "studio-policy: #9 A thing", "Retire main?", ["Yes", "No"], wait=False)
+        self.assertIsNone(answer)
+        first = producer_store.next_question(producer.store())
+        self.assertEqual((first["id"], first["question"], first["choices"], first["why"]), (one, "Retire main?", ["Yes", "No"], "From the session studio-policy: #9 A thing"))
+        key = first["fact_key"]
+        self.assertTrue(key.startswith("session.abc_123."))
+        self.assertEqual(producer_store.release(producer.store(), ["ProjectBeam"], producer.stamp()), [])
+        self.assertEqual(producer_store.settle(producer.store(), [{"key": key, "answer": "Yes", "basis": "row 1"}], producer.stamp()), [])
+        self.assertNotIn(key, producer_store.facts_text(producer.store()))
+        reviewer = Runner("```settled\n[]\n```")
+        producer.review(reviewer)
+        self.assertTrue(all("Retire main?" not in prompt for prompt in reviewer.prompts))
+        self.assertEqual(producer_store.next_question(producer.store())["id"], one)
+        self.assertEqual([entry["kind"] for entry in producer.journal_tail(5)].count("session question"), 1)
+
+    def test_ask_jp_waits_and_returns_jps_words_from_the_window(self):
+        # Issue 51: the command a session runs in the background ends with JP's words once he answers in the window, and the answer adds no fact.
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(zip(("id", "answer"), producer.ask_jp("s9", "Artemis: #51 Routing", "Ship it?", ["Yes"], poll=0.05))))
+        thread.start()
+        deadline = time.time() + 5
+        while not producer.store().questions("open") and time.time() < deadline:
+            time.sleep(0.05)
+        [waiting] = producer.store().questions("open")
+        self.assertEqual(producer.take_answer(waiting["id"], " Yes, ship it "), waiting["fact_key"])
+        thread.join(5)
+        self.assertEqual(result, {"id": waiting["id"], "answer": "Yes, ship it"})
+        self.assertEqual(producer.store().facts(), [])
+        skipped = {}
+        later = threading.Thread(target=lambda: skipped.update(zip(("id", "answer"), producer.ask_jp("s9", "", "Rename it?", [], poll=0.05))))
+        later.start()
+        while not producer.store().questions("open") and time.time() < deadline + 5:
+            time.sleep(0.05)
+        producer.take_answer(producer.store().questions("open")[0]["id"], "", skip=True)
+        later.join(5)
+        self.assertIsNone(skipped["answer"])
 
     def test_an_answer_becomes_a_fact_with_its_source_and_is_never_asked_again(self):
         place = {"key": "projectbeam.game_place", "question": "Which place holds the game?", "choices": ["lane-i"], "why": "", "searched": ["docs/DECISIONS.md: game, lane"], "decisions": ["what the book measures"]}
@@ -644,7 +751,20 @@ class ProducerCase(unittest.TestCase):
         seen = producer.activity()
         self.assertEqual([(run["kind"], run["cost_usd"], run["error"]) for run in seen["runs"]][::-1], [("wake", 0.5, None), ("ask", 0.25, None), ("ask", None, "RuntimeError: limit reached")])
         self.assertEqual(len(seen["days"]), 7)
-        self.assertEqual((seen["days"][0]["runs"], seen["days"][0]["cost_usd"], seen["days"][1]["runs"]), (2, 0.75, 0))
+        self.assertEqual((seen["days"][0]["runs"], seen["days"][0]["cost_usd"], seen["days"][1]["runs"]), (3, 0.75, 0))
+
+    def test_the_spend_shown_adds_up_every_run_whatever_its_kind(self):
+        # Issue 46: a review of the questions waiting for JP is a run with a cost, and the day's spend and the 7-day activity show it beside the wakes and the chat.
+        producer.wake("events", Runner(cost=0.5))
+        producer.store().ask({"fact_key": "aimia.master", "question": "Is Aimia's master locked?", "choices": [], "why": "", "decisions": ["the next render"], "score": 1}, producer.stamp())
+        producer.review(Runner("Not in the records.", cost=1.25))
+        producer.chat("Where is Aimia?", Runner("At step 3.", cost=0.25))
+        kinds = sorted(run["kind"] for run in producer.store().runs(10))
+        self.assertEqual(kinds, ["chat", "review", "wake"])
+        spent = round(sum(run["cost_usd"] for run in producer.store().runs(10)), 2)
+        self.assertEqual(producer.spend_today(), (3, spent))
+        self.assertEqual((producer.activity()["days"][0]["runs"], producer.activity()["days"][0]["cost_usd"]), (3, spent))
+        self.assertIn(f"Today: 3 runs, {spent} US dollars.", producer.status())
 
     def test_the_page_is_served_from_its_own_files_and_no_other_file_of_the_folder(self):
         base, _ = self.served(Runner())
@@ -761,7 +881,10 @@ class ProducerCase(unittest.TestCase):
         costs = {"key": "glassspear.release_date", "question": "When does it release?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: release"], "decisions": ["what I report"]}
         played = {"key": "projectbeam.played", "question": "What have you played?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: played"], "decisions": ["which items I call played"]}
         phone = {"key": "studiooperations.phone_plan", "question": "When is the phone plan due?", "choices": [], "why": "w", "searched": ["docs/DECISIONS.md: phone"], "decisions": ["what I plan next"]}
-        self.assertEqual(producer.attended(), ["ProjectBeam", "studio-policy", "studio-operations", "studio-issues", "project-template", "frappe-stack", "user-folder"])
+        # The studio's repositories come from the installed studio-jobs, whose list grows by release (issue 33), so the expected list is read from the same settings.
+        studio = [os.path.basename(one) for one in producer.AUDIT["weekly"]["open_projects"]] + list(producer.AUDIT["routine"]["also_covered"])
+        self.assertTrue({"studio-policy", "studio-operations", "user-folder"} <= set(studio))
+        self.assertEqual(producer.attended(), ["ProjectBeam"] + studio)
         runner = Runner(self.needs(costs, played, phone))
         done = producer.wake("events", runner)
         # The studio's own repositories stay in its attention beside the project in focus.

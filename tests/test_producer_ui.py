@@ -173,7 +173,8 @@ class PageCase(unittest.TestCase):
         row = self.page.locator("#runs tbody tr", has=self.page.locator("td", has_text="wake")).first.locator("td").all_inner_texts()
         self.assertEqual((row[1], row[3], row[4], row[5]), ("wake", "4", "1.25", "done"))
         today = self.page.locator("#days tbody tr").first.locator("td").all_inner_texts()
-        self.assertEqual(today[1:], ["1", "1.25"])
+        # The wake (1.25) and the review of the questions it asked (0.5) are both runs of the day (issue 46).
+        self.assertEqual(today[1:], ["2", "1.75"])
         self.assertEqual(self.page.locator("#days tbody tr").count(), 7)
         self.assertEqual(self.errors, [])
 

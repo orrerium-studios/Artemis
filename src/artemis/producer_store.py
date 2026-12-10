@@ -2,6 +2,8 @@ import json
 import os
 import re
 import sqlite3
+import time
+import uuid
 
 # The associate producer's store: 1 SQLite file beside its picture that holds the event queue, the journal, the wake state, the conversation,
 # the record of each run, the facts JP has given and the questions waiting for him (docs/DECISIONS.md, 2026-12-02 rebuild row). The fact store
@@ -17,6 +19,9 @@ create table if not exists questions (id integer primary key, fact_key text not 
 create index if not exists journal_at on journal (at);
 """
 MAX_CHOICES = 4
+# The key prefix of a question a working session puts to JP, and its rank above every wake's question, whose score is its count of decisions.
+SESSION = "session."
+SESSION_SCORE = 1000
 
 
 class Store:
@@ -24,12 +29,19 @@ class Store:
     def __init__(self, path):
         self.path = path
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        db = self.open()
-        try:
-            db.execute("pragma journal_mode = wal")
-            db.executescript(SCHEMA)
-        finally:
-            db.close()
+        # Another program opening the file at the same moment holds it briefly; the setup tries again every 100 milliseconds for up to 15 seconds (SQLite, "database is locked", SQLITE_BUSY).
+        for attempt in range(150):
+            db = self.open()
+            try:
+                db.execute("pragma journal_mode = wal")
+                db.executescript(SCHEMA)
+                return
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error) or attempt == 149:
+                    raise
+            finally:
+                db.close()
+            time.sleep(0.1)
 
     def open(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -75,10 +87,6 @@ class Store:
     def journal_tail(self, count):
         return [json.loads(row["body"]) for row in reversed(self.rows("select body from journal order by id desc limit ?", (count,)))]
 
-    def journal_of_day(self, day, kinds):
-        marks = ",".join("?" * len(kinds))
-        return [json.loads(row["body"]) for row in self.rows(f"select body from journal where at like ? and kind in ({marks}) order by id", (day + "%", *kinds))]
-
     def get(self, key, default):
         found = self.rows("select value from state where key = ?", (key,))
         return json.loads(found[0]["value"]) if found else default
@@ -92,6 +100,10 @@ class Store:
 
     def runs(self, limit):
         return [{**row, "usage": json.loads(row["usage"] or "null")} for row in self.rows("select * from runs order by rowid desc limit ?", (limit,))]
+
+    def runs_of_day(self, day):
+        # Every run of the day, whatever its kind, so the shown spend attributes every cost (FinOps Framework, cost allocation; issue 46).
+        return self.rows("select id, kind, cost_usd from runs where at like ? order by rowid", (day + "%",))
 
     def set_fact(self, key, label, value, state, source, at):
         # Holds 1 fact: `known` when JP said it, `unknown` when he skipped the question, so it is worked without and not asked again.
@@ -118,6 +130,24 @@ def norm_key(key):
     return re.sub(r"[^a-z0-9_.]+", "_", (key or "").lower()).strip("._") or "detail"
 
 
+def from_session(key):
+    # Whether a question was put to JP by a working session through `artemis ask-jp`, not by a wake (issue 51).
+    return str(key or "").startswith(SESSION)
+
+
+def ask_for_session(store, session, title, question, choices, at):
+    # Puts a working session's question into the broker ahead of every wake's, naming the session, and returns its id. It is JP's to answer: no focus release, review or wake settles it.
+    key = f"{SESSION}{norm_key(session)}.{uuid.uuid4().hex[:12]}"
+    picked = [str(one).strip() for one in choices or [] if str(one).strip()][:MAX_CHOICES]
+    return store.ask({"fact_key": key, "question": str(question).strip(), "choices": picked, "why": f"From the session {title}" if title else f"From the session {session}", "decisions": [title or session], "score": SESSION_SCORE}, at)
+
+
+def asked(store, one):
+    # The question with this id, whatever its state, or None.
+    found = store.rows("select * from questions where id = ?", (one,))
+    return found[0] if found else None
+
+
 def settled_keys(store):
     # Every key JP must not be asked about now: a fact already held, known or skipped, and a question already waiting.
     return {fact["key"] for fact in store.facts()} | {question["fact_key"] for question in store.questions("open")}
@@ -125,8 +155,8 @@ def settled_keys(store):
 
 def facts_text(store):
     # What every run is told JP has already given, and the rules for naming what it still needs from him.
-    held = [{"key": fact["key"], "about": fact["label"], "value": fact["value"], "state": fact["state"], "source": fact["source"]} for fact in store.facts()]
-    waiting = [{"key": question["fact_key"], "question": question["question"]} for question in store.questions("open")]
+    held = [{"key": fact["key"], "about": fact["label"], "value": fact["value"], "state": fact["state"], "source": fact["source"]} for fact in store.facts() if not from_session(fact["key"])]
+    waiting = [{"key": question["fact_key"], "question": question["question"]} for question in store.questions("open") if not from_session(question["fact_key"])]
     return (
         f"Facts you hold (state known: JP said it, with where and when; unknown: he skipped the question, so work without it; deduced: you read it from the records its source names, he has not said it, and his word or a newer record outranks it): {json.dumps(held, ensure_ascii=False)}\n"
         f"Questions already waiting on him: {json.dumps(waiting, ensure_ascii=False)}\n"
@@ -140,7 +170,7 @@ def settle(store, settled, at):
         if not isinstance(one, dict):
             continue
         key, answer, basis = norm_key(one.get("key")), str(one.get("answer") or "").strip(), str(one.get("basis") or "").strip()
-        found = [question for question in store.questions("open") if question["fact_key"] == key]
+        found = [question for question in store.questions("open") if question["fact_key"] == key and not from_session(key)]
         if not found or not answer or not basis:
             continue
         store.set_fact(key, found[0]["question"], answer, "deduced", basis, at)
@@ -152,7 +182,7 @@ def settle(store, settled, at):
 def outside(key, focus):
     # Whether a fact key belongs to a project outside the ones the associate producer's attention is on, given as a list of project names. A key's project is its part before the first dot, compared by letters and digits alone. With no list, no key is outside.
     bare = lambda text: re.sub(r"[^a-z0-9]+", "", str(text).lower())
-    return bool(focus) and bare(norm_key(key).split(".")[0]) not in {bare(one) for one in focus}
+    return bool(focus) and not from_session(key) and bare(norm_key(key).split(".")[0]) not in {bare(one) for one in focus}
 
 
 def release(store, focus, at):
@@ -200,6 +230,7 @@ def answer(store, one, words, source, at, skip=False):
     if not found or not (skip or words.strip()):
         return None
     question = found[0]
-    store.set_fact(question["fact_key"], question["question"], "" if skip else words.strip(), "unknown" if skip else "known", source, at)
+    if not from_session(question["fact_key"]):
+        store.set_fact(question["fact_key"], question["question"], "" if skip else words.strip(), "unknown" if skip else "known", source, at)
     store.close_question(one, "skipped" if skip else "answered", None if skip else words.strip(), at)
     return question["fact_key"]
