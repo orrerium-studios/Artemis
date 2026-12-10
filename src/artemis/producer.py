@@ -484,6 +484,11 @@ def ask_jp(session, title, question, choices, wait=True, poll=2.0):
     return one, wait_jp(one, poll)
 
 
+class Withdrawn(Exception):
+    # A question closed before JP answered it, with the reason it was withdrawn: never his answer (issue 104).
+    pass
+
+
 def wait_jp(one, poll=2.0):
     # Waits for JP's answer to a question already in the broker, such as one StudioPolicy's guard put there for a session, and returns his words, or None when he skipped it (issue 55). A question the broker does not hold raises KeyError.
     while True:
@@ -494,7 +499,9 @@ def wait_jp(one, poll=2.0):
         store().put(f"waiting.{one}", stamp())
         if found["status"] != "open":
             journal([{"at": stamp(), "kind": "session answer", "id": one, "key": found["fact_key"], "status": found["status"]}])
-            return found["answer"]
+            if found["status"] == "withdrawn":
+                raise Withdrawn(found["answer"])
+            return found["answer"] if found["status"] == "answered" else None
         time.sleep(poll)
 
 
@@ -795,6 +802,14 @@ def said(one, answer):
     return f"JP answered question {one}: {answer}" if answer is not None else f"JP skipped question {one}; work without it."
 
 
+def told(one):
+    # Waits for 1 question and returns the line its session reads, which for a withdrawn question says JP did not answer it (issue 104).
+    try:
+        return said(one, wait_jp(one))
+    except Withdrawn as gone:
+        return f"Question {one} was withdrawn before JP answered it ({gone}), so it is not his answer: ask it again if you still need it."
+
+
 def through_service(path, fields, timeout=180):
     # Sends 1 request to the service running on this PC and returns its status and text, or None when no service answers there.
     request = urllib.request.Request(f"http://127.0.0.1:{CONFIG['port']}{path}", data=urllib.parse.urlencode(fields).encode())
@@ -854,8 +869,8 @@ def main(args=None):
                 words.append(word)
         if not given.get("session") or not words:
             sys.exit("Usage: py -3.13 -m artemis ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question>")
-        one, answer = ask_jp(given["session"], given.get("title", ""), " ".join(words), choices, wait=not given.get("no_wait"))
-        print(f"Asked JP as question {one} in the {TITLE} window." if given.get("no_wait") else said(one, answer))
+        one, _ = ask_jp(given["session"], given.get("title", ""), " ".join(words), choices, wait=False)
+        print(f"Asked JP as question {one} in the {TITLE} window." if given.get("no_wait") else told(one))
     elif job == "wait-jp":
         # `wait-jp <id> [<id>...]`: waits for JP's answer to each question named, in turn, and prints it (issue 55).
         ids = [word.lstrip("#") for word in args[1:]]
@@ -863,7 +878,7 @@ def main(args=None):
             sys.exit("Usage: py -3.13 -m artemis wait-jp <id> [<id>...]")
         for one in ids:
             try:
-                print(said(int(one), wait_jp(int(one))), flush=True)
+                print(told(int(one)), flush=True)
             except KeyError:
                 print(f"No question {one} waits in the {TITLE} window.", flush=True)
     elif job == "ask":

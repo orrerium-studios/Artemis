@@ -437,6 +437,21 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(heard.getvalue().splitlines(), [f"JP answered question {waiting['id']}: Yes", "No question 999 waits in the Artemis window."])
         self.assertIsNone(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8")))
 
+    def test_known_bad_a_withdrawn_question_is_never_told_as_jps_answer(self):
+        # Issue 104: on 2026-12-10 the window withdrew question 13 and wait-jp printed "JP answered question 13: nothing waits on it any more", which a session could act on as his answer.
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            producer.main(["ask-jp", "--session", "s9", "--title", "Artemis: #104 Withdrawn", "--no-wait", "Which search?"])
+        [waiting] = producer.store().questions("open")
+        self.assertTrue(producer_store.withdraw(producer.store(), waiting["id"], "nothing waits on it any more", producer.stamp()))
+        heard = io.StringIO()
+        with contextlib.redirect_stdout(heard):
+            producer.main(["wait-jp", str(waiting["id"])])
+        self.assertEqual(heard.getvalue().splitlines(), [f"Question {waiting['id']} was withdrawn before JP answered it (nothing waits on it any more), so it is not his answer: ask it again if you still need it."])
+        with self.assertRaises(producer.Withdrawn):
+            producer.wait_jp(waiting["id"])
+
     def test_an_answer_closes_its_question_once_and_a_skip_closes_it_with_no_words(self):
         one, _ = producer.ask_jp("s1", "Beam: #4 Place", "Which place holds the game?", ["lane-i"], wait=False)
         other, _ = producer.ask_jp("s1", "Beam: #4 Place", "What have you played?", [], wait=False)
