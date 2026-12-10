@@ -12,7 +12,7 @@ const ORIGIN = new URL(SERVICE).origin;
 const ICON = path.join(__dirname, "assets", "icon.ico");
 const TASK = "\\Orrerium\\Associate producer";
 let window = null, tray = null, quitting = false, retry = null, told = null;
-// How often the app asks the service for the question waiting for JP, in milliseconds (issue 55).
+// How often the app asks the service for the question waiting for JP, in milliseconds (issue 55): the fallback while the event stream below is down.
 const LOOK = Number(process.env.ARTEMIS_LOOK_MS) || 5000;
 
 function atSignIn() {
@@ -81,6 +81,33 @@ async function look() {
   }
 }
 
+async function listen() {
+  // Reads the service's event stream, whose pulse carries the count of open questions every quarter second, and looks for the question the moment the count changes, so a session's question reaches JP in the same second (issue 69). A dropped stream is read again after 1 second.
+  let questions = null;
+  try {
+    const reply = await fetch(SERVICE + "events");
+    const reader = reply.body.getReader();
+    const text = new TextDecoder();
+    let held = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      held += text.decode(value, { stream: true });
+      const parts = held.split("\n\n");
+      held = parts.pop();
+      for (const part of parts) {
+        const line = part.split("\n").find(one => one.startsWith("data: "));
+        if (!line) continue;
+        const beat = JSON.parse(line.slice(6));
+        if (beat.questions !== questions) { questions = beat.questions; look(); }
+      }
+    }
+  } catch {
+    // The service is not answering; the poll goes on, and the stream is read again below.
+  }
+  setTimeout(listen, 1000);
+}
+
 async function load() {
   // Shows the service's page, or the page that says the service is not running and keeps trying until it is.
   clearTimeout(retry);
@@ -141,6 +168,7 @@ async function start() {
   await load();
   setInterval(look, LOOK);
   look();
+  listen();
 }
 
 app.on("before-quit", () => { quitting = true; });

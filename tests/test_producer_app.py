@@ -18,7 +18,7 @@ from playwright.sync_api import Error as PlaywrightError, sync_playwright
 # thread answering, close to the tray, a second start, and the page it shows while the service is down.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import producer
+from artemis import producer, producer_store
 
 APP = os.path.join(HERE, "..", "app")
 EXE = os.path.join(APP, "dist", "win-unpacked", "Artemis.exe")
@@ -221,6 +221,31 @@ class AppCase(unittest.TestCase):
         self.launch().wait(20)
         self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
         self.assertIsNone(first.poll())
+
+    def test_a_new_question_is_fetched_within_1_second_from_the_event_stream(self):
+        # Issue 69: a session's question reaches JP in the same second. The fallback poll is set to 10 minutes, so only the event stream can make the app fetch the question that fast; the app's fetch is what raises the notification.
+        seen = []
+        real = producer.next_asked
+
+        def watched():
+            found = real()
+            seen.append((time.monotonic(), found and found["id"]))
+            return found
+
+        producer.next_asked = watched
+        self.addCleanup(setattr, producer, "next_asked", real)
+        self.serve()
+        os.environ["ARTEMIS_LOOK_MS"] = "600000"
+        self.addCleanup(os.environ.pop, "ARTEMIS_LOOK_MS", None)
+        self.launch("--hidden")
+        present(self.page(), "#opening h1")
+        self.assertTrue(wait_for(lambda: len(seen) >= 1), "the app never asked for the question at its start")
+        time.sleep(2)
+        put = time.monotonic()
+        one = producer_store.ask_for_session(producer.store(), "s-1", "Artemis: #7 A session", "May I push?", ["Allow", "Deny"], producer.stamp())
+        self.assertTrue(wait_for(lambda: any(found == one for _, found in seen), 5), seen)
+        fetched = min(at for at, found in seen if found == one)
+        self.assertLess(fetched - put, 1.0)
 
     def test_with_the_service_down_it_says_so_and_shows_the_page_once_the_service_answers(self):
         pid = self.launch().pid

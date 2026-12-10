@@ -1,0 +1,208 @@
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+import urllib.parse
+import urllib.request
+
+# Usage: py -3.13 tests/test_sessions.py
+# Runs Artemis's working sessions (issue 69) against a stand-in for the Agent SDK, so no test starts a model: the stand-in client asks the permission callback as the SDK does, and the test answers in the broker as JP does in the window.
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+from artemis import producer, producer_store, sessions
+
+
+class Allow:
+    def __init__(self, updated_input=None):
+        self.updated_input = updated_input
+
+
+class Deny:
+    def __init__(self, message=""):
+        self.message = message
+
+
+class HookMatcher:
+    def __init__(self, matcher=None, hooks=()):
+        self.matcher, self.hooks = matcher, list(hooks)
+
+
+class Options:
+    def __init__(self, **given):
+        self.given = given
+
+
+class ResultMessage:
+    def __init__(self, result="", total_cost_usd=0.0):
+        self.result, self.total_cost_usd = result, total_cost_usd
+
+
+class Client:
+    # Stands in for the SDK's client: each query asks the permission callback for the requests the test set, as the SDK does before a tool runs, then ends the turn.
+    def __init__(self, session, requests):
+        self.session, self.requests, self.queries, self.results, self.stopped = session, list(requests), [], [], False
+        self.turns = asyncio.Queue()
+
+    async def connect(self):
+        pass
+
+    async def query(self, prompt):
+        self.queries.append(prompt)
+        await self.turns.put(prompt)
+
+    async def receive_messages(self):
+        while True:
+            await self.turns.get()
+            while self.requests:
+                tool, data, title = self.requests.pop(0)
+                self.results.append(await self.session.permission(tool, data, types.SimpleNamespace(title=title)))
+            yield ResultMessage("Done.", 0.25)
+
+    async def interrupt(self):
+        self.stopped = True
+
+    async def disconnect(self):
+        pass
+
+
+class SessionsCase(unittest.TestCase):
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(setattr, producer, "DATA", producer.DATA)
+        producer.DATA = self.root
+        kit = types.SimpleNamespace(PermissionResultAllow=Allow, PermissionResultDeny=Deny, HookMatcher=HookMatcher, ToolAgentOptions=Options)
+        for name, stand_in in (("assistant", lambda: "tool"), ("sdk", lambda: kit)):
+            self.addCleanup(setattr, producer, name, getattr(producer, name))
+            setattr(producer, name, stand_in)
+        self.clients = []
+
+    def start(self, requests, prompt="Work on issue 7."):
+        def factory(session):
+            self.clients.append(Client(session, requests))
+            return self.clients[-1]
+
+        running = sessions.Sessions(client_factory=factory)
+        self.addCleanup(running.close)
+        one = running.open(self.root, "Artemis: #7 A session", prompt=prompt)
+        return running, one
+
+    def open_question(self, limit=1.0):
+        # The first open question in the broker and the seconds it took to arrive.
+        begun = time.monotonic()
+        while time.monotonic() - begun < limit:
+            found = producer_store.next_question(producer.store())
+            if found:
+                return found, time.monotonic() - begun
+            time.sleep(0.01)
+        self.fail(f"no question reached the broker within {limit} seconds")
+
+    def settled(self, running, one, state="idle", limit=5.0):
+        begun = time.monotonic()
+        while time.monotonic() - begun < limit:
+            if running.live[one].state == state:
+                return
+            time.sleep(0.01)
+        self.fail(f"the session is {running.live[one].state}, not {state}")
+
+    def test_a_permission_request_reaches_the_window_within_1_second_and_jp_allows_it(self):
+        running, one = self.start([("Bash", {"command": "git push -u origin sessions-7"}, "run git push")])
+        found, seconds = self.open_question()
+        self.assertLess(seconds, 1.0)
+        self.assertEqual(found["question"], "Artemis: #7 A session asks to run git push:\ngit push -u origin sessions-7")
+        self.assertEqual(json.loads(found["choices"]) if isinstance(found["choices"], str) else found["choices"], ["Allow", "Deny"])
+        self.assertEqual(found["why"], "From the session Artemis: #7 A session")
+        self.assertEqual(running.live[one].state, "waiting on JP")
+        producer_store.answer(producer.store(), found["id"], "Allow", "window", producer.stamp())
+        self.settled(running, one)
+        result = self.clients[0].results[0]
+        self.assertIsInstance(result, Allow)
+        self.assertEqual(result.updated_input, {"command": "git push -u origin sessions-7"})
+        kinds = [step["kind"] for step in running.live[one].steps]
+        self.assertEqual(kinds, ["started", "permission", "allowed", "turn ended"])
+        # Every step is also in the session's own record on disk.
+        with open(os.path.join(self.root, "sessions", f"{one}.jsonl"), encoding="utf-8") as f:
+            self.assertEqual([json.loads(line)["kind"] for line in f], kinds)
+
+    def test_jp_denies_a_request_and_his_words_go_back_to_the_session(self):
+        running, one = self.start([("Write", {"file_path": "C:/x.txt", "content": "x"}, None)])
+        found, _ = self.open_question()
+        self.assertEqual(found["question"], "Artemis: #7 A session asks to use Write:\nC:/x.txt")
+        producer_store.answer(producer.store(), found["id"], "Not that file", "window", producer.stamp())
+        self.settled(running, one)
+        result = self.clients[0].results[0]
+        self.assertIsInstance(result, Deny)
+        self.assertEqual(result.message, "JP denied this in Artemis's window: Not that file")
+
+    def test_a_skipped_request_is_denied(self):
+        running, one = self.start([("Bash", {"command": "rm x"}, None)])
+        found, _ = self.open_question()
+        producer_store.answer(producer.store(), found["id"], "", "window", producer.stamp(), skip=True)
+        self.settled(running, one)
+        self.assertIsInstance(self.clients[0].results[0], Deny)
+
+    def test_a_question_of_the_session_reaches_the_window_and_jp_answers_it(self):
+        asked = {"questions": [{"question": "Which branch?", "header": "Branch", "multiSelect": False, "options": [{"label": "working", "description": "a"}, {"label": "main", "description": "b"}]}]}
+        running, one = self.start([("AskUserQuestion", asked, None)])
+        found, seconds = self.open_question()
+        self.assertLess(seconds, 1.0)
+        self.assertEqual(found["question"], "Which branch?")
+        producer_store.answer(producer.store(), found["id"], "working", "window", producer.stamp())
+        self.settled(running, one)
+        result = self.clients[0].results[0]
+        self.assertIsInstance(result, Allow)
+        self.assertEqual(result.updated_input["answers"], {"Which branch?": "working"})
+        self.assertEqual(result.updated_input["questions"], asked["questions"])
+
+    def test_jp_sends_a_message_and_stops_the_session(self):
+        running, one = self.start([])
+        self.settled(running, one)
+        self.assertTrue(running.send(one, "Push the branch now."))
+        self.settled(running, one)
+        self.assertEqual(self.clients[0].queries, ["Work on issue 7.", "Push the branch now."])
+        self.assertFalse(running.send("no-such-id", "x"))
+        self.assertTrue(running.stop(one))
+        self.assertTrue(self.clients[0].stopped)
+        self.assertEqual(running.live[one].state, "stopped")
+        self.assertEqual(running.view()[0]["name"], "Artemis: #7 A session")
+
+    def test_the_options_carry_the_folder_the_settings_the_mark_and_the_title(self):
+        session = sessions.Session(None, "Artemis: #7 A session", self.root, "id-1")
+        given = session.options(producer.sdk()).given
+        self.assertEqual(given["cwd"], self.root)
+        self.assertEqual(given["setting_sources"], ["user", "project", "local"])
+        self.assertEqual(given["env"], {sessions.MARK: "id-1"})
+        self.assertEqual(given["extra_args"], {"name": "Artemis: #7 A session"})
+        self.assertEqual(given["can_use_tool"], session.permission)
+        self.assertEqual(len(given["hooks"]["PreToolUse"]), 1)
+
+    def test_the_window_lists_messages_and_stops_sessions(self):
+        running, one = self.start([])
+        self.settled(running, one)
+        self.addCleanup(setattr, sessions, "RUNNING", sessions.RUNNING)
+        sessions.RUNNING = running
+        server = producer.serve(lambda prompt, resume=None: {"text": "", "cost_usd": 0, "usage": {}, "turns": 0, "session": None}, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        shown = json.loads(urllib.request.urlopen(base + "/sessions", timeout=10).read().decode("utf-8"))
+        self.assertEqual([(each["id"], each["state"]) for each in shown], [(one, "idle")])
+
+        def post(path, **given):
+            return urllib.request.urlopen(urllib.request.Request(base + path, data=urllib.parse.urlencode(given).encode()), timeout=10)
+
+        self.assertEqual(post("/sessions/message", id=one, words="Go on.").read().decode("utf-8"), "Sent.")
+        with self.assertRaises(urllib.error.HTTPError) as missing:
+            post("/sessions/message", id="no-such-id", words="Go on.")
+        self.assertEqual(missing.exception.code, 404)
+        self.assertEqual(post("/sessions/stop", id=one).read().decode("utf-8"), "Stopped.")
+        self.assertEqual(running.live[one].state, "stopped")
+
+
+if __name__ == "__main__":
+    unittest.main()

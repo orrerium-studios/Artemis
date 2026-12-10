@@ -790,9 +790,15 @@ def view():
     }
 
 
+def session_marks():
+    # Each running session's id, state and step count, so the page and the window app see a change in any session at once (issue 69).
+    from artemis import sessions
+    return [[one["id"], one["state"], len(one["steps"])] for one in sessions.running().view()] if sessions.RUNNING else []
+
+
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "wake": load("state", {}).get("last_wake"), "questions": len(store().questions("open"))}
+    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "wake": load("state", {}).get("last_wake"), "questions": len(store().questions("open")), "sessions": session_marks()}
 
 
 def chat(question, runner=None, heard=None):
@@ -950,6 +956,27 @@ def site(runner=None, port=None):
     async def question(request):
         return JSONResponse(await run_in_threadpool(next_asked), headers=fresh)
 
+    async def sessions_view(request):
+        # Every session Artemis runs, with its state and its steps (issue 69).
+        from artemis import sessions
+        return JSONResponse(sessions.running().view() if sessions.RUNNING else [], headers=fresh)
+
+    async def session_message(request):
+        # JP's message to 1 session, sent as its next turn.
+        from artemis import sessions
+        given = await form(request)
+        if not (given.get("id") or "").strip() or not (given.get("words") or "").strip():
+            return PlainTextResponse("A message names the session's id and holds words.", 400)
+        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
+        return PlainTextResponse("Sent.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
+
+    async def session_stop(request):
+        # Stops 1 session at JP's word.
+        from artemis import sessions
+        given = await form(request)
+        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.stop, (given.get("id") or "").strip())
+        return PlainTextResponse("Stopped.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
+
     async def asset(request):
         # The page's own 2 files, and no other file of the folder.
         name = request.path_params["name"]
@@ -1020,7 +1047,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/picture.md", picture), Route("/events", events), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -1065,6 +1092,9 @@ def service(runner=None, rounds=None, pause=None):
     # The service: serves the page and, every pause, wakes the agent when a wake is due. A wake that fails is journaled and the service goes on.
     server = serve(runner)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    # Every session the coordinator starts runs inside this program, through the Agent SDK, in the window (issue 69).
+    from artemis import coordinator, sessions
+    before, coordinator.OPENER = coordinator.OPENER, sessions.running().open
     print(f"Associate producer service: page at http://127.0.0.1:{server.server_address[1]}/", flush=True)
     done, looked = 0, None
     try:
@@ -1083,6 +1113,10 @@ def service(runner=None, rounds=None, pause=None):
             done += 1
             time.sleep(CONFIG["poll_seconds"] if pause is None else pause)
     finally:
+        coordinator.OPENER = before
+        if sessions.RUNNING:
+            sessions.RUNNING.close()
+            sessions.RUNNING = None
         server.shutdown()
         server.server_close()
 

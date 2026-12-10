@@ -4,6 +4,11 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-09: Artemis runs each working session the coordinator starts itself, through the Agent SDK, in place of a terminal tab (studio-policy `docs/DECISIONS.md:220`; orchestrator-workers, "Building effective agents"). The SDK's permission callback puts each question (AskUserQuestion) and each permission request of a session into the question broker the moment it is asked, naming the session, the tool and its exact input, and the session waits there for JP's answer: an answer starting "Allow" or "Yes" allows a request, any other words deny it and go back to the session as his reason, and a skip denies it. The window's new **Sessions** view lists each session with its state and its newest steps, sends it a message and stops it, through the new routes `/sessions`, `/sessions/message` and `/sessions/stop`; every step is also written to `sessions\<session id>.jsonl` in the data folder (issue 69).
+- 2026-12-09: the window reads the service's event stream and fetches the question the moment the count of open questions changes, so its Windows notification comes within 1 second of the question; the 5-second poll stays as the fallback while the stream is down (issue 69).
+
 ### Fixed
 
 - 2026-12-09: the smoke test fails when the task `\Orrerium\Associate producer` runs anything but `-m artemis service`, when the program on the page's port is not Artemis's service, and when the window app's folder `current` does not lead to the installed version; it passed while the studio-operations service ran in Artemis's place (issue 45; Continuous Delivery, Humble and Farley, 2010: the deployed state is verified, not assumed). `--no-tasks` leaves out the task and the port, for an install made with `-NoTasks`.
