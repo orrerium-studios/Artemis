@@ -186,14 +186,18 @@ Artemis #3 (a full assistant: sessions, commands JP approves, its own work, web 
 
 ## Answer 3: next steps
 
-Defects are fixed without waiting for a decision (studio C130). Each was opened as its own issue and handed to its own session:
+Defects are fixed without waiting for a decision (studio C130). Each was opened as its own issue and handed to its own session. By 2026-12-10 04:37 UTC each was closed by its pull request, as were 2 covered issues:
 
-| Finding | Issue |
-|---|---|
-| C4, J6: the page answers any web page | #43 |
-| C3: the agent's allowed tools permit more than its instructions | #44 |
-| J4, A2, G4: the install reports up to date while the old service runs | #45 |
-| D3: the day's spend leaves out review runs | #46 |
+| Finding | Issue | Pull request |
+|---|---|---|
+| C4, J6: the page answers any web page | #43, closed | #48 |
+| C3: the agent's allowed tools permit more than its instructions | #44, closed | #50 |
+| J4, A2, G4: the install reports up to date while the old service runs | #45, closed | #49 |
+| D3: the day's spend leaves out review runs | #46, closed | #47 |
+| I2: `POST /new` answers 409 (covered) | #36, closed | #41 |
+| A5, J5: each poll recorded (covered) | #31, closed | #32 |
+
+The findings above stay as measured at f07c4de; these rows record what changed since.
 
 Every other finding is a missing piece, proposed to JP 1 question at a time in this order, because each later piece builds on the earlier ones:
 
