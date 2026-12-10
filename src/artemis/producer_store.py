@@ -87,6 +87,10 @@ class Store:
     def journal_tail(self, count):
         return [json.loads(row["body"]) for row in reversed(self.rows("select body from journal order by id desc limit ?", (count,)))]
 
+    def journal_since(self, at):
+        # The journal's entries whose time sorts at or after the text given, oldest first (the morning report, issue 90).
+        return [json.loads(row["body"]) for row in self.rows("select body from journal where at >= ? order by id", (at,))]
+
     def get(self, key, default):
         found = self.rows("select value from state where key = ?", (key,))
         return json.loads(found[0]["value"]) if found else default
