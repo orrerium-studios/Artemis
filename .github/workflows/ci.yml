@@ -3,8 +3,10 @@ on:
   push:
     branches:
       - working
-      - main
+  # working is the only long-lived branch, and each change reaches it through a pull request (GitHub Flow; StudioPolicy docs/DECISIONS.md:221; issue 39).
   pull_request:
+    branches:
+      - working
   workflow_dispatch:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
@@ -80,20 +82,6 @@ jobs:
           zizmor --offline .github
       - name: Structure
         run: python scripts/verify_structure.py
-      - name: Release merged back
-        if: ${{ github.event_name == 'pull_request' && github.base_ref == 'working' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/release_issues.py --merged-back "$env:HEAD_COMMIT"
-      - name: Open issues
-        if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-        run: python scripts/release_issues.py --pull-request "$env:PULL_REQUEST"
       # Artemis's tests need Python 3.13 with studio-jobs, which it reads the studio's settings and the routine's helpers from, Playwright for the page and the window, and the built window app.
       - name: Install studio-jobs, artemis and the test tools
         shell: bash
@@ -119,7 +107,7 @@ jobs:
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
           rm -rf "$RUNNER_TEMP/StudioPolicy"
-          git clone --quiet --depth 1 --branch main https://github.com/orrerium-studios/StudioPolicy.git "$RUNNER_TEMP/StudioPolicy"
+          git clone --quiet --depth 1 --branch working https://github.com/orrerium-studios/StudioPolicy.git "$RUNNER_TEMP/StudioPolicy"
           cp "$RUNNER_TEMP/StudioPolicy/hooks/tool.example.json" "$RUNNER_TEMP/StudioPolicy/hooks/tool.json"
           git config --global core.hooksPath "$(cygpath -m "$RUNNER_TEMP/StudioPolicy/git-hooks")"
       - name: Tests
