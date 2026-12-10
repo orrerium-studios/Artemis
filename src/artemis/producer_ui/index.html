@@ -12,6 +12,7 @@
   <span class="role">associate producer</span>
   <nav aria-label="Views">
     <button type="button" data-view="talk" aria-current="page">Conversation</button>
+    <button type="button" data-view="projects">Projects</button>
     <button type="button" data-view="sessions">Sessions</button>
     <button type="button" data-view="activity">Activity</button>
     <button type="button" data-view="settings">Settings</button>
@@ -20,6 +21,7 @@
 </header>
 <main>
   <section id="talk" aria-label="Conversation">
+    <p class="bar" id="about"><span id="about-text">The studio's conversation</span> <button type="button" class="plain" id="studio-talk" hidden>Back to the studio's conversation</button></p>
     <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Report and conversation">
       <article class="card" id="opening" aria-label="Report"></article>
       <article class="card" id="asked" aria-label="A question for you" hidden></article>
@@ -31,6 +33,20 @@
       <button id="send">Send</button>
       <button type="button" class="plain" id="fresh">New conversation</button>
     </form>
+  </section>
+  <section id="projects" aria-label="Projects" hidden>
+    <div class="lanes">
+      <div>
+        <nav id="catalog" aria-label="The projects {name} attends to"><p>Reading the projects.</p></nav>
+        <form id="add-project">
+          <label for="add-name">Add a project</label>
+          <input id="add-name" autocomplete="off" placeholder="Its folder's name">
+          <button type="submit">Add</button>
+          <p role="status" id="add-status"></p>
+        </form>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-label="The project's own view"><div id="project" aria-live="polite"></div></div>
+    </div>
   </section>
   <section id="sessions" aria-label="Sessions" hidden>
     <div class="scroll" tabindex="0" role="region" aria-label="The sessions {name} runs"><div id="sessions-body" aria-live="polite"><p>{name} runs no session.</p></div></div>

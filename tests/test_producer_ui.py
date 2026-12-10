@@ -259,6 +259,89 @@ class PageCase(unittest.TestCase):
         self.assertEqual(producer.settings()["model"], "a-model-of-its-own")
         self.assertEqual(self.errors, [])
 
+    def test_known_bad_the_catalog_moves_from_project_to_project_in_1_click(self):
+        # Known bad: before issues 4 and 16 the window had no catalog of the projects and no view of 1 project, so JP could not move from one to another.
+        from artemis import projects, supervisor
+        from studio_jobs import jobs
+        repos = ["C:/o/Games/Beam", "C:/o/Studio/StudioPolicy", "C:/o/Games/SlowLight"]
+        issues = {"o/beam": [{"number": 14, "title": "The moth flies", "labels": [{"name": "do"}]}], "o/studiopolicy": [{"number": 7, "title": "A rule", "labels": [{"name": "bug"}]}]}
+        for owner, name, value in ((jobs, "repositories", lambda: repos), (jobs, "routine_repositories", lambda found=None: [repo for repo in found if "SlowLight" not in repo]),
+                                   (jobs, "github_slug", lambda repo: "o/" + repo.rsplit("/", 1)[-1].lower()), (supervisor, "open_issues", issues.get)):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+        self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
+        jobs.CONFIG["routine"]["parked"] = ["SlowLight"]
+        producer.write_atomic(producer.file("report.md"), "# Morning report\n\n# Beam\n- **Next:** the moth\n\n# StudioPolicy\n- **Merged:** the rule of 7\n")
+        self.page.click("header nav button:has-text('Projects')")
+        self.page.wait_for_selector("#project h1")
+        self.assertEqual(self.page.locator("#catalog button").all_inner_texts(), ["Beam", "StudioPolicy", "SlowLight (parked)"])
+        self.assertEqual(self.page.get_attribute("#catalog button:has-text('Beam')", "aria-current"), "true")
+        beam = self.page.inner_text("#project")
+        for words in ("o/beam", "#14 The moth flies", "Next: the moth", "No session of Artemis runs here"):
+            self.assertIn(words, beam)
+        self.page.click("#catalog button:has-text('StudioPolicy')")
+        self.page.wait_for_function("document.querySelector('#project h1').innerText === 'StudioPolicy'")
+        policy = self.page.inner_text("#project")
+        for words in ("#7 A rule", "1 labeled `bug`", "the rule of 7"):
+            self.assertIn(words, policy)
+        self.assertNotIn("moth", policy)
+        self.assertIsNone(self.page.get_attribute("#catalog button:has-text('Beam')", "aria-current"))
+        # Each project has its own conversation with Artemis, apart from the studio's (issue 4).
+        producer.save("chat", {"turns": [{"q": "Studio question", "a": "Studio answer"}]})
+        producer.save(producer.chat_key("StudioPolicy"), {"turns": [{"q": "Policy question", "a": "Policy answer"}]})
+        self.page.click("#talk-about")
+        self.page.wait_for_function("document.querySelector('#log').innerText.includes('Policy question')")
+        self.assertEqual(self.page.inner_text("#about-text"), "The conversation about StudioPolicy")
+        self.assertNotIn("Studio question", self.page.inner_text("#log"))
+        self.page.click("#studio-talk")
+        self.page.wait_for_function("document.querySelector('#log').innerText.includes('Studio question')")
+        self.assertEqual(self.page.inner_text("#about-text"), "The studio's conversation")
+        self.assertTrue(self.page.locator("#studio-talk").is_hidden())
+        self.page.click("header nav button:has-text('Projects')")
+        self.page.wait_for_selector("#project h1")
+        for width, height in SIZES[:2]:
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.assertEqual(self.violations(), [], width)
+        self.assertEqual(self.errors, [])
+
+    def test_the_window_adds_parks_and_removes_a_project_through_studio_operations(self):
+        # Known bad: before issue 16 the window could not add, remove or park a project. Each change goes to projects.request_change, which opens a
+        # pull request into StudioOperations through a session or queues its issue (docs/DECISIONS.md:36); here a stand-in answers for it.
+        from artemis import projects, supervisor
+        from studio_jobs import jobs
+        asked = []
+
+        def change(action, name):
+            asked.append((action, name))
+            if name == "Nothing":
+                raise ValueError("The catalog holds no project named Nothing.")
+            return {"action": action, "name": name, "repo": "orrerium-studios/StudioOperations", "issue": 70, "queued": action == "remove", "session": None if action == "remove" else "StudioOperations: #70 A change"}
+        for owner, name, value in ((projects, "request_change", change), (jobs, "repositories", lambda: ["C:/o/Games/Beam"]), (jobs, "routine_repositories", lambda found=None: list(found)),
+                                   (jobs, "github_slug", lambda repo: "o/beam"), (supervisor, "open_issues", lambda slug: [])):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+        self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
+        jobs.CONFIG["routine"]["parked"] = []
+        self.page.click("header nav button:has-text('Projects')")
+        self.page.wait_for_selector("#project button.change")
+        self.page.click("#project button.change[data-action=park]")
+        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('#70')")
+        self.assertIn("the session StudioOperations: #70 A change makes its pull request", self.page.inner_text("#change-status"))
+        self.page.click("#project button.change[data-action=remove]")
+        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('Ready queue')")
+        self.page.fill("#add-name", "Nothing")
+        self.page.click("#add-project button")
+        self.page.wait_for_function("document.getElementById('add-status').innerText.includes('no project named')")
+        self.assertEqual(self.page.input_value("#add-name"), "Nothing")
+        self.page.fill("#add-name", "Glass")
+        self.page.click("#add-project button")
+        self.page.wait_for_function("document.getElementById('add-name').value === ''")
+        self.assertEqual(asked, [("park", "Beam"), ("remove", "Beam"), ("add", "Nothing"), ("add", "Glass")])
+        for width, height in SIZES[:2]:
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.assertEqual(self.violations(), [], width)
+        self.assertEqual(self.errors, [])
+
     def running(self):
         # A session Artemis runs, with its ledger entry, for the Sessions view.
         import types
