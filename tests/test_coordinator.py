@@ -312,8 +312,9 @@ class JournalCase(Case):
     def test_a_worktree_made_and_one_that_fails_are_journaled(self):
         made = []
         self.patch(jobs, "git_ok", lambda repo, *args: made.append(args) or "")
+        self.patch(jobs, "git", lambda repo, *args, **kwargs: (1, ""))
         folder = coordinator.worktree("C:/code/Beam", "group-7")
-        self.assertEqual([args[:2] for args in made], [("fetch", "--quiet"), ("worktree", "add")])
+        self.assertEqual([args[:2] for args in made], [("fetch", "--quiet"), ("worktree", "prune"), ("worktree", "list"), ("worktree", "add")])
         self.assertEqual((self.last()["kind"], self.last()["branch"], self.last()["folder"]), ("worktree added", "group-7", folder))
 
         def refuse(repo, *args):

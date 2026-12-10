@@ -237,6 +237,17 @@ class ToolGuardTest(unittest.TestCase):
         ])
         self.assertIn("`git reset` is not 1 of the forms", producer.journal_tail(2)[0]["reason"])
 
+    def test_known_bad_a_call_the_journal_cannot_record_is_denied(self):
+        # An action Artemis cannot record is not taken (issue 29): a call the guard passes is denied once its journal entry cannot be written.
+        def broken(entries):
+            raise OSError("database is locked")
+        self.addCleanup(setattr, producer, "journal", producer.journal)
+        producer.journal = broken
+        for hook in (tool_guard.hook, tool_guard.ask_hook):
+            answer = asyncio.run(hook({"tool_name": "WebSearch", "tool_input": {"query": "ffmpeg stills"}}, "t4", None))
+            self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("database is locked", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
 
 if __name__ == "__main__":
     unittest.main()

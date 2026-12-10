@@ -75,6 +75,7 @@ These write Artemis's own records, not actions on anything else; the action each
 | `sessions.py:Session.step` | The session's own record, `sessions\<id>.jsonl` |
 | `producer.py:write_atomic` | Any file its caller names, whole or not at all; each caller is a row above or here |
 | `producer.py:trace` | A run's `messages.jsonl` in its run folder |
+| `producer.py:standard_streams` | Nothing on disk: it opens the null device as `sys.stdout` and `sys.stderr` when they are None under `pythonw.exe` (issue 110) |
 
 ## Checks
 
