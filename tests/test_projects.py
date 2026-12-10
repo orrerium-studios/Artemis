@@ -91,5 +91,56 @@ class ProjectsCase(unittest.TestCase):
         self.assertLess(built.index("# Beam"), built.index("# StudioPolicy"))
 
 
+
+class ChangeCase(unittest.TestCase):
+    setUp = ProjectsCase.setUp
+    # The window's changes to the project list (issue 16): each is a session's pull request into StudioOperations, or its issue in the Ready queue
+    # while a group there is in progress (docs/DECISIONS.md:36), with stand-ins for open_steps.py, the session start and GitHub.
+    def change(self, action, name, progress=()):
+        started, queued = [], []
+        steps = lambda slug: {"error": "", "progress": list(progress)}
+        starter = lambda slug, title, body, steps=None: started.append((slug, title, body)) or {"issues": [70], "title": "StudioOperations: #70 " + title}
+        queuer = lambda slug, title, body: queued.append((slug, title, body)) or 71
+        done = projects.request_change(action, name, repos=REPOS, parked=["SlowLight", "StudioSite"], steps=steps, starter=starter, queuer=queuer)
+        return done, started, queued
+
+    def test_each_change_starts_a_session_for_a_pull_request_into_studio_operations_and_is_journaled(self):
+        for action, name, words in (("add", "Glass", "weekly.open_projects"), ("park", "Beam", "routine.parked"), ("activate", "SlowLight", "routine.parked"), ("remove", "StudioPolicy", "weekly.tracked_projects")):
+            done, started, queued = self.change(action, name)
+            self.assertEqual((done["queued"], done["issue"], done["repo"], queued), (False, 70, "orrerium-studios/StudioOperations", []), action)
+            slug, title, body = started[0]
+            self.assertEqual(slug, "orrerium-studios/StudioOperations")
+            self.assertIn(name, title)
+            self.assertIn(words, body)
+            self.assertIn("docs/DECISIONS.md:36", body)
+            self.assertEqual(producer.journal_tail(1)[0]["kind"], "project change")
+            self.assertEqual(producer.journal_tail(1)[0]["action"], action)
+
+    def test_while_a_group_of_studio_operations_is_in_progress_the_change_waits_in_the_ready_queue(self):
+        done, started, queued = self.change("park", "Beam", progress=[{"number": 116}])
+        self.assertEqual((done["queued"], done["issue"], done["session"], started), (True, 71, None, []))
+        self.assertIn("Park the project Beam", queued[0][1])
+
+    def test_known_bad_a_change_the_catalog_does_not_allow_is_refused_and_nothing_reaches_github(self):
+        for action, name in (("add", "beam"), ("park", "SlowLight"), ("activate", "Beam"), ("remove", "Nothing"), ("rename", "Beam"), ("add", "../Up"), ("add", "")):
+            with self.assertRaises(ValueError, msg=(action, name)):
+                self.change(action, name)
+        self.assertEqual(producer.journal_tail(5), [])
+
+    def test_the_issue_names_the_project_as_the_catalog_spells_it(self):
+        done, started, _ = self.change("park", "beam")
+        self.assertEqual(done["name"], "Beam")
+        self.assertIn("`Beam`", started[0][2])
+
+    def test_queue_change_records_jps_do_with_open_steps_decide(self):
+        ran = []
+        self.addCleanup(setattr, coordinator, "open_issue", coordinator.open_issue)
+        coordinator.open_issue = lambda slug, title, body: 72
+        number = projects.queue_change("orrerium-studios/StudioOperations", "Park the project Beam", "body", runner=lambda args: ran.append(args) or (0, "Decided"))
+        self.assertEqual(number, 72)
+        self.assertEqual(ran[0][-6:], ["--repo", "orrerium-studios/StudioOperations", "--issue", "72", "--as", "do"])
+        self.assertIn("decide", ran[0])
+
+
 if __name__ == "__main__":
     unittest.main()

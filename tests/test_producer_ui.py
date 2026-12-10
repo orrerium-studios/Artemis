@@ -304,6 +304,44 @@ class PageCase(unittest.TestCase):
             self.assertEqual(self.violations(), [], width)
         self.assertEqual(self.errors, [])
 
+    def test_the_window_adds_parks_and_removes_a_project_through_studio_operations(self):
+        # Known bad: before issue 16 the window could not add, remove or park a project. Each change goes to projects.request_change, which opens a
+        # pull request into StudioOperations through a session or queues its issue (docs/DECISIONS.md:36); here a stand-in answers for it.
+        from artemis import projects, supervisor
+        from studio_jobs import jobs
+        asked = []
+
+        def change(action, name):
+            asked.append((action, name))
+            if name == "Nothing":
+                raise ValueError("The catalog holds no project named Nothing.")
+            return {"action": action, "name": name, "repo": "orrerium-studios/StudioOperations", "issue": 70, "queued": action == "remove", "session": None if action == "remove" else "StudioOperations: #70 A change"}
+        for owner, name, value in ((projects, "request_change", change), (jobs, "repositories", lambda: ["C:/o/Games/Beam"]), (jobs, "routine_repositories", lambda found=None: list(found)),
+                                   (jobs, "github_slug", lambda repo: "o/beam"), (supervisor, "open_issues", lambda slug: [])):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+        self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
+        jobs.CONFIG["routine"]["parked"] = []
+        self.page.click("header nav button:has-text('Projects')")
+        self.page.wait_for_selector("#project button.change")
+        self.page.click("#project button.change[data-action=park]")
+        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('#70')")
+        self.assertIn("the session StudioOperations: #70 A change makes its pull request", self.page.inner_text("#change-status"))
+        self.page.click("#project button.change[data-action=remove]")
+        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('Ready queue')")
+        self.page.fill("#add-name", "Nothing")
+        self.page.click("#add-project button")
+        self.page.wait_for_function("document.getElementById('add-status').innerText.includes('no project named')")
+        self.assertEqual(self.page.input_value("#add-name"), "Nothing")
+        self.page.fill("#add-name", "Glass")
+        self.page.click("#add-project button")
+        self.page.wait_for_function("document.getElementById('add-name').value === ''")
+        self.assertEqual(asked, [("park", "Beam"), ("remove", "Beam"), ("add", "Nothing"), ("add", "Glass")])
+        for width, height in SIZES[:2]:
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.assertEqual(self.violations(), [], width)
+        self.assertEqual(self.errors, [])
+
     def running(self):
         # A session Artemis runs, with its ledger entry, for the Sessions view.
         import types

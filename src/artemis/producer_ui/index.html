@@ -36,7 +36,15 @@
   </section>
   <section id="projects" aria-label="Projects" hidden>
     <div class="lanes">
-      <nav id="catalog" aria-label="The projects {name} attends to"><p>Reading the projects.</p></nav>
+      <div>
+        <nav id="catalog" aria-label="The projects {name} attends to"><p>Reading the projects.</p></nav>
+        <form id="add-project">
+          <label for="add-name">Add a project</label>
+          <input id="add-name" autocomplete="off" placeholder="Its folder's name">
+          <button type="submit">Add</button>
+          <p role="status" id="add-status"></p>
+        </form>
+      </div>
       <div class="scroll" tabindex="0" role="region" aria-label="The project's own view"><div id="project" aria-live="polite"></div></div>
     </div>
   </section>

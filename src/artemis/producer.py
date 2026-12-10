@@ -712,6 +712,17 @@ def site(runner=None, port=None):
         found = await run_in_threadpool(projects.view, request.query_params.get("name") or "")
         return JSONResponse(found, headers=fresh) if found else PlainTextResponse("The catalog holds no project by that name.", 404)
 
+    async def project_change(request):
+        # Adds, removes, parks or makes active 1 project at JP's word: a pull request into StudioOperations made by a session Artemis starts, or its
+        # issue in the Ready queue while a group there is in progress (JP, 2026-12-10, docs/DECISIONS.md:36; issue 16).
+        from artemis import projects
+        given = await form(request)
+        try:
+            done = await run_in_threadpool(projects.request_change, (given.get("action") or "").strip(), given.get("name") or "")
+        except (RuntimeError, ValueError) as error:
+            return PlainTextResponse(str(error), 409)
+        return JSONResponse(done, headers=fresh)
+
     async def session_archive(request):
         # Archives 1 session at JP's word (C29; issue 3).
         from artemis import sessions
@@ -804,7 +815,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])

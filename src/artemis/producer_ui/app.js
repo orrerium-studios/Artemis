@@ -135,8 +135,24 @@ async function loadProject() {
     "<h2>State</h2><ul>" + p.state.map(line => "<li>" + plain(line) + "</li>").join("") + "</ul>" +
     "<h2>Sessions</h2>" + sessions + "<h2>Open issues</h2>" + issues +
     '<h2>Morning report</h2><div class="card">' + (p.report || "<p>The morning report has no section for this project yet.</p>") + "</div>" +
-    '<p><button type="button" id="talk-about">Talk with ' + plain(document.title) + " about " + plain(p.name) + "</button></p>";
+    '<p><button type="button" id="talk-about">Talk with ' + plain(document.title) + " about " + plain(p.name) + "</button></p>" +
+    '<h2>Change</h2><p>A change is a pull request into StudioOperations, made by a session ' + plain(document.title) + " starts; it takes effect once it merges and installs.</p>" +
+    '<p><button type="button" class="change" data-action="' + (p.active ? "park" : "activate") + '">' + (p.active ? "Park" : "Make active") + "</button> " +
+    '<button type="button" class="change" data-action="remove">Remove</button></p><p role="status" id="change-status"></p>';
   $("talk-about").addEventListener("click", () => talkAbout(p.name));
+  for (const button of body.querySelectorAll("button.change")) button.addEventListener("click", () => changeProject(button.dataset.action, p.name, $("change-status")));
+}
+
+async function changeProject(action, name, status) {
+  // 1 change to the project list at JP's word (issue 16): the service starts the session that makes its pull request, or queues its issue.
+  status.textContent = "Sending.";
+  const reply = await send("/projects/change", { action, name });
+  if (!reply.ok) { status.textContent = await reply.text(); return false; }
+  const done = await reply.json();
+  status.textContent = done.queued
+    ? "Issue #" + done.issue + " of " + done.repo + " waits in the Ready queue: a group there is in progress, and its session starts once that group merges."
+    : "Issue #" + done.issue + " of " + done.repo + " is open, and the session " + done.session + " makes its pull request.";
+  return true;
 }
 
 async function loadActivity() {
@@ -187,6 +203,11 @@ function talkAbout(name) {
   load();
 }
 $("studio-talk").addEventListener("click", () => talkAbout(""));
+$("add-project").addEventListener("submit", event => {
+  event.preventDefault();
+  const name = $("add-name").value.trim();
+  if (name) changeProject("add", name, $("add-status")).then(ok => { if (ok) $("add-name").value = ""; });
+});
 // A file dropped anywhere on the window puts its full path in the message box; a pasted picture is saved to the work folder and its path is put in the message (issue 113).
 function addPath(path) {
   const box = $("q"), start = box.selectionStart, end = box.selectionEnd;

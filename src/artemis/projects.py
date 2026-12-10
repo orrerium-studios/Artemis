@@ -1,4 +1,5 @@
 import os
+import re
 
 # The catalog of the projects Artemis attends to (issues 4 and 16): every active project the daily routine covers, Beam first, then the parked
 # ones, and each project's own view, its lane in the window: its state, its sessions, its open issues and its section of the morning report
@@ -90,3 +91,84 @@ def view(name, repos=None, parked=None, lister=None, slug_of=None, text=None):
         "issues": [{"number": issue["number"], "title": issue["title"], "labels": sorted(supervisor.labels(issue))} for issue in issues or []],
         "report": producer.to_html(shown) if shown else "",
     }
+
+
+# The changes JP makes to the project list from the window (issue 16): each becomes a pull request into StudioOperations, made by a session Artemis
+# starts, so it takes effect once that pull request merges and StudioOperations' release installs, its history stays in git and the list stays in
+# 1 file (JP, 2026-12-10, docs/DECISIONS.md:36, "Pull request (Recommended)"; GitOps; C78). The window writes no runtime file and no local override.
+HOME = "orrerium-studios/StudioOperations"
+LIST_FILE = "src/studio_jobs/studio_audit.json"
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# Per action: the issue's title and its change, each with {name} filled in, and the state the catalog must show the project in before it.
+CHANGES = {
+    "add": ("Add the project {name} to the projects Artemis attends to",
+            "Add the project `{name}` to the projects the daily routine covers, as active: its folder under the studio's roots goes into `weekly.open_projects` of `" + LIST_FILE + "`.",
+            None),
+    "remove": ("Remove the project {name} from the projects Artemis attends to",
+               "Remove `{name}` from the projects the daily routine covers: take it out of each list of `" + LIST_FILE + "` that holds it (`weekly.open_projects`, `weekly.tracked_projects`, `routine.also_covered`, `routine.parked`).",
+               "listed"),
+    "park": ("Park the project {name}",
+             "Park `{name}`: take it out of the active lists of `" + LIST_FILE + "` (`weekly.open_projects`, `weekly.tracked_projects`, `routine.also_covered`) and add it to `routine.parked`.",
+             "active"),
+    "activate": ("Make the project {name} active again",
+                 "Make `{name}` active again: take it out of `routine.parked` of `" + LIST_FILE + "` and put its folder under the studio's roots into `weekly.open_projects`.",
+                 "parked"),
+}
+
+
+def change_issue(action, name, at):
+    # The title and body of the StudioOperations issue that carries 1 change JP made in the window.
+    title, change, _ = CHANGES[action]
+    body = (
+        "## Change\n\n"
+        f"JP, in Artemis's window at {at}: {change.format(name=name)}\n\n"
+        "A change to the project list made in the window is a pull request into this repository, made by a session Artemis starts, and takes effect once it merges and this repository's release installs "
+        "(JP, 2026-12-10, orrerium-studios/Artemis docs/DECISIONS.md:36: \"Pull request (Recommended)\").\n\n"
+        "## Done when\n\n"
+        f"- `{LIST_FILE}` holds the change on `working`, through a pull request whose required checks pass.\n"
+        f"- After the release installs, the Projects view of Artemis's window shows `{name}` as the change sets.\n"
+    )
+    return title.format(name=name), body
+
+
+def queue_change(slug, title, body, runner=None):
+    # Opens the issue and records JP's "do" on it with StudioPolicy's open_steps.py decide, so it waits in the Ready queue and the supervisor starts
+    # its session once the group in progress merges (C27, C130). Returns the issue's number.
+    from studio_jobs import jobs
+    number = coordinator.open_issue(slug, title, body)
+    code, out = (runner or coordinator.run_text)(["py", "-3.13", "-I", jobs.open_steps_script(), "decide", "--repo", slug, "--issue", str(number), "--as", "do"])
+    if code:
+        raise RuntimeError(f"#{number} of {slug} is opened, and open_steps.py decide exited {code}: {out[-300:]}")
+    return number
+
+
+def request_change(action, name, repos=None, parked=None, steps=None, starter=None, queuer=None):
+    # Carries out 1 change JP asked for in the window: checks it against the catalog, then starts the session that makes its pull request, or, while a
+    # group of StudioOperations is in progress, puts its issue in the Ready queue. Journals what it did (issue 29) and returns it.
+    from studio_jobs import jobs
+    name = (name or "").strip()
+    if action not in CHANGES:
+        raise ValueError(f"The window adds, removes, parks or makes active a project; {action!r} is none of these.")
+    if not NAME.fullmatch(name):
+        raise ValueError("A project's name is its folder's name: letters, digits, dots, dashes and underscores, up to 64 characters.")
+    shown = next((one for one in catalog(repos, parked) if one["name"].lower() == name.lower()), None)
+    wanted = CHANGES[action][2]
+    if wanted is None and shown:
+        raise ValueError(f"{shown['name']} is already in the catalog.")
+    if wanted and not shown:
+        raise ValueError(f"The catalog holds no project named {name}.")
+    if (wanted == "active" and not shown["active"]) or (wanted == "parked" and shown["active"]):
+        raise ValueError(f"{shown['name']} is {'active' if shown['active'] else 'parked'} already.")
+    name = shown["name"] if shown else name
+    title, body = change_issue(action, name, producer.stamp())
+    found = (steps or jobs.open_steps)(HOME)
+    if found.get("error"):
+        raise RuntimeError(f"Not changed: {found['error']}.")
+    if found.get("progress"):
+        number = (queuer or queue_change)(HOME, title, body)
+        done = {"action": action, "name": name, "repo": HOME, "issue": number, "queued": True, "session": None}
+    else:
+        entry = (starter or coordinator.open_and_start)(HOME, title, body, steps=lambda slug: found)
+        done = {"action": action, "name": name, "repo": HOME, "issue": entry["issues"][0], "queued": False, "session": entry["title"]}
+    producer.journal([{"at": producer.stamp(), "kind": "project change", **done}])
+    return done
