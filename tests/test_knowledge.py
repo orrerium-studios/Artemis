@@ -156,6 +156,28 @@ class RulingCase(Case):
         self.assertTrue(knowledge.due(moment))
 
 
+class PromptCase(Case):
+    def test_known_bad_a_run_is_given_the_records_its_question_retrieves_and_none_outside_them(self):
+        # Issue 75: until 2026-12-05 every fact went into every prompt, and from 2026-12-10 none did; a run is given what its question retrieves.
+        prompts = []
+        def runner(prompt, resume=None):
+            prompts.append(prompt)
+            return {"text": "Releases ship on passing checks (Beam docs/DECISIONS.md:5).", "cost_usd": 0, "usage": {}, "turns": 1, "session": None}
+        self.patch(producer, "held_to_standard", lambda text, kind: text)
+        producer.ask("Does a release wait for an approval per release?", runner)
+        self.assertIn("[Beam docs/DECISIONS.md:5]", prompts[-1])
+        self.assertIn("[C13]", prompts[-1])
+        self.assertNotIn("orrerium-studios/Beam#5", prompts[-1])
+        self.assertNotIn("lightmaps", prompts[-1])
+        producer.ask("Where do the lightmaps stand?", runner)
+        self.assertIn("[Beam DEFINITION_OF_DONE.md:3]", prompts[-1])
+        self.assertNotIn("[C13]", prompts[-1])
+
+    def test_with_no_index_the_prompt_holds_no_records(self):
+        os.remove(knowledge.path())
+        self.assertEqual(producer.retrieved("Does a release wait for an approval?"), "")
+
+
 class AnswerCase(Case):
     def model(self, answer):
         self.prompts = []
