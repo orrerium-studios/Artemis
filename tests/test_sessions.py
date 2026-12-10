@@ -317,5 +317,18 @@ class RulingCase(Base):
         self.assertEqual(len(producer.store().questions()), 1)
 
 
+class WithdrawCase(Base):
+    def test_known_bad_a_question_of_a_session_that_stopped_leaves_the_window(self):
+        # Known bad: on 2026-12-10 question 5 stayed in JP's window after its session stopped waiting for it, and hid questions 6 and 7 (issue 84).
+        running, one = self.start([("AskUserQuestion", {"questions": [{"question": "Stop process 12220?", "options": [{"label": "Yes"}]}]}, "")])
+        found, _ = self.open_question()
+        running.stop(one)
+        begun = time.monotonic()
+        while producer_store.asked(producer.store(), found["id"])["status"] == "open" and time.monotonic() - begun < 5:
+            time.sleep(0.05)
+        self.assertEqual(producer_store.asked(producer.store(), found["id"])["status"], "withdrawn")
+        self.assertIsNone(producer_store.next_question(producer.store()))
+
+
 if __name__ == "__main__":
     unittest.main()

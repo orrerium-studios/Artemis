@@ -803,8 +803,11 @@ def view():
     picture = read_picture()
     runs, cost = spend_today()
     written = load("state", {}).get("last_wake", "not yet")
+    sweep_questions()
     asked = producer_store.next_question(store())
+    listed = producer_store.ranked(store())
     return {
+        "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"]} for one in listed],
         "meta": f"Picture written {written}. Today: {runs} runs, {cost} US dollars. Events waiting: {len(pending())}.",
         "written": written,
         "opening": to_html(report.latest() or opening(picture)),
@@ -814,6 +817,17 @@ def view():
         "working": html.escape(WORKING["question"]) if WORKING else None,
         "partial": to_html(WORKING.get("text") or "") if WORKING else "",
     }
+
+
+def sweep_questions(moment=None):
+    # Withdraws each open question of a working session that nothing waits on any more, and journals each (issue 84).
+    from artemis import sessions
+    live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")] if sessions.RUNNING else []
+    gone = producer_store.stale(store(), live, CONFIG["question_wait_seconds"], moment or now())
+    for one in gone:
+        if producer_store.withdraw(store(), one, "nothing waits on it any more", stamp()):
+            journal([{"at": stamp(), "kind": "question withdrawn", "id": one}])
+    return gone
 
 
 def session_marks():
@@ -893,6 +907,8 @@ def wait_jp(one, poll=2.0):
         found = producer_store.asked(store(), one)
         if not found:
             raise KeyError(one)
+        # Each look marks that something still waits on the question; with no look for the settings' seconds it is withdrawn (issue 84).
+        store().put(f"waiting.{one}", stamp())
         if found["status"] != "open":
             journal([{"at": stamp(), "kind": "session answer", "id": one, "key": found["fact_key"], "status": found["status"]}])
             return found["answer"]

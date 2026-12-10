@@ -87,7 +87,8 @@
    "high",
    "xhigh",
    "max"
-  ]
+  ],
+  "question_wait_seconds": 120
  },
  "coordinator": {
   "base": "working",
