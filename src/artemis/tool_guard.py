@@ -14,7 +14,7 @@ FETCH_FLAGS = {"--prune", "-p", "--all", "--quiet", "-q", "--tags", "--no-tags",
 WORKTREE_LIST_FLAGS = {"--porcelain", "-v", "--verbose", "-z"}
 GH_READS = {("pr", "list"), ("pr", "view"), ("issue", "list"), ("issue", "view")}
 GH_CREATE_VALUES = {"--repo": "repo", "-R": "repo", "--base": "base", "-B": "base", "--head": "head", "-H": "head", "--title": "title", "-t": "title", "--body": "body", "-b": "body"}
-PY_JOBS = {("studio_jobs", "record"), ("studio_jobs", "book"), ("artemis", "start")}
+PY_JOBS = {("studio_jobs", "record"), ("studio_jobs", "book"), ("artemis", "start"), ("artemis", "session")}
 RULING = re.compile(r"ruling-[A-Za-z0-9._-]+\Z")
 WRITE_TOOLS = ("Write", "NotebookEdit", "MultiEdit")
 
@@ -188,7 +188,7 @@ def command_refusal(command, shell="Bash", home=None, names=None):
     if words[:3] == ["py", "-3.13", "-m"] and tuple(words[3:5]) in PY_JOBS:
         return None
     if shell != "Bash":
-        return "PowerShell runs only the jobs `studio_jobs record`, `studio_jobs book` and `artemis start`"
+        return "PowerShell runs only the jobs `studio_jobs record`, `studio_jobs book`, `artemis start` and `artemis session`"
     if words[0] == "git":
         return git_refusal(words, home, names)
     if words[0] == "gh":
@@ -223,3 +223,11 @@ async def hook(given, tool_use_id, context):
     if reason is None:
         return {}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Refused by Artemis's tool guard (issue 44): " + reason + "."}}
+
+
+async def ask_hook(given, tool_use_id, context):
+    # The PreToolUse hook of JP's conversation (issue 3): a call the guard refuses is not denied but asked, so the permission callback puts it to JP in the window and it runs only on his Allow; any other call goes on to the allowed tools.
+    reason = refusal(given.get("tool_name", ""), given.get("tool_input") or {})
+    if reason is None:
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "Outside the forms of Artemis's tool guard (issue 44), so JP approves it: " + reason + "."}}

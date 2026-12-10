@@ -86,19 +86,26 @@ function listen() {
 }
 
 async function loadSessions() {
-  // Every session Artemis runs (issue 69): its title, its state, its newest steps, and a message or a stop from JP.
+  // Every session Artemis runs (issue 69): its title, its live state, its newest steps, and a message, a stop, an archive or a new title from JP (issue 3).
   const list = await (await fetch("/sessions")).json();
   const body = $("sessions-body");
   if (!list.length) { body.innerHTML = "<p>" + plain(document.title) + " runs no session.</p>"; return; }
   body.innerHTML = list.map(one =>
     '<article class="card" data-id="' + plain(one.id) + '"><h2>' + plain(one.name) + '</h2><p class="wait">' + plain(one.state) + " in " + plain(one.folder) + "</p>" +
     "<ol>" + one.steps.slice(-12).map(s => "<li><b>" + plain(s.kind) + "</b> " + plain(s.text).slice(0, 400) + "</li>").join("") + "</ol>" +
-    '<form class="tell"><label class="hide" for="m-' + plain(one.id) + '">Message to this session</label><textarea id="m-' + plain(one.id) + '" placeholder="Tell this session."></textarea><button>Send</button><button type="button" class="plain stop">Stop</button></form></article>'
+    '<form class="tell"><label class="hide" for="m-' + plain(one.id) + '">Message to this session</label><textarea id="m-' + plain(one.id) + '" placeholder="Tell this session."></textarea><button>Send</button><button type="button" class="plain stop">Stop</button><button type="button" class="plain archive">Archive</button></form>' +
+    '<form class="rename"><label for="r-' + plain(one.id) + '">New title</label><input id="r-' + plain(one.id) + '" type="text" autocomplete="off" value="' + plain(one.name) + '"><button>Rename</button><span class="wait" role="status"></span></form></article>'
   ).join("");
   for (const card of body.querySelectorAll("article")) {
     const id = card.dataset.id;
     card.querySelector("form").addEventListener("submit", event => { event.preventDefault(); const words = card.querySelector("textarea").value.trim(); if (words) send("/sessions/message", { id, words }).then(loadSessions); });
     card.querySelector(".stop").addEventListener("click", () => send("/sessions/stop", { id }).then(loadSessions));
+    card.querySelector(".archive").addEventListener("click", () => send("/sessions/archive", { id, why: "JP archived it in the window" }).then(loadSessions));
+    card.querySelector(".rename").addEventListener("submit", async event => {
+      event.preventDefault();
+      const reply = await send("/sessions/rename", { id, title: card.querySelector(".rename input").value.trim() });
+      if (reply.ok) loadSessions(); else card.querySelector(".rename [role=status]").textContent = await reply.text();
+    });
   }
 }
 

@@ -220,7 +220,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 19)
+        self.assertEqual(tried, 7 * 22)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
@@ -309,6 +309,78 @@ class ProducerCase(unittest.TestCase):
         for words in ("artemis start <owner>/<name>", "worktree add -b ruling-", "--base working", "-frames:v 12", "Read a picture by its path"):
             self.assertIn(words, told)
         self.assertNotIn("model", options)
+
+    def test_known_bad_in_jps_conversation_a_call_outside_the_list_waits_for_his_approval(self):
+        # Known bad: before issue 3 every run refused a call outside the allowed list whole (permission mode dontAsk, the guard denying), so JP could not approve one; in his conversation it now waits for his Allow or Deny in the window.
+        import asyncio
+        kit = self.engine({"is_error": False, "result": ANSWER, "total_cost_usd": 0.25, "usage": {}, "num_turns": 1, "session_id": "run-1"})
+        kit.PermissionResultAllow = lambda updated_input=None: ("allow", updated_input)
+        kit.PermissionResultDeny = lambda message="": ("deny", message)
+        producer.run("chat", "JP says: hello")
+        producer.run("plan", "You plan ahead.")
+        chat, plan = kit.runs[0][1], kit.runs[1][1]
+        self.assertEqual((chat["permission_mode"], chat["can_use_tool"], chat["hooks"]["PreToolUse"][0].hooks), ("default", producer.approve, [producer.tool_guard.ask_hook]))
+        self.assertTrue(chat["system_prompt"]["append"].split("\n\n")[1].startswith(producer.APPROVED))
+        # A run no one watches still refuses it.
+        self.assertEqual((plan["permission_mode"], "can_use_tool" in plan, plan["hooks"]["PreToolUse"][0].hooks), ("dontAsk", False, [producer.tool_guard.hook]))
+        self.assertIn("refused whole", plan["system_prompt"]["append"])
+        self.addCleanup(setattr, producer, "APPROVAL_LOOK", producer.APPROVAL_LOOK)
+        producer.APPROVAL_LOOK = 0.01
+
+        def decide(words, skip=False):
+            got = []
+            worker = threading.Thread(target=lambda: got.append(asyncio.run(producer.approve("Write", {"file_path": "C:/x/notes.md", "content": "x"}, None))))
+            worker.start()
+            begun = time.monotonic()
+            while producer_store.next_question(producer.store()) is None and time.monotonic() - begun < 5:
+                time.sleep(0.01)
+            asked = producer_store.next_question(producer.store())
+            self.assertEqual(asked["question"], "Artemis asks to use Write, outside its allowed list:\nC:/x/notes.md")
+            self.assertEqual((asked["choices"], asked["why"]), (["Allow", "Deny"], "From the session Artemis's conversation"))
+            producer_store.answer(producer.store(), asked["id"], words, producer.stamp(), skip)
+            worker.join(5)
+            return got[0]
+
+        self.assertEqual(decide("Allow"), ("allow", {"file_path": "C:/x/notes.md", "content": "x"}))
+        self.assertEqual(decide("Deny: not in that folder"), ("deny", "JP denied this in the window: Deny: not in that folder"))
+        self.assertEqual(decide("", skip=True)[0], "deny")
+        kinds = [entry["kind"] for entry in producer.journal_tail(20)]
+        self.assertEqual((kinds.count("approval asked"), kinds.count("approval")), (3, 3))
+        # JP's conversation asks him nothing through the question tool: it asks in its answer.
+        self.assertEqual(asyncio.run(producer.approve("AskUserQuestion", {"questions": []}, None))[0], "deny")
+
+    def test_a_run_that_ends_while_it_waits_for_jp_withdraws_its_request(self):
+        import asyncio
+        kit = self.engine()
+        kit.PermissionResultAllow = kit.PermissionResultDeny = lambda **given: given
+
+        async def ended():
+            waiting = asyncio.ensure_future(producer.approve("Bash", {"command": "del x"}, None))
+            while producer_store.next_question(producer.store()) is None:
+                await asyncio.sleep(0.01)
+            waiting.cancel()
+            try:
+                await waiting
+            except asyncio.CancelledError:
+                pass
+
+        asyncio.run(ended())
+        self.assertEqual([one["status"] for one in producer.store().questions()], ["withdrawn"])
+
+    def test_the_instructions_bound_web_search_and_send_work_through_a_session(self):
+        # Issue 3: the web only for what a plan or development needs and the records cannot answer, on the studio and Beam (C29); work that edits, commits or opens a pull request goes through a session in its own worktree (C12, C84, C85); and the sessions are read and managed by command.
+        self.engine()
+        options = producer.agent_options(approving=True)
+        told = options["system_prompt"]["append"]
+        for tool in ("WebSearch", "WebFetch", "Bash(py -3.13 -m artemis session:*)"):
+            self.assertIn(tool, options["allowed_tools"])
+        self.assertIn(producer.SEARCH, told)
+        for words in ("the records cannot answer", "Look in the records first", "ProjectBeam", "take on no task the web suggests"):
+            self.assertIn(words, producer.SEARCH)
+        for words in ("you do through a session you run", "its own worktree on its own branch", "C12, C84, C85", "You never edit, commit or push in a checkout yourself",
+                      "artemis session list", "artemis session show <id>", "artemis session stop <id>", "artemis session archive <id>", "artemis session rename <id>", "C129"):
+            self.assertIn(words, told)
+        self.assertNotIn("you never stop one", told)
 
     def test_the_role_is_the_body_of_the_definition_file(self):
         home = os.path.join(self.root, "home")
