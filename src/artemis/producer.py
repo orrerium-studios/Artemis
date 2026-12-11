@@ -66,6 +66,18 @@ def stamp(moment=None):
     return (moment or now()).isoformat(timespec="seconds")
 
 
+def project_of(repo):
+    # The name of the project a checkout holds: its name in `routine.checkouts` of StudioOperations' studio_audit.json for a covered checkout
+    # outside the roots, whose folder name is not its repository's, else its folder's name, which is its GitHub repository's under the roots
+    # (issue 169). Every worktree folder, lane, report heading and record reference of Artemis names a project by this name.
+    from studio_jobs import jobs
+    folder = os.path.normcase(os.path.normpath(repo))
+    for where, name in jobs.checkouts().items():
+        if os.path.normcase(os.path.normpath(where)) == folder:
+            return name
+    return os.path.basename(os.path.normpath(repo))
+
+
 def file(name):
     return os.path.join(DATA, name)
 

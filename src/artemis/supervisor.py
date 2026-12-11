@@ -32,7 +32,7 @@ def stamp(moment=None):
 def ordered(repos):
     # The repositories in the order Artemis attends to them: the first one the settings name (Beam), then the others as the routine lists them.
     first = SPEC["first"].lower()
-    return sorted(repos, key=lambda repo: os.path.basename(os.path.normpath(repo)).lower() != first)
+    return sorted(repos, key=lambda repo: producer.project_of(repo).lower() != first)
 
 
 def labels(issue):

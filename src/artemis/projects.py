@@ -1,4 +1,3 @@
-import os
 import re
 import threading
 import time
@@ -12,7 +11,7 @@ from artemis import coordinator, producer, report, supervisor
 
 
 def name_of(repo):
-    return os.path.basename(os.path.normpath(repo))
+    return producer.project_of(repo)
 
 
 # The catalog as last read, with when: reading the routine's folders takes seconds, and the window's list asks for it on every change, so it is
@@ -49,9 +48,16 @@ def catalog(repos=None, parked=None):
 
 
 def read_catalog(repos=None, parked=None):
+    # With no list given, the routine's own list holds the covered checkouts outside the roots too, such as UserFolder's (issue 169).
     from studio_jobs import jobs
-    every = jobs.repositories() if repos is None else repos
-    active = supervisor.ordered(jobs.routine_repositories(every))
+    if repos is None:
+        active = jobs.routine_repositories()
+        every = jobs.repositories()
+        every += [repo for repo in active if repo not in every]
+    else:
+        every = repos
+        active = jobs.routine_repositories(every)
+    active = supervisor.ordered(active)
     shown = [{"name": name_of(repo), "folder": repo, "active": True} for repo in active]
     taken = {one["name"].lower() for one in shown}
     for name in jobs.CONFIG["routine"]["parked"] if parked is None else parked:

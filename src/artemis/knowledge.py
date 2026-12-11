@@ -134,7 +134,7 @@ def paragraphs(lines):
 
 def entries_of(repo):
     # The entries of 1 project as `working` holds it: each decision log row by its line, and each paragraph of its rules file and docs.
-    name = os.path.basename(os.path.normpath(repo))
+    name = producer.project_of(repo)
     out = []
     for number, line in enumerate(record_lines(repo, "docs/DECISIONS.md"), 1):
         if ROW.match(line):
@@ -178,7 +178,7 @@ def build(repos=None, issues=None):
         entries += entries_of(repo)
         slug = jobs.github_slug(repo)
         if slug:
-            entries += (issues or issues_of)(slug, os.path.basename(os.path.normpath(repo)))
+            entries += (issues or issues_of)(slug, producer.project_of(repo))
     wanted = {key_of(entry): entry for entry in entries}
     db = connect()
     with db:
@@ -325,7 +325,7 @@ def current_text(ref, repos=None):
     found = re.fullmatch(r"(\S+) docs/DECISIONS\.md:(\d+)", ref)
     if found:
         for repo in jobs.routine_repositories() if repos is None else repos:
-            if os.path.basename(os.path.normpath(repo)).lower() == found.group(1).lower():
+            if producer.project_of(repo).lower() == found.group(1).lower():
                 lines = record_lines(repo, "docs/DECISIONS.md")
                 number = int(found.group(2))
                 return lines[number - 1] if 0 < number <= len(lines) else ""
@@ -348,7 +348,7 @@ def ruling_row(question, repos, taken=()):
     words = {word.lower() for word in WORD.findall(question.get("question") or "")} - set(SPEC["stop_words"])
     best, score = None, 0
     for repo in repos:
-        name = os.path.basename(os.path.normpath(repo))
+        name = producer.project_of(repo)
         for number, line in enumerate(record_lines(repo, "docs/DECISIONS.md"), 1):
             dated = re.match(r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|", line)
             ref = f"{name} docs/DECISIONS.md:{number}"
