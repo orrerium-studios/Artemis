@@ -62,7 +62,7 @@ The session engine first, then the domains, then the phone. This session builds 
 | 1. Lean core | A file or function stays only when a test needs it | all | #87 |
 | 2. Supervisor | Starts Ready work in every active project up to the adaptive limit, in compartments, resumes after a restart, keeps the PC awake | T1, T2, T8 | #88, #29 |
 | 3. Follow-through | Resumes stopped sessions, sends failed checks back, archives merged sessions, blocks after 3 attempts | T1, T7 | #89 |
-| 4. Question desk and knowledge index | Every open question listed by session; answered from the decision logs when a row holds the answer; the index of every project's records, rebuilt nightly and searched by domain; JP's answers filed as rulings | T3, T4 | #84, #71, #75 |
+| 4. Question desk and knowledge index | Every open question listed by session; answered from the decision logs when a row holds the answer; the index of every project's records, kept up to the records on each pass of the service (issue 122) and searched by domain; JP's answers filed as rulings | T3, T4 | #84, #71, #75 |
 | 5. Morning report | Every active project, read at the start of day | T5, T8 | #90 |
 | 6. Forward planning | Files the gaps between each project's goal and its open issues | T6 | #91 |
 | 7. The rest of a full assistant | Stops, archives and renames sessions; the project catalog JP switches between | | #3, #4, #16 |
