@@ -129,10 +129,9 @@ class Session:
             await asyncio.sleep(LOOK)
 
     def put(self, question, choices, status="open"):
-        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
-        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp(), status=status)
+        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id; its entry is journaled first (issue 160).
+        one = producer.put_question(self.id, self.name, question, choices, status)
         self.asked.append(one)
-        producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
         return one
 
     def decided(self, tool, data, allowed, by, words=None):
