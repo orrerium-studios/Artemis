@@ -372,10 +372,13 @@ class Sessions:
             return None
         if not os.path.isdir(entry["folder"]):
             from artemis import coordinator, supervisor
-            reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
+            made, reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
             if reason:
                 supervisor.block(entry, self, reason)
                 return None
+            # The worktree is made again in the worktrees folder (issue 186), so the ledger records the folder the session now runs in.
+            entry["folder"] = made
+            mark(entry["session_id"], folder=made)
         prompt = (
             f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
             f"{named} of {entry['repo']} until its pull request merges or it is blocked."
