@@ -323,6 +323,41 @@ def latest():
         return ""
 
 
+# The kinds of line of a project's section that say something changed or needs JP, each with the start of a line that says the opposite.
+CHANGES = (("Merged", "merged", "- **Merged:** no pull request"), ("Found", "found", "- **Found:** no problem"), ("Blocked", "blocked", "- **Blocked:** nothing"), ("Drift", "drifted", "- **Drift:** none found"))
+
+
+def summary(text):
+    # The short summary the conversation opens with (issue 127): when the report was built and, per project, how many lines of it say something
+    # merged, was found, is blocked or drifted, never the report's own lines; the report itself is the Report view. At most summary_chars.
+    if not (text or "").strip():
+        return "# What changed\nThe morning report is not written yet: the service writes it after its first pass."
+    built = next((line for line in text.splitlines() if line.startswith("Built at ")), "")
+    at = re.match(r"Built at (\S+)", built)
+    counts, name = {}, None
+    for line in text.splitlines():
+        if line.startswith("# "):
+            name = line[2:].strip()
+            continue
+        for label, word, nothing in CHANGES:
+            if name and line.startswith(f"- **{label}:**") and not line.startswith(nothing) and "could not be read" not in line:
+                counts.setdefault(name, {}).setdefault(word, 0)
+                counts[name][word] += 1
+    head = f"# What changed\nThe morning report of {at.group(1) if at else 'the last pass'}: "
+    if not counts:
+        return head + "nothing merged, was found, is blocked or drifted."
+    totals = {word: sum(one.get(word, 0) for one in counts.values()) for _, word, _ in CHANGES}
+    head += ", ".join(f"{count} {word}" for word, count in totals.items() if count) + f", in {len(counts)} {'part' if len(counts) == 1 else 'parts'} of the studio."
+    lines = [head]
+    for project, found in counts.items():
+        line = f"- **{project}:** " + ", ".join(f"{count} {word}" for word, count in found.items())
+        if len("\n".join(lines + [line, "- and more in the report."])) > SPEC["summary_chars"]:
+            lines.append("- and more in the report.")
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def make(**given):
     # Builds the report, writes it to report.md in the data folder and returns it.
     text = build(**given)

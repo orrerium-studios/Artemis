@@ -49,3 +49,15 @@ button:disabled { opacity: .55; cursor: default; }
 .fields input, .fields select { max-width: 24rem; }
 .hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .failed { color: #ffb4a8; }
+/* The header's 7 views wrap in a narrow window rather than push it sideways. */
+header nav { flex-wrap: wrap; }
+/* The conversations as tabs above the open one (issue 129), each named by the first thing JP said in it. */
+.tabs { border-top: 0; border-bottom: 1px solid #3a3d44; flex-wrap: wrap; align-items: center; padding: .3rem 1rem; }
+.tabs button.tab { background: none; color: #e6e6e6; border: 1px solid #4a4d55; padding: .2rem .7rem; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tabs button.tab[aria-current="true"] { background: #243447; border-color: #4a6f99; }
+.tabs #fresh { padding: .2rem .7rem; }
+/* What happened in a project (issue 130), JP's message to a session's question and the session's response (issues 135 and 137). */
+.event { margin: .3rem 0; padding: .2rem .6rem; border-left: 3px solid #4a6f99; color: #cfd3da; overflow-wrap: anywhere; }
+.exchange blockquote { margin: .2rem 0 .2rem .4rem; padding-left: .6rem; border-left: 3px solid #7a7d85; color: #cfd3da; white-space: pre-wrap; overflow-wrap: anywhere; }
+.response { border-color: #7a7d85; }
+.mine { color: #cfe3ff; white-space: pre-wrap; }

@@ -42,9 +42,13 @@ class Store:
                 db.executescript(SCHEMA)
                 # The decision log row that files JP's answer as a ruling, which a store made before issue 75 lacks; checked once per file in a
                 # process, and another program adding it first is no fault.
-                if path not in MIGRATED and "ruling" not in [row[1] for row in db.execute("pragma table_info(questions)")]:
+                # The thread of a question, JP's replies and the session's question asked again, which a store made before issue 135 lacks, is added the same way.
+                held = [row[1] for row in db.execute("pragma table_info(questions)")] if path not in MIGRATED else ["ruling", "thread"]
+                for column in ("ruling", "thread"):
+                    if column in held:
+                        continue
                     try:
-                        db.execute("alter table questions add column ruling text")
+                        db.execute(f"alter table questions add column {column} text")
                     except sqlite3.OperationalError as error:
                         if "duplicate column" not in str(error):
                             raise
@@ -97,6 +101,14 @@ class Store:
         found = self.rows(f"select body from journal where kind in ({marks}) and json_extract(body, '$.session') = ? order by id desc limit 1", (*kinds, session_id))
         return json.loads(found[0]["body"]) if found else None
 
+    def journal_after(self, last, limit):
+        # The journal's entries after the id given, oldest first, each with its id (the conversation's feed, issue 130).
+        return [(row["id"], json.loads(row["body"])) for row in self.rows("select id, body from journal where id > ? order by id limit ?", (last, limit))]
+
+    def journal_top(self):
+        found = self.rows("select max(id) as top from journal")
+        return found[0]["top"] or 0
+
     def journal_since(self, at):
         # The journal's entries whose time sorts at or after the text given, oldest first (the morning report, issue 90).
         return [json.loads(row["body"]) for row in self.rows("select body from journal where at >= ? order by id", (at,))]
@@ -104,6 +116,25 @@ class Store:
     def get(self, key, default):
         found = self.rows("select value from state where key = ?", (key,))
         return json.loads(found[0]["value"]) if found else default
+
+    def update(self, key, default, change):
+        # Reads 1 value, changes it and writes it back in 1 transaction that holds the file's write lock from the read on, so the service and a
+        # command adding to the same conversation never write over each other (SQLite, BEGIN IMMEDIATE; issues 130 and 137). Returns the value written.
+        db = self.open()
+        try:
+            db.isolation_level = None
+            db.execute("begin immediate")
+            try:
+                found = db.execute("select value from state where key = ?", (key,)).fetchone()
+                value = change(json.loads(found["value"]) if found else default)
+                db.execute("insert into state (key, value) values (?, ?) on conflict (key) do update set value = excluded.value", (key, json.dumps(value, ensure_ascii=False)))
+                db.execute("commit")
+            except BaseException:
+                db.execute("rollback")
+                raise
+            return value
+        finally:
+            db.close()
 
     def put(self, key, value):
         self.run("insert into state (key, value) values (?, ?) on conflict (key) do update set value = excluded.value", (key, json.dumps(value, ensure_ascii=False)))
@@ -120,12 +151,12 @@ class Store:
         return self.rows("select id, kind, cost_usd from runs where at like ? order by rowid", (day + "%",))
 
     def ask(self, question, at):
-        return self.run("insert into questions (fact_key, question, choices, why, decisions, score, status, created) values (?, ?, ?, ?, ?, ?, 'open', ?)",
-                        (question["fact_key"], question["question"], json.dumps(question["choices"]), question["why"], json.dumps(question["decisions"]), question["score"], at))
+        return self.run("insert into questions (fact_key, question, choices, why, decisions, score, status, created, thread) values (?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+                        (question["fact_key"], question["question"], json.dumps(question["choices"]), question["why"], json.dumps(question["decisions"]), question["score"], at, json.dumps(question.get("thread") or [])))
 
     def questions(self, status=None):
         found = self.rows("select * from questions where status = ? order by id", (status,)) if status else self.rows("select * from questions order by id")
-        return [{**row, "choices": json.loads(row["choices"]), "decisions": json.loads(row["decisions"])} for row in found]
+        return [{**row, "choices": json.loads(row["choices"]), "decisions": json.loads(row["decisions"]), "thread": json.loads(row.get("thread") or "[]")} for row in found]
 
     def set_ruling(self, one, ref):
         self.run("update questions set ruling = ? where id = ?", (ref, one))
@@ -145,10 +176,51 @@ def from_session(key):
 
 
 def ask_for_session(store, session, title, question, choices, at):
-    # Puts a working session's question into the broker, naming the session, and returns its id. It is JP's to answer.
-    key = f"{SESSION}{norm_key(session)}.{uuid.uuid4().hex[:12]}"
+    # Puts a working session's question into the broker, naming the session, and returns its id. It is JP's to answer. A question the same session
+    # asks after JP replied to its earlier one takes that one's place in front of him, with the thread so far: the earlier question, his reply,
+    # and so on (issue 135).
+    prefix = f"{SESSION}{norm_key(session)}."
+    thread = []
+    for earlier in store.questions(REPLIED):
+        if earlier["fact_key"].startswith(prefix):
+            thread = earlier["thread"] + [{"asked": earlier["question"], "reply": earlier["answer"]}]
+            store.close_question(earlier["id"], "superseded", earlier["answer"], at)
+    key = f"{prefix}{uuid.uuid4().hex[:12]}"
     picked = [str(one).strip() for one in choices or [] if str(one).strip()][:MAX_CHOICES]
-    return store.ask({"fact_key": key, "question": str(question).strip(), "choices": picked, "why": f"From the session {title}" if title else f"From the session {session}", "decisions": [title or session], "score": SESSION_SCORE}, at)
+    return store.ask({"fact_key": key, "question": str(question).strip(), "choices": picked, "why": f"From the session {title}" if title else f"From the session {session}", "decisions": [title or session], "score": SESSION_SCORE, "thread": thread}, at)
+
+
+# A question JP replied to without answering it: its session hears the reply and responds by asking again, and until then the question stays in
+# front of him (issue 135).
+REPLIED = "replied"
+
+
+def is_reply(words):
+    # Whether words JP typed to a question ask something back, so they are a reply and never his answer or a ruling (issue 135): any sentence of them ends in a question mark.
+    return bool(re.search(r"\?\s*(?:$|[\"')\]]|\s)", (words or "").strip() + " "))
+
+
+def reply(store, one, words, at):
+    # Sends JP's reply to the question's session and keeps the question in front of him; returns the question's key, or None when it is not open.
+    found = [question for question in store.questions("open") if question["id"] == one]
+    if not found or not words.strip():
+        return None
+    store.close_question(one, REPLIED, words.strip(), at)
+    return found[0]["fact_key"]
+
+
+def settle(store, one, at):
+    # JP says a question he replied to is answered: it leaves his window, and the session, which already heard his reply, is told nothing more.
+    found = [question for question in store.questions(REPLIED) if question["id"] == one]
+    if not found:
+        return None
+    store.close_question(one, "settled", found[0]["answer"], at)
+    return found[0]["fact_key"]
+
+
+def in_front(store):
+    # The questions JP sees: the open ones, then those he replied to whose session has not yet asked again.
+    return ranked(store) + store.questions(REPLIED)
 
 
 def asked(store, one):

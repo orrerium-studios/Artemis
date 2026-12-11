@@ -5,6 +5,10 @@ const plain = text => { const e = document.createElement("span"); e.textContent 
 const send = (path, fields) => fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields || {}) });
 // talking: the project whose own conversation the Conversation view shows, or "" for the studio's (issue 4).
 let seen = "", asking = 0, drawn = "", view = "talk", settingsLoaded = false, reads = 0, sessionsSeen = "", project = "", talking = "";
+// tab: the conversation of the project the view shows, 0 for the one open (issue 129); working: whether an answer is being written in it (issue 136).
+let tab = 0, working = false;
+// The version of Artemis this page was loaded from; the page reloads itself once the service runs another (issue 131).
+const VERSION = (document.querySelector('meta[name="artemis-version"]') || {}).content || "";
 
 function atEnd() {
   const box = $("scroll");
@@ -21,7 +25,7 @@ function drawQuestion(list) {
   list = list || [];
   const at = Math.max(0, list.findIndex(one => one.id === asking));
   const q = list[at];
-  const key = list.map(one => one.id).join(",") + "|" + (q ? q.id : 0);
+  const key = list.map(one => one.id + (one.replied != null ? "r" : "")).join(",") + "|" + (q ? q.id : 0);
   if (key === drawn) return;
   drawn = key;
   asking = q ? q.id : 0;
@@ -29,18 +33,29 @@ function drawQuestion(list) {
   box.hidden = !q;
   if (!q) { box.innerHTML = ""; return; }
   const count = list.length > 1 ? ", " + (at + 1) + " of " + list.length : "";
-  box.innerHTML = "<h2>A question for you" + count + "</h2><p>" + plain(q.question) + "</p>" + (q.why ? '<p class="wait">' + plain(q.why) + "</p>" : "") +
-    '<p id="choices"></p><form id="own"><label class="hide" for="words">Your answer in your own words</label><textarea id="words" placeholder="Or answer in your own words."></textarea><button>Answer</button><button type="button" class="plain" id="skip">Skip</button></form>' +
+  // The thread so far: each earlier question of the session and JP's reply to it, then the question as it stands (issue 135).
+  const thread = (q.thread || []).map(one => '<p class="wait">Asked: ' + plain(one.asked) + '</p><p class="mine">You replied: ' + plain(one.reply) + "</p>").join("");
+  const own = q.replied != null
+    ? '<p class="mine">You replied: ' + plain(q.replied) + '</p><p class="wait">The session has your reply; its response comes here when it asks again.</p><p><button type="button" class="plain" id="settle">It is answered</button></p>'
+    : '<p id="choices"></p><form id="own"><label class="hide" for="words">Your answer or reply in your own words</label><textarea id="words" placeholder="Or answer in your own words. A question back is sent as a reply and the question stays here."></textarea><button>Answer</button><button type="button" class="plain" id="reply">Reply</button><button type="button" class="plain" id="skip">Skip</button></form>';
+  box.innerHTML = "<h2>A question for you" + count + "</h2>" + thread + "<p>" + plain(q.question) + "</p>" + (q.why ? '<p class="wait">' + plain(q.why) + "</p>" : "") + own +
     (list.length > 1 ? '<p><button type="button" class="plain" id="previous">Previous</button><button type="button" class="plain" id="next">Next</button></p>' : "");
-  const answer = (words, skip) => send("/answer", skip ? { id: q.id, skip: 1 } : { id: q.id, words }).then(load);
-  for (const choice of q.choices) {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "plain"; b.textContent = choice;
-    b.addEventListener("click", () => answer(choice));
-    $("choices").appendChild(b);
+  // Each message to a question goes into the conversation JP is in, with the question it answers (issue 137).
+  const where = { project: talking, tab: tab || "" };
+  const answer = (words, how) => send("/answer", { id: q.id, ...where, ...(how === "skip" ? { skip: 1 } : how === "settle" ? { settle: 1 } : { words, ...(how === "reply" ? { reply: 1 } : how === "choice" ? { reply: 0 } : {}) }) }).then(load);
+  if (q.replied != null) {
+    $("settle").addEventListener("click", () => answer("", "settle"));
+  } else {
+    for (const choice of q.choices) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "plain"; b.textContent = choice;
+      b.addEventListener("click", () => answer(choice, "choice"));
+      $("choices").appendChild(b);
+    }
+    $("own").addEventListener("submit", event => { event.preventDefault(); const words = $("words").value.trim(); if (words) answer(words); });
+    $("reply").addEventListener("click", () => { const words = $("words").value.trim(); if (words) answer(words, "reply"); });
+    $("skip").addEventListener("click", () => answer("", "skip"));
   }
-  $("own").addEventListener("submit", event => { event.preventDefault(); const words = $("words").value.trim(); if (words) answer(words); });
-  $("skip").addEventListener("click", () => answer("", true));
   const move = step => { asking = list[(at + step + list.length) % list.length].id; drawn = ""; drawQuestion(list); };
   if (list.length > 1) {
     $("previous").addEventListener("click", () => move(-1));
@@ -48,25 +63,60 @@ function drawQuestion(list) {
   }
 }
 
+function drawTurn(t) {
+  // 1 item of the conversation, already made safe by the service: an event in a project (issue 130), JP's message to a session's question with
+  // the question it answers and the session's response (issue 137), or JP's message with Artemis's answer.
+  if (t.event != null) return '<p class="event"><span class="wait">' + t.at + "</span> " + t.event + "</p>";
+  if (t.exchange != null) {
+    const verb = { answer: "You answered", reply: "You replied to", skip: "You skipped" }[t.exchange] || "You answered";
+    return '<div class="exchange"><p class="wait">' + verb + " the question of " + t.from.replace(/^From the session /, "the session ") + ":</p><blockquote>" + t.asked + "</blockquote>" +
+      (t.said ? '<div class="q">' + t.said + "</div>" : "") + "</div>";
+  }
+  if (t.response != null) return '<div class="a response"><p class="wait">' + t.from.replace(/^From the session /, "The session ") + " responded:</p>" + t.response + "</div>";
+  return '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>";
+}
+
+function drawTabs(list, open) {
+  // The project's conversations as tabs, each kept after a new one starts; 1 click opens one (issue 129).
+  const key = JSON.stringify([list, open, talking]);
+  const box = $("tabs");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = list.map(one => '<button type="button" class="tab" data-tab="' + one.id + '"' + (one.id === open ? ' aria-current="true"' : "") + ">" + plain(one.title) + "</button>").join("") +
+    '<button type="button" class="plain" id="fresh">New conversation</button>';
+  for (const button of box.querySelectorAll("button.tab")) button.addEventListener("click", () => openTab(Number(button.dataset.tab)));
+  $("fresh").addEventListener("click", async () => { const reply = await send("/new", { project: talking }); if (reply.ok) { tab = (await reply.json()).tab; load().then(() => $("q").focus()); } });
+}
+
+async function openTab(number) {
+  tab = number;
+  await send("/tab", { project: talking, tab: number });
+  load().then(toEnd);
+}
+
 async function load() {
   // Reads of the state can cross: only the newest one asked for is drawn, so a slow earlier read never puts an older state back on the page.
   const mine = ++reads;
-  const s = await (await fetch(talking ? "/state?" + new URLSearchParams({ project: talking }) : "/state")).json();
+  const s = await (await fetch("/state?" + new URLSearchParams({ project: talking, tab: tab || "" }))).json();
   if (mine !== reads) return;
   const stay = atEnd();
   $("meta").textContent = s.meta;
   $("opening").innerHTML = s.opening;
   drawQuestion(s.questions || (s.question ? [s.question] : []));
-  $("log").innerHTML = s.turns.map(t => '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>").join("") +
+  tab = s.tab;
+  drawTabs(s.tabs, s.tab);
+  $("log").innerHTML = s.turns.map(drawTurn).join("") +
     (s.working ? '<div class="q">' + s.working + '</div><div class="a wait" id="writing">' + (s.partial || "Reading the records.") + "</div>" : "");
-  $("send").disabled = !!s.working;
-  $("fresh").disabled = !!s.working;
+  working = !!s.working;
+  $("send").disabled = !!s.busy;
   if ((s.turns.length || s.working) && stay) toEnd();
   if (view === "activity") loadActivity();
 }
 
 function pulse(p) {
   // The answer in flight comes straight from the stream; anything else that changed is read with the whole state.
+  // A service of another version than the page was loaded from means a new version installed: the page loads itself again (issue 131).
+  if (p.version && VERSION && p.version !== VERSION) { location.reload(); return; }
   const key = [p.working, p.turns, p.questions].join("|");
   const marks = JSON.stringify(p.sessions || []);
   if (marks !== sessionsSeen) { sessionsSeen = marks; if (view === "sessions") loadSessions(); }
@@ -155,6 +205,30 @@ async function changeProject(action, name, status) {
   return true;
 }
 
+async function loadReport() {
+  // The morning report, whole, on its own page; the conversation opens with its short summary (issue 127).
+  const r = await (await fetch("/report")).json();
+  $("report-body").innerHTML = r.html;
+}
+
+async function loadCompany() {
+  // The studio overview (issue 128): the studio and its organization, its projects by type with each one's state, what waits for JP, the sessions, today's usage and the service's health.
+  const c = await (await fetch("/company")).json();
+  const org = c.organization, w = c.waiting, h = c.health, u = c.usage, s = c.sessions;
+  const state = p => !p.read ? (p.slug ? "GitHub could not be read" : "no GitHub origin")
+    : (p.progress.length ? "group " + p.progress.map(n => "#" + n).join(", ") + " in progress" : "no group in progress") + "; " + p.open + " open issues, " + p.bugs + " labeled bug, " + p.ready + " Ready";
+  const types = c.types.map(t => "<h3>" + plain(t.type) + "</h3><ul>" + t.projects.map(p => "<li><b>" + plain(p.name) + "</b>" + (p.active ? "" : " (parked)") + ": " + plain(state(p)) + "</li>").join("") + "</ul>").join("");
+  const questions = w.questions.length ? "<ul>" + w.questions.map(q => "<li>" + plain(q.question) + ' <span class="wait">' + plain(q.why) + "</span></li>").join("") + "</ul>" : "<p>No question waits for you.</p>";
+  const issues = w.issues == null ? "<p>GitHub could not be read for the issues assigned to you.</p>" : w.issues.length ? "<ul>" + w.issues.map(i => "<li>" + plain(i.repo) + " #" + i.number + " " + plain(i.title) + "</li>").join("") + "</ul>" : "<p>No open issue is assigned to " + plain(w.owner || "you") + ".</p>";
+  $("company-body").innerHTML = "<h1>" + plain(org.name) + "</h1><p class=\"wait\">GitHub organization " + plain(org.login) + "</p>" +
+    "<h2>Projects by type</h2>" + types +
+    "<h2>Waiting for you</h2><h3>Questions</h3>" + questions + "<h3>Issues assigned to you</h3>" + issues +
+    "<h2>Sessions</h2><p>" + s.live.length + " running in " + plain(document.title) + "; the ledger holds " + s.ledger_running + " as running.</p>" + (s.live.length ? "<ul>" + s.live.map(one => "<li>" + plain(one.name) + ": " + plain(one.state) + "</li>").join("") + "</ul>" : "") +
+    "<h2>Today's usage</h2><p>" + u.runs + " runs of " + plain(document.title) + ", " + u.runs_usd.toFixed(2) + " US dollars; " + u.session_turns + " session turns, " + u.session_usd.toFixed(2) + " US dollars, as the SDK counts them.</p>" +
+    "<h2>Service</h2><p>" + (h.functioning ? "Working" : "Not functioning") + ": its last pass " + (h.polled ? "at " + plain(h.polled) : "is not recorded") + " (not functioning after " + h.stale_minutes + " minutes). Version " + plain(h.version || "not installed") +
+    "; the morning report was built " + (h.report_built ? "at " + plain(h.report_built) : "never") + ".</p>";
+}
+
 async function loadActivity() {
   const a = await (await fetch("/activity")).json();
   $("days").tBodies[0].innerHTML = a.days.map(d => "<tr><td>" + plain(d.day) + "</td><td>" + d.runs + "</td><td>" + d.cost_usd.toFixed(2) + "</td></tr>").join("");
@@ -181,6 +255,8 @@ function show(name) {
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
   for (const button of document.querySelectorAll("header nav button")) button.dataset.view === name ? button.setAttribute("aria-current", "page") : button.removeAttribute("aria-current");
   if (name === "activity") loadActivity();
+  if (name === "company") loadCompany();
+  if (name === "report") loadReport();
   if (name === "sessions") loadSessions();
   if (name === "projects") loadProjects();
   if (name === "settings" && !settingsLoaded) loadSettings();
@@ -190,19 +266,33 @@ for (const button of document.querySelectorAll("header nav button")) button.addE
 $("form").addEventListener("submit", event => {
   event.preventDefault();
   const q = $("q").value.trim();
-  if (q && !$("send").disabled) { $("q").value = ""; $("send").disabled = true; send("/chat", { q, project: talking }).then(() => { load().then(toEnd); }); }
+  if (q && !$("send").disabled) { $("q").value = ""; $("send").disabled = true; send("/chat", { q, project: talking, tab: tab || "" }).then(() => { load().then(toEnd); }); }
 });
 $("q").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); } });
-$("fresh").addEventListener("click", () => send("/new", { project: talking }).then(load));
+// Escape stops the answer being written, and Escape again, with the message box empty, takes back JP's last message into the box to edit, as the
+// assistant's own command line does (issue 136).
+document.addEventListener("keydown", async event => {
+  if (event.key !== "Escape" || view !== "talk" || event.target.id === "words") return;
+  event.preventDefault();
+  if (working) { await send("/stop"); load(); return; }
+  if ($("q").value.trim()) return;
+  const reply = await send("/takeback", { project: talking, tab: tab || "" });
+  if (!reply.ok) return;
+  $("q").value = await reply.text();
+  $("q").focus();
+  load();
+});
 function talkAbout(name) {
   // Moves the Conversation view to 1 project's own conversation, or back to the studio's.
   talking = name;
+  tab = 0;
   $("about-text").textContent = name ? "The conversation about " + name : "The studio's conversation";
   $("studio-talk").hidden = !name;
   show("talk");
   load();
 }
 $("studio-talk").addEventListener("click", () => talkAbout(""));
+$("to-report").addEventListener("click", () => show("report"));
 $("add-project").addEventListener("submit", event => {
   event.preventDefault();
   const name = $("add-name").value.trim();

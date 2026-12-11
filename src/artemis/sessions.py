@@ -29,6 +29,12 @@ def detail(tool, data):
     return json.dumps(data, ensure_ascii=False, default=str)[:2000]
 
 
+class Reply:
+    # JP's reply to a question, which asks something back and is not his answer (issue 135).
+    def __init__(self, words):
+        self.words = words
+
+
 def allowed(words):
     # JP's answer to a permission request allows it when it starts with "allow" or "yes"; any other words deny it and go back to the session as his reason.
     return (words or "").strip().lower().startswith(("allow", "yes"))
@@ -42,6 +48,8 @@ class Session:
         self.state, self.steps, self.client, self.asked = "starting", [], None, []
         # The ledger state JP's word or the archive set, "stopped" or "archived", which follow-through keeps and never resumes (issue 3); None while the session is Artemis's to run.
         self.held_as = None
+        # True from JP's answer to this session's question until its next words, which are its response to him (issue 137).
+        self.responding = False
         self.record = os.path.join(producer.file("sessions"), f"{session_id}.jsonl")
         os.makedirs(os.path.dirname(self.record), exist_ok=True)
 
@@ -60,11 +68,15 @@ class Session:
                 return None
             if found["status"] != "open":
                 producer.journal([{"at": producer.stamp(), "kind": "session answer", "id": one, "session": self.id, "status": found["status"]}])
+                if found["status"] == producer_store.REPLIED:
+                    return Reply(found["answer"])
                 return found["answer"] if found["status"] == "answered" else None
             await asyncio.sleep(LOOK)
 
     def put(self, question, choices):
-        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
+        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id. A question asked right after JP's
+        # message to this session is its response to him, shown under that message (issues 135 and 137).
+        producer.post_response(self.id, question)
         one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp())
         self.asked.append(one)
         producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
@@ -102,13 +114,28 @@ class Session:
                     self.step("question", " | ".join(text for text, _ in waiting), ids=[one for _, one in waiting])
                 for text, one in waiting:
                     words = await self.wait(one)
-                    answers[text] = f"{words}\n\n(Artemis: {producer_store.FILE_RULING})" if words is not None else "JP skipped this question; work without it."
+                    if isinstance(words, Reply):
+                        # A reply is not his answer and is never filed as a ruling (issue 135): the session responds and asks again.
+                        answers[text] = producer.REPLIED_NOTE.format(words=words.words)
+                    elif words is not None:
+                        answers[text] = f"{words}\n\n(Artemis: {producer_store.FILE_RULING})"
+                    else:
+                        answers[text] = "JP skipped this question; work without it."
+                # The session's next words are its response to JP, shown under his message in the conversation (issue 137).
+                self.responding = bool(waiting)
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
                 return types.PermissionResultAllow(updated_input={**data, "answers": answers})
             asking = getattr(context, "title", None) or f"use {tool}"
             one = self.put(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
             self.step("permission", f"{tool}: {detail(tool, data)}", id=one)
             words = await self.wait(one)
+            self.responding = True
+            if isinstance(words, Reply):
+                # A reply to a permission request is neither an Allow nor a Deny: the call does not run, and the session responds and asks again (issue 135).
+                reason = producer.REPLIED_NOTE.format(words=words.words)
+                self.step("denied", reason)
+                self.decided(tool, data, False, "JP", words.words)
+                return types.PermissionResultDeny(message=reason)
             if words is not None and allowed(words):
                 self.step("allowed", words)
                 self.decided(tool, data, True, "JP", words)
@@ -137,6 +164,9 @@ class Session:
                 name = type(block).__name__
                 if name == "TextBlock" and getattr(block, "text", "").strip():
                     self.step("text", block.text)
+                    if self.responding:
+                        self.responding = False
+                        producer.post_response(self.id, block.text)
                 elif name == "ToolUseBlock":
                     self.step("tool", f"{block.name}: {detail(block.name, getattr(block, 'input', {}) or {})}")
         elif kind == "ResultMessage":

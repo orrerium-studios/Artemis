@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="artemis-version" content="{version}">
 <title>{name}</title>
 <link rel="stylesheet" href="/ui/app.css">
 </head>
@@ -12,8 +13,10 @@
   <span class="role">associate producer</span>
   <nav aria-label="Views">
     <button type="button" data-view="talk" aria-current="page">Conversation</button>
+    <button type="button" data-view="company">Company</button>
     <button type="button" data-view="projects">Projects</button>
     <button type="button" data-view="sessions">Sessions</button>
+    <button type="button" data-view="report">Report</button>
     <button type="button" data-view="activity">Activity</button>
     <button type="button" data-view="settings">Settings</button>
   </nav>
@@ -22,17 +25,24 @@
 <main>
   <section id="talk" aria-label="Conversation">
     <p class="bar" id="about"><span id="about-text">The studio's conversation</span> <button type="button" class="plain" id="studio-talk" hidden>Back to the studio's conversation</button></p>
-    <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Report and conversation">
-      <article class="card" id="opening" aria-label="Report"></article>
+    <nav class="bar tabs" id="tabs" aria-label="Conversations"></nav>
+    <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Conversation">
+      <article class="card" aria-label="What changed"><div id="opening"></div><p><button type="button" class="plain" id="to-report">Open the morning report</button></p></article>
       <article class="card" id="asked" aria-label="A question for you" hidden></article>
       <div id="log" aria-live="polite"></div>
     </div>
     <form id="form" class="bar">
       <label class="hide" for="q">Message to {name}</label>
-      <textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line." required></textarea>
+      <textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message." required></textarea>
       <button id="send">Send</button>
       <button type="button" class="plain" id="fresh">New conversation</button>
     </form>
+  </section>
+  <section id="company" aria-label="Company" hidden>
+    <div class="scroll" tabindex="0" role="region" aria-label="The studio overview"><div id="company-body" aria-live="polite"><p>Reading the records.</p></div></div>
+  </section>
+  <section id="report" aria-label="Report" hidden>
+    <div class="scroll" tabindex="0" role="region" aria-label="The morning report"><div id="report-body"><p>Reading the report.</p></div></div>
   </section>
   <section id="projects" aria-label="Projects" hidden>
     <div class="lanes">
