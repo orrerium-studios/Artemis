@@ -92,6 +92,78 @@ class ProjectsCase(unittest.TestCase):
 
 
 
+class BoardCase(unittest.TestCase):
+    setUp = ProjectsCase.setUp
+    # The portfolio board (issue 133): every project of the catalog at once, each card's fields read from GitHub, the ledger and open_steps.py next.
+    GITHUB = {
+        "o/beam": {
+            "issues": [{"number": 14, "title": "The moth flies", "labels": [{"name": "do"}]},
+                       {"number": 15, "title": "A crash", "labels": [{"name": "bug"}, {"name": "in progress"}]},
+                       {"number": 16, "title": "Which rig", "labels": [], "assignees": [{"login": "kindaginga"}]}],
+            "open": [{"number": 30, "title": "Bump a tool", "isDraft": False, "closingIssuesReferences": []},
+                     {"number": 31, "title": "Fix the crash", "isDraft": True, "closingIssuesReferences": [{"number": 15}]}],
+        },
+        "o/studiopolicy": {"issues": [{"number": 4, "title": "A rule", "labels": [{"name": "do"}]}], "open": []},
+        "o/artemis": {"issues": None, "open": None},
+        "o/slowlight": {"issues": [], "open": []},
+    }
+
+    def board(self):
+        held = {"started": [{"session_id": "s-2", "repo": "o/beam", "issues": [9], "title": "Beam: #9 Lights", "state": "blocked", "blocked": "it waits on #3", "blocked_on": [["o/beam", 3]]},
+                            {"session_id": "s-3", "repo": "o/studiopolicy", "issues": [2], "title": "StudioPolicy: #2 Old", "state": "done"}]}
+        read = []
+        reader = lambda slug: read.append(slug) or self.GITHUB[slug]
+        cards = projects.board(repos=REPOS, parked=["SlowLight", "StudioSite"], reader=reader, slug_of=lambda folder: "o/" + os.path.basename(folder).lower(), held=held, login="kindaginga")
+        return {one["name"]: one for one in cards}, read
+
+    def test_known_bad_every_project_shows_at_once_with_each_field_of_its_card(self):
+        # Known bad: before issue 133 the Projects page showed 1 project at a time, with no view of the whole portfolio.
+        cards, read = self.board()
+        self.assertEqual(list(cards), ["Beam", "StudioPolicy", "Artemis", "SlowLight", "StudioSite"])
+        self.assertEqual(sorted(read), ["o/artemis", "o/beam", "o/slowlight", "o/studiopolicy"])
+        beam = cards["Beam"]
+        self.assertEqual((beam["type"], beam["state"], beam["slug"]), ("Games", "Active", "o/beam"))
+        self.assertEqual(beam["progress"], ["#15 A crash"])
+        # The group's own pull request comes first.
+        self.assertEqual(beam["pulls"], ["#31 Fix the crash (draft), closing #15", "#30 Bump a tool"])
+        self.assertEqual(beam["blocked"], ["Beam: #9 Lights, on o/beam#3: it waits on #3", "1 issue on JP, assigned to kindaginga: #16"])
+        self.assertIsNone(beam["next"])
+        policy = cards["StudioPolicy"]
+        self.assertEqual((policy["type"], policy["progress"], policy["pulls"], policy["blocked"]), ("Studio", ["None."], ["None."], ["Nothing."]))
+        self.assertEqual((cards["SlowLight"]["state"], cards["SlowLight"]["next"]), ("Parked", ["Parked, so Artemis starts no group here."]))
+        site = cards["StudioSite"]
+        self.assertEqual((site["type"], site["state"], site["progress"], site["next"]), ("Not on this PC", "Parked", ["This PC has no folder for it."], ["This PC has no folder for it."]))
+
+    def test_known_bad_a_record_that_could_not_be_read_says_so_and_never_shows_as_none(self):
+        # Known bad: a failed read of GitHub shown as "None." would tell JP the project is idle when its records were never read.
+        artemis = self.board()[0]["Artemis"]
+        self.assertEqual((artemis["progress"], artemis["pulls"], artemis["blocked"], artemis["next"]), ([projects.UNREAD], [projects.UNREAD], [projects.UNREAD], [projects.UNREAD]))
+        for key in ("progress", "pulls", "blocked", "next"):
+            self.assertNotIn("None.", artemis[key])
+            self.assertNotIn("Nothing.", artemis[key])
+
+    def test_each_cards_next_group_is_what_open_steps_next_names_or_why_there_is_none(self):
+        asked = []
+
+        def next_of(name, issues, group):
+            ready = lambda folder, slug: asked.append((folder, slug)) or group
+            return projects.next_of(name, repos=REPOS, parked=["SlowLight", "StudioSite"], lister=lambda slug: issues, ready=ready, slug_of=lambda folder: "o/" + os.path.basename(folder).lower())
+        self.assertEqual(next_of("beam", self.GITHUB["o/beam"]["issues"], [(14, "The moth flies")]), ["#14 The moth flies"])
+        self.assertEqual(asked, [(ROOT + "/Games/Beam", "o/beam")])
+        self.assertEqual(next_of("Beam", self.GITHUB["o/beam"]["issues"], []), ["None while #15 is in progress."])
+        self.assertEqual(next_of("StudioPolicy", [], []), ["No Ready group."])
+        # A parked project and one with no folder run no open_steps.py next.
+        self.assertEqual(next_of("SlowLight", [], [(1, "x")]), ["Parked, so Artemis starts no group here."])
+        self.assertEqual(next_of("StudioSite", [], [(1, "x")]), ["This PC has no folder for it."])
+        self.assertEqual(len(asked), 3)
+        self.assertIsNone(next_of("Notes", [], []))
+
+    def test_a_projects_type_is_the_folder_the_studio_groups_it_under(self):
+        self.assertEqual(projects.kind_of(ROOT + "/Apps/ProtoZoa"), "Apps")
+        self.assertEqual(projects.kind_of("C:\\Users\\jp\\Orrery\\Tools\\MediaScraper"), "Tools")
+        self.assertIsNone(projects.kind_of(None))
+
+
 class ChangeCase(unittest.TestCase):
     setUp = ProjectsCase.setUp
     # The window's changes to the project list (issue 16): each is a session's pull request into StudioOperations, or its issue in the Ready queue

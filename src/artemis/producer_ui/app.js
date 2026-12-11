@@ -110,19 +110,55 @@ async function loadSessions() {
   }
 }
 
+// The portfolio board (issue 133): every project at once as a card with its type, its state, the group in progress, its open pull requests, what
+// blocks it and its next group; 1 click on a card opens that project's own view. Each card's next group comes on its own read, as open_steps.py next
+// takes seconds per repository, so the board shows at once.
+let boardReads = 0, boardList = [];
+const FIELDS = [["progress", "In progress"], ["pulls", "Pull requests"], ["blocked", "Blocked"], ["next", "Next"]];
+// A card shows at most 3 lines of a field, then how many more there are, so a busy project's card stays as short as the others.
+const SHOWN = 3;
+const lines = list => list ? "<ul>" + list.slice(0, SHOWN).map(line => "<li>" + plain(line) + "</li>").join("") +
+  (list.length > SHOWN ? '<li class="wait">and ' + (list.length - SHOWN) + " more</li>" : "") + "</ul>" : '<p class="wait">Reading open_steps.py next.</p>';
+
 async function loadProjects() {
-  // The catalog of the projects Artemis attends to (issues 4 and 16): 1 click moves to a project's own view, and the one chosen stays chosen.
-  const list = await (await fetch("/projects")).json();
-  const box = $("catalog");
-  if (!list.length) { box.innerHTML = "<p>The routine covers no project.</p>"; return; }
-  if (!list.some(one => one.name === project)) project = list[0].name;
-  box.innerHTML = list.map(one => '<button type="button" class="plain' + (one.active ? "" : " parked") + '" data-name="' + plain(one.name) + '">' + plain(one.name) + (one.active ? "" : " (parked)") + "</button>").join("");
-  for (const button of box.querySelectorAll("button")) button.addEventListener("click", () => { project = button.dataset.name; loadProject(); });
+  $("portfolio").hidden = false;
+  $("lanes").hidden = true;
+  const mine = ++boardReads;
+  const reply = await fetch("/projects/board");
+  if (mine !== boardReads) return;
+  const box = $("board");
+  if (!reply.ok) { box.innerHTML = "<p>" + plain(await reply.text()) + "</p>"; return; }
+  boardList = await reply.json();
+  if (!boardList.length) { box.innerHTML = "<p>The routine covers no project.</p>"; return; }
+  box.innerHTML = boardList.map((one, at) =>
+    '<article class="card tile' + (one.active ? "" : " parked") + '" data-at="' + at + '"><h2><button type="button" class="plain open">' + plain(one.name) + "</button></h2>" +
+    '<p class="wait"><span class="type">' + plain(one.type) + '</span> · <span class="state">' + plain(one.state) + "</span>" + (one.slug ? " · " + plain(one.slug) : "") + "</p>" +
+    "<dl>" + FIELDS.map(([key, label]) => '<dt>' + label + '</dt><dd class="' + key + '">' + lines(one[key]) + "</dd>").join("") + "</dl></article>").join("");
+  for (const tile of box.querySelectorAll("article")) {
+    const one = boardList[Number(tile.dataset.at)];
+    tile.addEventListener("click", event => { if (!event.target.closest("a")) openProject(one.name); });
+    if (one.next) continue;
+    fetch("/projects/next?" + new URLSearchParams({ name: one.name })).then(async next => {
+      if (mine !== boardReads) return;
+      tile.querySelector("dd.next").innerHTML = next.ok ? lines(await next.json()) : "<p>" + plain(await next.text()) + "</p>";
+    });
+  }
+}
+
+function openProject(name) {
+  // 1 project's own view, with the catalog beside it: 1 click moves to another project, and "All projects" goes back to the board.
+  project = name;
+  $("portfolio").hidden = true;
+  $("lanes").hidden = false;
+  $("catalog").innerHTML = '<button type="button" class="plain" id="all-projects">All projects</button>' +
+    boardList.map(one => '<button type="button" class="plain' + (one.active ? "" : " parked") + '" data-name="' + plain(one.name) + '">' + plain(one.name) + (one.active ? "" : " (parked)") + "</button>").join("");
+  $("all-projects").addEventListener("click", loadProjects);
+  for (const button of $("catalog").querySelectorAll("button[data-name]")) button.addEventListener("click", () => { project = button.dataset.name; loadProject(); });
   loadProject();
 }
 
 async function loadProject() {
-  for (const button of $("catalog").querySelectorAll("button")) button.dataset.name === project ? button.setAttribute("aria-current", "true") : button.removeAttribute("aria-current");
+  for (const button of $("catalog").querySelectorAll("button[data-name]")) button.dataset.name === project ? button.setAttribute("aria-current", "true") : button.removeAttribute("aria-current");
   const chosen = project;
   const reply = await fetch("/projects/one?" + new URLSearchParams({ name: chosen }));
   if (chosen !== project) return;

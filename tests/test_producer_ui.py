@@ -266,15 +266,17 @@ class PageCase(unittest.TestCase):
         repos = ["C:/o/Games/Beam", "C:/o/Studio/StudioPolicy", "C:/o/Games/SlowLight"]
         issues = {"o/beam": [{"number": 14, "title": "The moth flies", "labels": [{"name": "do"}]}], "o/studiopolicy": [{"number": 7, "title": "A rule", "labels": [{"name": "bug"}]}]}
         for owner, name, value in ((jobs, "repositories", lambda: repos), (jobs, "routine_repositories", lambda found=None: [repo for repo in found if "SlowLight" not in repo]),
-                                   (jobs, "github_slug", lambda repo: "o/" + repo.rsplit("/", 1)[-1].lower()), (supervisor, "open_issues", issues.get)):
+                                   (jobs, "github_slug", lambda repo: "o/" + repo.rsplit("/", 1)[-1].lower()), (supervisor, "open_issues", issues.get),
+                                   (projects, "read_github", lambda slug: {"issues": issues.get(slug, []), "open": []}), (supervisor, "next_ready", lambda repo, slug: [])):
             self.addCleanup(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
         self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
         jobs.CONFIG["routine"]["parked"] = ["SlowLight"]
         producer.write_atomic(producer.file("report.md"), "# Morning report\n\n# Beam\n- **Next:** the moth\n\n# StudioPolicy\n- **Merged:** the rule of 7\n")
         self.page.click("header nav button:has-text('Projects')")
+        self.page.click("#board article:has-text('Beam') dl")
         self.page.wait_for_selector("#project h1")
-        self.assertEqual(self.page.locator("#catalog button").all_inner_texts(), ["Beam", "StudioPolicy", "SlowLight (parked)"])
+        self.assertEqual(self.page.locator("#catalog button").all_inner_texts(), ["All projects", "Beam", "StudioPolicy", "SlowLight (parked)"])
         self.assertEqual(self.page.get_attribute("#catalog button:has-text('Beam')", "aria-current"), "true")
         beam = self.page.inner_text("#project")
         for words in ("o/beam", "#14 The moth flies", "Next: the moth", "No session of Artemis runs here"):
@@ -298,6 +300,7 @@ class PageCase(unittest.TestCase):
         self.assertEqual(self.page.inner_text("#about-text"), "The studio's conversation")
         self.assertTrue(self.page.locator("#studio-talk").is_hidden())
         self.page.click("header nav button:has-text('Projects')")
+        self.page.click("#board button.open:has-text('StudioPolicy')")
         self.page.wait_for_selector("#project h1")
         for width, height in SIZES[:2]:
             self.page.set_viewport_size({"width": width, "height": height})
@@ -317,18 +320,13 @@ class PageCase(unittest.TestCase):
                 raise ValueError("The catalog holds no project named Nothing.")
             return {"action": action, "name": name, "repo": "orrerium-studios/StudioOperations", "issue": 70, "queued": action == "remove", "session": None if action == "remove" else "StudioOperations: #70 A change"}
         for owner, name, value in ((projects, "request_change", change), (jobs, "repositories", lambda: ["C:/o/Games/Beam"]), (jobs, "routine_repositories", lambda found=None: list(found)),
-                                   (jobs, "github_slug", lambda repo: "o/beam"), (supervisor, "open_issues", lambda slug: [])):
+                                   (jobs, "github_slug", lambda repo: "o/beam"), (supervisor, "open_issues", lambda slug: []),
+                                   (projects, "read_github", lambda slug: {"issues": [], "open": []}), (supervisor, "next_ready", lambda repo, slug: [])):
             self.addCleanup(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
         self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
         jobs.CONFIG["routine"]["parked"] = []
         self.page.click("header nav button:has-text('Projects')")
-        self.page.wait_for_selector("#project button.change")
-        self.page.click("#project button.change[data-action=park]")
-        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('#70')")
-        self.assertIn("the session StudioOperations: #70 A change makes its pull request", self.page.inner_text("#change-status"))
-        self.page.click("#project button.change[data-action=remove]")
-        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('Ready queue')")
         self.page.fill("#add-name", "Nothing")
         self.page.click("#add-project button")
         self.page.wait_for_function("document.getElementById('add-status').innerText.includes('no project named')")
@@ -336,10 +334,69 @@ class PageCase(unittest.TestCase):
         self.page.fill("#add-name", "Glass")
         self.page.click("#add-project button")
         self.page.wait_for_function("document.getElementById('add-name').value === ''")
-        self.assertEqual(asked, [("park", "Beam"), ("remove", "Beam"), ("add", "Nothing"), ("add", "Glass")])
+        self.page.click("#board button.open:has-text('Beam')")
+        self.page.wait_for_selector("#project button.change")
+        self.page.click("#project button.change[data-action=park]")
+        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('#70')")
+        self.assertIn("the session StudioOperations: #70 A change makes its pull request", self.page.inner_text("#change-status"))
+        self.page.click("#project button.change[data-action=remove]")
+        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('Ready queue')")
+        self.assertEqual(asked, [("add", "Nothing"), ("add", "Glass"), ("park", "Beam"), ("remove", "Beam")])
         for width, height in SIZES[:2]:
             self.page.set_viewport_size({"width": width, "height": height})
             self.assertEqual(self.violations(), [], width)
+        self.assertEqual(self.errors, [])
+
+    def test_known_bad_the_board_shows_every_project_at_once_and_1_click_opens_its_own_view(self):
+        # Known bad: before issue 133 the Projects page showed 1 project at a time, with no portfolio board.
+        from artemis import projects
+        cards = [
+            {"name": "Beam", "folder": "C:/o/Games/Beam", "active": True, "slug": "o/beam", "type": "Games", "state": "Active", "progress": ["#15 A crash"],
+             "pulls": ["#31 Fix the crash (draft), closing #15", "#30 A", "#29 B", "#28 C"], "blocked": ["1 issue on JP, assigned to kindaginga: #16"], "next": None},
+            {"name": "StudioPolicy", "folder": "C:/o/Studio/StudioPolicy", "active": True, "slug": "o/studiopolicy", "type": "Studio", "state": "Active", "progress": ["None."],
+             "pulls": ["None."], "blocked": ["Nothing."], "next": None},
+            {"name": "SlowLight", "folder": "C:/o/Apps/SlowLight", "active": False, "slug": "o/slowlight", "type": "Apps", "state": "Parked", "progress": ["None."],
+             "pulls": ["None."], "blocked": ["Nothing."], "next": ["Parked, so Artemis starts no group here."]},
+        ]
+        gate, asked = threading.Event(), []
+
+        def next_of(name):
+            # Beam's next group comes after the board is drawn, as open_steps.py next takes seconds.
+            asked.append(name)
+            if name == "Beam":
+                gate.wait(10)
+            return ["#14 The moth flies"] if name == "Beam" else ["No Ready group."]
+        view = lambda name: {**next(one for one in cards if one["name"] == name), "state": [], "sessions": [], "issues": [], "report": ""}
+        for name, value in (("board", lambda: cards), ("next_of", next_of), ("view", view)):
+            self.addCleanup(setattr, projects, name, getattr(projects, name))
+            setattr(projects, name, value)
+        self.addCleanup(gate.set)
+        self.page.click("header nav button:has-text('Projects')")
+        self.page.wait_for_function("document.querySelector('#board article:nth-child(2) dd.next')?.innerText.includes('No Ready group')")
+        tiles = self.page.locator("#board article")
+        self.assertEqual(tiles.count(), 3)
+        beam = tiles.nth(0)
+        self.assertEqual(beam.locator("h2").inner_text(), "Beam")
+        self.assertEqual((beam.locator(".type").inner_text(), beam.locator(".state").inner_text()), ("Games", "Active"))
+        for key, words in (("progress", "#15 A crash"), ("pulls", "#31 Fix the crash (draft), closing #15\n#30 A\n#29 B\nand 1 more"), ("blocked", "1 issue on JP, assigned to kindaginga: #16"), ("next", "Reading open_steps.py next.")):
+            self.assertEqual(beam.locator("dd." + key).inner_text(), words, key)
+        self.assertEqual(beam.locator("dt").all_inner_texts(), ["In progress", "Pull requests", "Blocked", "Next"])
+        self.assertEqual(tiles.nth(2).locator(".state").inner_text(), "Parked")
+        gate.set()
+        self.page.wait_for_function("document.querySelector('#board article dd.next')?.innerText.includes('#14 The moth flies')")
+        # A parked card's next group is on the card already, so only the 2 active ones are read.
+        self.assertEqual(sorted(asked), ["Beam", "StudioPolicy"])
+        for width, height in SIZES:
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.assertEqual(self.violations(), [], width)
+            self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), width, width)
+        self.page.set_viewport_size({"width": 1100, "height": 860})
+        self.page.click("#board article:nth-child(3)")
+        self.page.wait_for_function("document.querySelector('#project h1') && document.querySelector('#project h1').innerText === 'SlowLight (parked)'")
+        self.assertTrue(self.page.locator("#board").is_hidden())
+        self.page.click("#all-projects")
+        self.page.wait_for_selector("#board article")
+        self.assertTrue(self.page.locator("#project").is_hidden())
         self.assertEqual(self.errors, [])
 
     def running(self):

@@ -93,6 +93,110 @@ def view(name, repos=None, parked=None, lister=None, slug_of=None, text=None):
     }
 
 
+# The portfolio board (issue 133): every project of the catalog at once, each as a card with its type, its state, the group in progress, its open
+# pull requests, what blocks it and its next group, so JP sees the whole portfolio in 1 view (JP, 2026-12-10, issue 133: "Portfolio board
+# (Recommended)"; PMI, The Standard for Portfolio Management). Each field is read from its record when the board is asked for, GitHub, the ledger
+# coordinator.json and StudioPolicy's open_steps.py next, and is kept nowhere else (C78). A record that could not be read says so, never "none".
+UNREAD = "GitHub could not be read."
+
+
+def kind_of(folder):
+    # The project's type: the folder the studio groups it under (Games, Apps, Studio, Tools), read from its path; None when this PC has no folder for it.
+    return os.path.basename(os.path.dirname(os.path.normpath(folder))) if folder else None
+
+
+def read_github(slug):
+    # The records of 1 repository the board shows: its open issues and its open pull requests; None for each list GitHub did not give.
+    most = str(report.SPEC["github_limit"])
+    return {
+        "issues": report.gh("issue", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number,title,labels,milestone,assignees"),
+        "open": report.gh("pr", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number,title,headRefName,isDraft,closingIssuesReferences"),
+    }
+
+
+def in_progress(issues):
+    # The numbers of the open issues labeled in progress.
+    return sorted(issue["number"] for group in report.groups_in_progress(issues or []).values() for issue in group)
+
+
+def next_lines(entry, slug, issues, next_group):
+    # The card's next group: the Ready group open_steps.py next names, or why there is none.
+    if not slug:
+        return ["It has no GitHub origin." if entry["folder"] else "This PC has no folder for it."]
+    if not entry["active"]:
+        return ["Parked, so Artemis starts no group here."]
+    if next_group:
+        return [f"#{number} {title}" for number, title in next_group]
+    if issues is None:
+        return [UNREAD]
+    held = in_progress(issues)
+    return [f"None while {report.numbers(held)} {'is' if len(held) == 1 else 'are'} in progress." if held else "No Ready group."]
+
+
+def card(entry, slug, found, held, login):
+    # 1 project's card: each field a list of lines as the window shows them. Its next group is None while it waits on open_steps.py next, which
+    # takes seconds per repository, so the window asks for it card by card (next_of) and the board itself comes at once.
+    out = {"name": entry["name"], "folder": entry["folder"], "active": entry["active"], "slug": slug, "type": kind_of(entry["folder"]) or "Not on this PC",
+           "state": "Active" if entry["active"] else "Parked"}
+    if not slug:
+        reason = next_lines(entry, slug, None, [])
+        return {**out, "progress": reason, "pulls": reason, "blocked": reason, "next": reason}
+    issues, opened = found.get("issues"), found.get("open")
+    groups = report.groups_in_progress(issues or [])
+    out["progress"] = [UNREAD] if issues is None else [
+        report.numbers(issue["number"] for issue in group) + " " + (group[0]["title"] if len(group) == 1 else f"milestone {key}") for key, group in groups.items()] or ["None."]
+    # The group's own pull request first: the one that closes an issue of a group in progress.
+    held_numbers = set(in_progress(issues))
+    pulls = sorted(opened or [], key=lambda pull: (not report.closed_numbers(pull, slug) & held_numbers, pull["number"]))
+    out["pulls"] = [UNREAD] if opened is None else [
+        f"#{pull['number']} {pull['title']}" + (" (draft)" if pull.get("isDraft") else "") + (f", closing {', '.join(report.closes(pull, slug))}" if pull.get("closingIssuesReferences") else "")
+        for pull in pulls] or ["None."]
+    blocked = []
+    for one in held["started"]:
+        if (one.get("repo") or "").lower() == slug.lower() and one.get("state") == "blocked":
+            on = supervisor.blocked_on(one)
+            blocked.append(f"{one['title']}, " + ("on " + ", ".join(f"{repo}#{number}" for repo, number in on) if on else "on JP") + f": {one.get('blocked') or 'no reason recorded'}")
+    if issues is None:
+        blocked.append(UNREAD)
+    elif not login:
+        blocked.append("JP's login could not be read, so the issues waiting on him are not shown.")
+    else:
+        waiting = sorted(issue["number"] for issue in issues if any((one.get("login") or "").lower() == login.lower() for one in issue.get("assignees") or []))
+        if waiting:
+            blocked.append(f"{len(waiting)} {'issue' if len(waiting) == 1 else 'issues'} on JP, assigned to {login}: {report.numbers(waiting)}")
+    out["blocked"] = blocked or ["Nothing."]
+    out["next"] = None if entry["active"] and issues is not None else next_lines(entry, slug, issues, [])
+    return out
+
+
+def board(repos=None, parked=None, reader=None, slug_of=None, held=None, login=None):
+    # Every project's card, in the catalog's order, each project's records read in parallel.
+    import concurrent.futures
+    from studio_jobs import jobs
+    shown = catalog(repos, parked)
+    reader, slug_of = reader or read_github, slug_of or jobs.github_slug
+    held = coordinator.read_ledger() if held is None else held
+    login = report.owner_login() if login is None else login
+
+    def one(entry):
+        slug = slug_of(entry["folder"]) if entry["folder"] else None
+        return card(entry, slug, reader(slug) if slug else {}, held, login)
+    with concurrent.futures.ThreadPoolExecutor(max(1, len(shown))) as pool:
+        return list(pool.map(one, shown))
+
+
+def next_of(name, repos=None, parked=None, lister=None, ready=None, slug_of=None):
+    # 1 card's next group, by the project's name, or None when the catalog holds no project by that name.
+    from studio_jobs import jobs
+    found = next((one for one in catalog(repos, parked) if one["name"].lower() == (name or "").lower()), None)
+    if found is None:
+        return None
+    slug = (slug_of or jobs.github_slug)(found["folder"]) if found["folder"] else None
+    if not slug or not found["active"]:
+        return next_lines(found, slug, None, [])
+    return next_lines(found, slug, (lister or supervisor.open_issues)(slug), (ready or supervisor.next_ready)(found["folder"], slug))
+
+
 # The changes JP makes to the project list from the window (issue 16): each becomes a pull request into StudioOperations, made by a session Artemis
 # starts, so it takes effect once that pull request merges and StudioOperations' release installs, its history stays in git and the list stays in
 # 1 file (JP, 2026-12-10, docs/DECISIONS.md:36, "Pull request (Recommended)"; GitOps; C78). The window writes no runtime file and no local override.
