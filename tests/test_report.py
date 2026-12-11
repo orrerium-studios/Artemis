@@ -3,6 +3,7 @@ import datetime
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -108,7 +109,7 @@ class KnownBadCase(Case):
         self.assertIn('- **Merged:** pull request #12 "Moth wings" at 2026-12-10T03:00:00Z, closing #10, #11 (GitHub, pull request #12).', beam)
         self.assertIn('- **Running:** session "Beam: #14 Rig the Moth" (s-beam) on #14: no step recorded; pull request #15 (draft) (ledger coordinator.json; sessions/s-beam.jsonl).', beam)
         self.assertIn("- **Blocked:** 1 issue on JP, assigned to kindaginga: #30 (GitHub, issues assigned to kindaginga).", beam)
-        self.assertIn("- **Usage:** 2 session turns, 1.75 US dollars as the SDK counts them (journal, session turn).", beam)
+        self.assertIn("- **Usage:** 2 session turns since the previous start of day, 1.75 US dollars at API prices as the SDK counts them, not a charge on a subscription plan (journal, session turn).", beam)
         policy = self.section(text, "StudioPolicy")
         self.assertIn('- **Blocked:** session "StudioPolicy: #258 Titles" (s-policy) on JP: 3 attempts made no progress; the last: the checks failed (ledger coordinator.json).', policy)
         self.assertIn('- **Found:** issue #260 "The guard misreads a title", found by the session titled "studio-policy: #254 Group company projects" (GitHub, issue #260).', policy)
@@ -116,7 +117,7 @@ class KnownBadCase(Case):
         self.assertIn('- **Next:** #5 "First screen", #6 "Second screen" (open_steps.py next).', zoa)
         self.assertIn("- **Drift:** Ready group #5, #6 has no session while the limit has room (open_steps.py next; ledger coordinator.json, limit).", zoa)
         studio = self.section(text, "Studio")
-        self.assertIn("- **Usage:** 3 session turns, 3.75 US dollars as the SDK counts them, in every project (journal, session turn)", studio)
+        self.assertIn("- **Usage:** 3 session turns since the previous start of day, 3.75 US dollars at API prices as the SDK counts them, in every project, not a charge on a subscription plan (journal, session turn)", studio)
         self.assertIn("- **Usage limit:** reached 1 time; the last at", studio)
         # Every line of a project names its source in brackets at its end.
         for line in text.splitlines():
@@ -158,6 +159,20 @@ class StartOfDayCase(Case):
 
 
 class RecordsCase(Case):
+    def test_known_bad_a_list_longer_than_the_first_limit_is_read_whole(self):
+        # Known bad (the master's review of draft 4, fix 5): ProtoZoa showed "100 merged; 100 found", GitHub's limit, not the number. A list that
+        # fills the limit is read again larger, so 250 merged pull requests count as 250.
+        asked = []
+
+        def reader(*words):
+            limit = int(words[words.index("--limit") + 1])
+            asked.append(limit)
+            return [{"number": n} for n in range(min(limit, 250))]
+        found = report.read("o/zoa", datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc), reader)
+        self.assertEqual({name: len(value) for name, value in found.items()}, {"issues": 250, "open": 250, "merged": 250, "found": 250})
+        self.assertEqual(asked[:2], [report.SPEC["github_limit"], report.SPEC["github_limit"] * report.SPEC["github_growth"]])
+        self.assertIsNone(report.every(lambda *words: None, "pr", "list"), "a list GitHub does not give stays unread, never empty")
+
     def test_github_that_cannot_be_read_is_named_and_nothing_is_made_up(self):
         self.github[slug("Beam")] = {"issues": None, "open": None, "merged": None, "found": None}
         beam = self.section(self.build(), "Beam")
@@ -265,6 +280,16 @@ class RecordsCase(Case):
         self.assertEqual(entry["projects"], 3)
         self.assertEqual(entry["since"], producer.stamp(datetime.datetime.fromisoformat(LAST_START).astimezone()))
 
+    def test_each_day_is_kept_and_the_days_past_the_number_kept_are_dropped_and_journaled(self):
+        # The Report place lists each day's last report (docs/WINDOW.md, Report); the oldest day beyond days_kept goes, and both are journaled.
+        self.patch(report, "SPEC", dict(report.SPEC, days_kept=2))
+        for day in (7, 8, 9):
+            report.keep_day(f"# Morning report {day}\n", datetime.datetime(2026, 12, day, 6, tzinfo=datetime.timezone.utc))
+        self.assertEqual(report.days(), ["2026-12-09", "2026-12-08"])
+        self.assertEqual(report.of_day("2026-12-08"), "# Morning report 8\n")
+        entry = [one for one in producer.journal_tail(5) if one["kind"] == "report kept"][-1]
+        self.assertEqual((entry["day"], entry["dropped"]), ("2026-12-09", ["2026-12-07"]))
+
 
 class ServedCase(Case):
     def setUp(self):
@@ -281,13 +306,33 @@ class ServedCase(Case):
         with open(os.path.join(self.root, "report.md"), encoding="utf-8") as f:
             self.assertEqual(f.read(), printed.getvalue())
 
-    def test_the_window_opens_with_the_newest_report_and_says_so_until_one_is_written(self):
+    def within_summary(self, opening, text):
+        # Whether the conversation's opening holds only a short summary of the report: within summary_chars and no line of the report itself.
+        lines = [line[2:] for line in text.splitlines() if line.startswith("- ")]
+        shown = re.sub(r"<[^>]+>", "", opening)
+        return len(shown) <= report.SPEC["summary_chars"] and not any(re.sub(r"\*\*", "", line)[:60] in shown for line in lines)
+
+    def test_known_bad_the_conversation_opens_with_a_short_summary_and_the_report_is_its_own_page(self):
+        # Issue 127. Known bad: on 2026-12-10 the conversation opened with the whole report, 120,408 characters, above every turn (JP: "Why is the
+        # entire "plan" pasted in the chat window?").
         self.assertIn("The morning report is not written yet", producer.view()["opening"])
-        report.make(moment=MORNING)
+        lines = ["# Morning report", "Built at 2026-12-10T08:00:00-08:00 from the records alone, with no model run.", "", "# Studio", "- **Drift:** none found (journal).", ""]
+        for n in range(40):
+            lines += [f"# Project{n}", f"- **Merged:** pull request #{n} \"Change {n} of a long night of work\" at 2026-12-10T01:00:00Z, closing #{n} (GitHub, pull request #{n}).",
+                      "- **Blocked:** nothing (ledger coordinator.json).", f"- **Found:** issue #{100 + n} \"A problem {n}\", found by the session titled \"X\" (GitHub, issue #{100 + n}).", "- **Drift:** none found (journal).", ""]
+        text = "\n".join(lines)
+        producer.write_atomic(report.path(), text)
         opening = producer.view()["opening"]
-        self.assertIn("<h1>Morning report</h1>", opening)
-        self.assertIn("<h1>Beam</h1>", opening)
-        self.assertIn("<strong>Next:</strong>", opening)
+        self.assertTrue(self.within_summary(opening, text), opening[:500])
+        self.assertIn("40 merged, 40 found", opening)
+        self.assertIn("and more in the report", opening)
+        # The report itself, whole, is the Report view's.
+        self.assertIn("Change 39 of a long night of work", producer.to_html(report.latest()))
+        # The control: the opening as it was before issue 127, the whole report, fails the check.
+        self.assertFalse(self.within_summary(producer.to_html(text), text))
+        # A report with nothing changed says so in 1 line.
+        quiet = "# Morning report\nBuilt at 2026-12-10T08:00:00-08:00.\n\n# Beam\n- **Merged:** no pull request into working (GitHub).\n- **Blocked:** nothing (ledger).\n"
+        self.assertIn("nothing merged", report.summary(quiet))
 
     def test_the_service_rebuilds_the_report_once_it_is_older_than_its_interval(self):
         self.assertTrue(report.refresh(MORNING))

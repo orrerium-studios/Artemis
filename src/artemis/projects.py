@@ -1,4 +1,6 @@
 import re
+import threading
+import time
 
 # The catalog of the projects Artemis attends to (issues 4 and 16): every active project the daily routine covers, Beam first, then the parked
 # ones, and each project's own view, its lane in the window: its state, its sessions, its open issues and its section of the morning report
@@ -12,8 +14,40 @@ def name_of(repo):
     return producer.project_of(repo)
 
 
+# The catalog as last read, with when: reading the routine's folders takes seconds, and the window's list asks for it on every change, so it is
+# served from what was last read, and read again in the background once older than CATALOG_SECONDS (issue 140; stale-while-revalidate, RFC 5861).
+CATALOG = {}
+CATALOG_SECONDS = 60
+READING = threading.Lock()
+
+
+def read_again():
+    # Reads the catalog in the background; 1 read at a time.
+    if not READING.acquire(blocking=False):
+        return
+    try:
+        CATALOG["held"] = (time.monotonic(), read_catalog())
+    except Exception as error:  # A failed read leaves the catalog last read in place, and is journaled.
+        producer.journal([{"at": producer.stamp(), "kind": "catalog_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+    finally:
+        READING.release()
+
+
 def catalog(repos=None, parked=None):
     # Every project of the routine, active ones first in the order Artemis attends to them (Beam first), then each parked one, with its folder when this PC has it.
+    if repos is None and parked is None:
+        held = CATALOG.get("held")
+        if held:
+            if time.monotonic() - held[0] >= CATALOG_SECONDS and not READING.locked():
+                threading.Thread(target=read_again, daemon=True).start()
+            return [dict(one) for one in held[1]]
+        found = read_catalog()
+        CATALOG["held"] = (time.monotonic(), found)
+        return [dict(one) for one in found]
+    return read_catalog(repos, parked)
+
+
+def read_catalog(repos=None, parked=None):
     # With no list given, the routine's own list holds the covered checkouts outside the roots too, such as UserFolder's (issue 169).
     from studio_jobs import jobs
     if repos is None:

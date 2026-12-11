@@ -40,7 +40,8 @@ class ScreenCase(Case):
         return producer_store.asked(producer.store(), one)
 
     def chat_lines(self):
-        return producer.load(producer.chat_key(), {}).get("turns", [])
+        # The master chat, where Artemis's own lines go (docs/WINDOW.md, Conversations).
+        return producer.conversation("", producer.master_tab()).get("turns", [])
 
 
 class RulingCase(ScreenCase):
@@ -57,8 +58,19 @@ class RulingCase(ScreenCase):
         # The answer is journaled with its source, and JP reads it as 1 line in his conversation, with how to overturn it.
         [entry] = [one for one in producer.journal_tail(20) if one["kind"] == "answered by Artemis"]
         self.assertEqual((entry["id"], entry["by"], entry["source"], entry["quote"]), (found["id"], "ruling", "Beam docs/DECISIONS.md:5", QUOTE))
+        # Known bad (the master's review of draft 4, fixes 3 and 4): it was written as JP's message with 1 raw line and typed overturn syntax. It
+        # is a note of Artemis's own with its parts apart, which the window shows in short words with Overturn as a control.
         [turn] = self.chat_lines()
-        self.assertEqual(turn["a"], f'Artemis answered question {found["id"]} of Beam: #9 Releases, "{QUESTION}", with "Ship on checks", from the ruling Beam docs/DECISIONS.md:5. To overturn it, write here: overturn {found["id"]}: <your words>')
+        self.assertNotIn("q", turn)
+        self.assertEqual(turn["settled"], {"id": found["id"], "title": "Beam: #9 Releases", "question": QUESTION, "answer": "Ship on checks", "kind": "ruling",
+                                           "source": "Beam docs/DECISIONS.md:5", "quote": QUOTE})
+        shown = producer.view("", producer.master_tab())["turns"][-1]
+        self.assertEqual((shown["settled"]["answer"], shown["settled"]["source"]), ("Ship on checks", "Beam docs/DECISIONS.md:5"))
+        # The conversation's model is told of it in words.
+        self.assertIn(f'Artemis answered question {found["id"]} of Beam: #9 Releases', producer.since_last_answer(producer.conversation("", producer.master_tab())))
+        # A note written before as 1 line reads back as the same parts.
+        old = {"q": f"Artemis answered question {found['id']}", "a": f'Artemis answered question {found["id"]} of Beam: #9 Releases, "{QUESTION}", with "Ship on checks", from the ruling Beam docs/DECISIONS.md:5. To overturn it, write here: overturn {found["id"]}: <your words>'}
+        self.assertEqual(producer.shown_turn(old)["settled"]["source"], "Beam docs/DECISIONS.md:5")
         # Artemis's own answer is no answer of JP's for a decision log row to file (C121).
         self.assertEqual(knowledge.unfiled(), [])
 
@@ -111,7 +123,7 @@ class StandardCase(ScreenCase):
         self.assertIsNone(producer_store.next_question(producer.store()))
         [entry] = [one for one in producer.journal_tail(20) if one["kind"] == "answered by Artemis"]
         self.assertEqual((entry["by"], entry["source"]), ("standard", "Semantic Versioning 2.0.0, item 6"))
-        self.assertIn("from the standard Semantic Versioning 2.0.0, item 6", self.chat_lines()[0]["a"])
+        self.assertEqual((self.chat_lines()[0]["settled"]["kind"], self.chat_lines()[0]["settled"]["source"]), ("standard", "Semantic Versioning 2.0.0, item 6"))
 
     def test_known_bad_a_standard_with_no_name_or_an_answer_outside_the_choices_reaches_jp(self):
         # The control: a reply that names no standard, one with no reason, and one whose answer is not a choice each go to JP.
@@ -135,6 +147,8 @@ class ToJPCase(ScreenCase):
         self.assertEqual((found["status"], found["source"]), ("open", None))
         self.assertEqual(found["why"], "From the session Beam: #9 Releases\n" + screen.note({"checked": ["ITIL 4, change enablement", "Kanban"], "why": "which project comes first is JP's priority, which no standard sets"}))
         self.assertIn("Standards checked: ITIL 4, change enablement; Kanban. None decides it: which project comes first is JP's priority, which no standard sets.", found["why"])
+        # Known bad: a reason that ended in its own period read "decide.." under the card.
+        self.assertTrue(screen.note({"checked": [], "why": "so JP has to decide."}).endswith("so JP has to decide."))
         self.assertEqual(producer_store.next_question(producer.store())["id"], found["id"])
         [entry] = [one for one in producer.journal_tail(20) if one["kind"] == "question to JP"]
         self.assertEqual(entry["checked"], ["ITIL 4, change enablement", "Kanban"])

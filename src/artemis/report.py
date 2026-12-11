@@ -66,17 +66,28 @@ def gh(*words):
         return None
 
 
-def read(slug, start):
+def read(slug, start, reader=None):
     # The records of 1 repository on GitHub: its open issues, its open pull requests, the pull requests merged into working and the found issues
     # opened since the start (searched from the day before, in GitHub's time, and cut to the start here); None for each list that could not be read.
     day = (start.astimezone(datetime.timezone.utc) - datetime.timedelta(days=1)).date().isoformat()
-    most = str(SPEC["github_limit"])
     return {
-        "issues": gh("issue", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number,title,labels,milestone,assignees"),
-        "open": gh("pr", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number,title,headRefName,isDraft,closingIssuesReferences"),
-        "merged": gh("pr", "list", "--repo", slug, "--base", BASE, "--state", "merged", "--search", f"merged:>={day}", "--limit", most, "--json", "number,title,mergedAt,headRefName,closingIssuesReferences"),
-        "found": gh("issue", "list", "--repo", slug, "--label", supervisor.FOUND, "--state", "all", "--search", f"created:>={day}", "--limit", most, "--json", "number,title,createdAt,body,state"),
+        "issues": every(reader, "issue", "list", "--repo", slug, "--state", "open", "--json", "number,title,labels,milestone,assignees"),
+        "open": every(reader, "pr", "list", "--repo", slug, "--state", "open", "--json", "number,title,headRefName,isDraft,closingIssuesReferences"),
+        "merged": every(reader, "pr", "list", "--repo", slug, "--base", BASE, "--state", "merged", "--search", f"merged:>={day}", "--json", "number,title,mergedAt,headRefName,closingIssuesReferences"),
+        "found": every(reader, "issue", "list", "--repo", slug, "--label", supervisor.FOUND, "--state", "all", "--search", f"created:>={day}", "--json", "number,title,createdAt,body,state"),
     }
+
+
+def every(reader, *words):
+    # The whole of 1 list GitHub gives, read past its page: a list as long as the limit asked may hold more, so it is read again with a limit
+    # SPEC["github_growth"] times larger until it comes back shorter than asked or reaches SPEC["github_most"], so a count is never a query's
+    # limit (the master's review of draft 4, fix 5). None when GitHub cannot be read.
+    limit = SPEC["github_limit"]
+    while True:
+        found = (reader or gh)(*words, "--limit", str(limit))
+        if not isinstance(found, list) or len(found) < limit or limit >= SPEC["github_most"]:
+            return found
+        limit = min(limit * SPEC["github_growth"], SPEC["github_most"])
 
 
 def owner_login():
@@ -249,7 +260,7 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
 
     # The plan usage overnight.
     turns, cost = per.get(slug.lower(), (0, 0.0))
-    lines.append(f"- **Usage:** {turns} session turns, {dollars(cost)} as the SDK counts them (journal, session turn).")
+    lines.append(f"- **Usage:** {turns} session turns since the previous start of day, {dollars(cost)} at API prices as the SDK counts them, not a charge on a subscription plan (journal, session turn).")
     return lines
 
 
@@ -257,7 +268,7 @@ def studio(moment, held, entries, per, hits):
     # The lines for the whole studio: the plan usage, the usage limit, the sessions against the limit and Artemis's service.
     turns, cost = sum(one[0] for one in per.values()), sum(one[1] for one in per.values())
     runs = [run for run in producer.store().runs(SPEC["runs_read"]) if (parse(run.get("at")) or moment) >= held["since"]]
-    lines = ["# Studio", f"- **Usage:** {turns} session turns, {dollars(cost)} as the SDK counts them, in every project (journal, session turn); Artemis's own runs: {len(runs)}, {dollars(sum(run.get('cost_usd') or 0 for run in runs))} (runs table)."]
+    lines = ["# Studio", f"- **Usage:** {turns} session turns since the previous start of day, {dollars(cost)} at API prices as the SDK counts them, in every project, not a charge on a subscription plan (journal, session turn); Artemis's own runs: {len(runs)}, {dollars(sum(run.get('cost_usd') or 0 for run in runs))} at API prices; the status bar's figure is today's alone, since midnight (runs table)."]
     if hits:
         lines.append(f"- **Usage limit:** reached {len(hits)} {'time' if len(hits) == 1 else 'times'}; the last at {hits[-1].get('at')}: {hits[-1].get('text', '')[:200]} (journal, usage limit).")
     else:
@@ -336,11 +347,98 @@ def latest():
         return ""
 
 
+# The kinds of line of a project's section that say something changed or needs JP, each with the start of a line that says the opposite.
+CHANGES = (("Merged", "merged", "- **Merged:** no pull request"), ("Found", "found", "- **Found:** no problem"), ("Blocked", "blocked", "- **Blocked:** nothing"), ("Drift", "drifted", "- **Drift:** none found"))
+
+
+def summary(text):
+    # The short summary the conversation opens with (issue 127): when the report was built and, per project, how many lines of it say something
+    # merged, was found, is blocked or drifted, never the report's own lines; the report itself is the Report view. At most summary_chars.
+    if not (text or "").strip():
+        return "# What changed\nThe morning report is not written yet: the service writes it after its first pass."
+    built = next((line for line in text.splitlines() if line.startswith("Built at ")), "")
+    at = re.match(r"Built at (\S+)", built)
+    counts, name = {}, None
+    for line in text.splitlines():
+        if line.startswith("# "):
+            name = line[2:].strip()
+            continue
+        for label, word, nothing in CHANGES:
+            if name and line.startswith(f"- **{label}:**") and not line.startswith(nothing) and "could not be read" not in line:
+                counts.setdefault(name, {}).setdefault(word, 0)
+                counts[name][word] += 1
+    head = f"# What changed\nThe morning report of {at.group(1) if at else 'the last pass'}: "
+    if not counts:
+        return head + "nothing merged, was found, is blocked or drifted."
+    totals = {word: sum(one.get(word, 0) for one in counts.values()) for _, word, _ in CHANGES}
+    head += ", ".join(f"{count} {word}" for word, count in totals.items() if count) + f", in {len(counts)} {'part' if len(counts) == 1 else 'parts'} of the studio."
+    lines = [head]
+    for project, found in counts.items():
+        line = f"- **{project}:** " + ", ".join(f"{count} {word}" for word, count in found.items())
+        if len("\n".join(lines + [line, "- and more in the report."])) > SPEC["summary_chars"]:
+            lines.append("- and more in the report.")
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def make(**given):
-    # Builds the report, writes it to report.md in the data folder and returns it.
+    # Builds the report, writes it to report.md in the data folder, keeps it as its day's report, and returns it.
     text = build(**given)
     producer.write_atomic(path(), text)
+    keep_day(text, given.get("moment"))
     return text
+
+
+def days_folder():
+    return producer.file(SPEC["days_folder"])
+
+
+def keep_day(text, moment=None):
+    # Keeps the report as the report of its day, the day's last build, and drops the days past the number kept, so the Report place lists the days
+    # newest first (docs/WINDOW.md, Report).
+    folder, day = days_folder(), (moment or producer.now()).date().isoformat()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        producer.write_atomic(os.path.join(folder, f"{day}.md"), text)
+        dropped = days()[SPEC["days_kept"]:]
+        for old in dropped:
+            os.remove(os.path.join(folder, f"{old}.md"))
+    except OSError as error:
+        producer.journal([{"at": producer.stamp(), "kind": "report_keep_failed", "day": day, "error": str(error)}])
+        raise
+    producer.journal([{"at": producer.stamp(), "kind": "report kept", "day": day, "dropped": dropped}])
+
+
+def days():
+    # The days with a report kept, newest first, as ISO dates.
+    try:
+        names = os.listdir(days_folder())
+    except OSError:
+        return []
+    return sorted((name[:-3] for name in names if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.md", name)), reverse=True)
+
+
+def listed_days():
+    # The days the Report place lists, newest first: each day kept, and the day of the newest report when it was written by a build that kept
+    # no day, as a release before issue 127 does (draft 4, Report).
+    found = days()
+    try:
+        newest = datetime.datetime.fromtimestamp(os.path.getmtime(path())).date().isoformat()
+    except OSError:
+        return found
+    return sorted(set(found) | {newest}, reverse=True)
+
+
+def of_day(day):
+    # The report kept for 1 day, or the newest report when the day has none kept; "" when none is written.
+    if day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        try:
+            with open(os.path.join(days_folder(), f"{day}.md"), encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            pass
+    return latest()
 
 
 def refresh(moment=None, **given):

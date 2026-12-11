@@ -6,7 +6,8 @@
   "name": "Artemis",
   "agent": "associate-producer",
   "sdk_version": "0.2.189",
-  "chat_turns": 50,
+  "chat_items": 300,
+  "chat_tabs": 30,
   "effort": "",
   "activity_runs": 50,
   "model": "",
@@ -144,13 +145,42 @@
   "closed_shown": 100
  },
  "report": {
-  "note": "Issue 90. file: the morning report in the data folder. rebuild_minutes: the least time between 2 builds by the service, so its passes do not spend GitHub's rate limit. github_limit: the issues or pull requests read per list. starts_kept: the starts of day kept to find the previous one. poll_stale_minutes: the age of the last pass at which Artemis's service counts as not functioning (C29). runs_read: Artemis's own runs read for the plan usage.",
+  "note": "Issue 90. file: the morning report in the data folder. rebuild_minutes: the least time between 2 builds by the service, so its passes do not spend GitHub's rate limit. github_limit: the issues or pull requests read per list at first; a list that fills it is read again github_growth times larger, up to github_most, so no count stops at a limit. starts_kept: the starts of day kept to find the previous one. poll_stale_minutes: the age of the last pass at which Artemis's service counts as not functioning (C29). runs_read: Artemis's own runs read for the plan usage. Issue 127: summary_chars: the most characters of the short summary the conversation opens with; the report itself is the Report view. days_folder: the folder in the data folder that keeps each day's last report, which the Report place lists; days_kept: the days it keeps.",
   "file": "report.md",
   "rebuild_minutes": 30,
   "github_limit": 100,
+  "github_growth": 10,
+  "github_most": 10000,
   "starts_kept": 30,
   "poll_stale_minutes": 15,
-  "runs_read": 500
+  "runs_read": 500,
+  "summary_chars": 1200,
+  "days_folder": "reports",
+  "days_kept": 14
+ },
+ "places": {
+  "note": "Issue 140: the Portfolio and Studio places of the window (docs/WINDOW.md; JP, 2026-12-10, docs/DECISIONS.md:51). refresh_minutes: the age at which the snapshot of what GitHub alone holds is read again in the background, by the service's poll or by a view that finds it older; no view waits on it. git_seconds: the most time 1 read of a local checkout may take. git_keep_seconds: the age at which a checkout's last merge, still shown as read, is read again by git in the background. warm_seconds: the most time the service waits, as it ends, for its first background read of the catalog, the slugs and the checkouts. lately: the studio's last events the Studio's Overview shows. checks_workflow: the workflow of a repository's required checks, whose last run on the base branch the Overview counts as passing or failing. listed_limit: the repositories read per owner when the refresh lists the user's projects on GitHub (C10, docs/DECISIONS.md:53).",
+  "listed_limit": 200,
+  "refresh_minutes": 10,
+  "git_seconds": 5,
+  "git_keep_seconds": 60,
+  "warm_seconds": 60,
+  "checks_workflow": "ci.yml",
+  "lately": 6
+ },
+ "folders": {
+  "note": "Issue 140, C10 (docs/DECISIONS.md:53): the user's project folders, their own setting, found at `artemis setup` and changed in Settings. find_depth: the levels under the home folder searched for checkouts. skip: folders never searched, by name. keep_seconds: how long the checkouts of the folders, as listed, are kept before they are listed again. owners_key: the store key holding the GitHub accounts and organizations the user chose at GitHub's sign-in (issue 177), whose repositories are the user's projects. studio_names: the studio's own repositories kept outside a Studio folder, placed in Studio by name (docs/WINDOW.md, A project's place).",
+  "find_depth": 3,
+  "skip": ["AppData", "node_modules", "Library", "Applications", "Music", "Pictures", "Videos", "Movies", "OneDrive", "Downloads", "site-packages", ".venv", "venv", "worktrees"],
+  "keep_seconds": 30,
+  "owners_key": "github owners",
+  "studio_names": ["UserFolder", "user-folder"]
+ },
+ "feed": {
+  "note": "Issue 130. What happens in each project, from the journal and GitHub, added to its open conversation and the studio's as it happens. merged_minutes: the least time between 2 reads of the pull requests merged on GitHub, so the reads do not spend GitHub's rate limit. github_limit: the merged pull requests read per repository. journal_read: the journal entries read per look.",
+  "merged_minutes": 5,
+  "github_limit": 30,
+  "journal_read": 500
  },
  "knowledge": {
   "note": "Issues 71 and 75. Issue 122: file: the index in the data folder, brought up to the records on each pass. update_minutes: the least time between 2 updates by the service. repository_domains and domain_words: the domains an entry belongs to, by its repository and by its words (the domain register of issue 74 replaces them). entry_chars: the characters kept of a paragraph or an issue. issue_limit: the issues read per repository. stop_words: words no search matches on. candidates: the rulings and rules a question is checked against. quote_words: the fewest words a quote of a record must hold. answer_seconds: the longest a check may take before the question goes to JP. review_candidates and review_query_chars: the records a turn's calls are checked against and the length of the search. meaning_model and model_folder: the local model that gives each entry and question its meaning as a vector, and the folder in the data folder it is kept in (JP, 2026-12-10, docs/DECISIONS.md:34). meaning_floor: the lowest cosine similarity a meaning match keeps, measured on 2026-12-10. fusion_k and fusion_pool: the constant of Reciprocal Rank Fusion (Cormack et al., 2009) and how many times the limit each ranking brings to it. records_branch and git_seconds: the branch each project's records are read from, which the build fetches first, and the longest a git command may take. prompt_candidates and prompt_chars: the records a chat or ask run is given from the index for its question, and the characters kept of each.",

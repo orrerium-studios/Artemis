@@ -3,77 +3,68 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="artemis-version" content="{version}">
+<meta name="color-scheme" content="dark light">
 <title>{name}</title>
-<link rel="stylesheet" href="/ui/app.css">
+<link rel="stylesheet" href="/ui/workbench.css">
 </head>
 <body>
-<header>
-  <h1>{name}</h1>
-  <span class="role">associate producer</span>
-  <nav aria-label="Views">
-    <button type="button" data-view="talk" aria-current="page">Conversation</button>
-    <button type="button" data-view="projects">Projects</button>
-    <button type="button" data-view="sessions">Sessions</button>
-    <button type="button" data-view="activity">Activity</button>
-    <button type="button" data-view="settings">Settings</button>
+<!-- The window (docs/WINDOW.md): the app bar of places, the place's list, its main area, the master chat panel on the right, and the status bar. -->
+<div class="workbench" id="workbench">
+  <nav class="appbar" id="appbar" aria-label="Places">
+    <button type="button" class="place" data-place="conversations" title="Conversations (Ctrl+1)"><span class="place-label">Conversations</span></button>
+    <button type="button" class="place" data-place="portfolio" title="Portfolio (Ctrl+2)"><span class="place-label">Portfolio</span></button>
+    <button type="button" class="place" data-place="studio" title="Studio (Ctrl+3)"><span class="place-label">Studio</span></button>
+    <button type="button" class="place" data-place="report" title="Report (Ctrl+4)"><span class="place-label">Report</span></button>
+    <span class="grow"></span>
+    <button type="button" class="place" data-place="settings" title="Settings"><span class="place-label">Settings</span></button>
   </nav>
-  <span class="meta" id="meta" role="status"></span>
-</header>
-<main>
-  <section id="talk" aria-label="Conversation">
-    <p class="bar" id="about"><span id="about-text">The studio's conversation</span> <button type="button" class="plain" id="studio-talk" hidden>Back to the studio's conversation</button></p>
-    <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Report and conversation">
-      <article class="card" id="opening" aria-label="Report"></article>
-      <article class="card" id="asked" aria-label="A question for you" hidden></article>
-      <div id="log" aria-live="polite"></div>
+  <aside class="side-bar" id="list" aria-label="List">
+    <div class="side-find" id="list-find"><label><span class="hide">Filter conversations</span><input id="find" type="search" autocomplete="off" placeholder="Filter conversations"></label></div>
+    <div class="side-body" id="list-body"></div>
+  </aside>
+  <div class="sash" id="list-sash" role="separator" aria-orientation="vertical" aria-label="List width" aria-controls="list" tabindex="0"></div>
+  <main class="editor" id="main" aria-label="Main area"></main>
+  <div class="sash" id="panel-sash" role="separator" aria-orientation="vertical" aria-label="Master chat panel width" aria-controls="panel" tabindex="0"></div>
+  <aside class="mpanel" id="panel" aria-label="Master chat panel">
+    <button type="button" class="mtab" id="panel-tab" title="Master chat (Ctrl+Alt+B)" aria-expanded="false" aria-controls="panel-body"><span class="vlabel">Master chat</span> <span class="mcount" id="panel-count" hidden></span><span class="hide" id="panel-count-words"></span></button>
+    <div class="mpanel-body" id="panel-body" hidden></div>
+  </aside>
+</div>
+<footer class="status-bar" id="status">
+  <span class="status-item" id="status-cost"></span>
+  <span class="status-item live" id="status-live" role="status"><span class="dot" id="live-dot"></span> <span id="live-text">Connecting</span></span>
+  <span class="status-item wide" id="status-github"></span>
+  <span class="grow"></span>
+  <button type="button" class="status-item wide" id="status-palette">Commands (Ctrl+K)</button>
+  <span class="status-item" id="status-version">{name} {version}</span>
+</footer>
+<div class="palette-backdrop" id="palette" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <input id="palette-input" type="text" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Type a place, a conversation, a project or a command" placeholder="Type a place, a conversation, a project or a command">
+    <ul id="palette-list" role="listbox" aria-label="Matches"></ul>
+  </div>
+</div>
+<ul class="menu" id="menu" role="menu" hidden></ul>
+
+<!-- 1 conversation, the master chat or a session, built the same way (docs/WINDOW.md, Conversations); each open conversation keeps its own parts and what JP typed in it. -->
+<template id="tpl-conv">
+  <div class="pane conv">
+    <div class="pane-head"><div class="titles"><h2 class="pane-title"><button type="button" class="title rename-start"></button></h2>
+      <form class="rename" hidden><label class="grow"><span class="hide">New title</span><input class="rename-to" type="text" autocomplete="off"></label><button>Rename</button><button type="button" class="subtle rename-cancel">Cancel</button><span role="status" class="note rename-status"></span></form>
+      <p class="chips"></p></div>
+      <span class="head-actions"></span></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Conversation">
+      <article class="card opening-card" aria-label="What changed" hidden><div class="opening"></div><p><button type="button" class="subtle to-report">Open the morning report</button></p></article>
+      <div class="log" aria-live="polite"></div>
+      <!-- The question card sits under the newest message, inside the conversation's scroll: it grows to fit and the pane scrolls, never the card alone, so its answer box and buttons are never hidden in a narrow place. -->
+      <article class="card asked" aria-label="Questions waiting for you" hidden></article>
     </div>
-    <form id="form" class="bar">
-      <label class="hide" for="q">Message to {name}</label>
-      <textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line." required></textarea>
-      <button id="send">Send</button>
-      <button type="button" class="plain" id="fresh">New conversation</button>
-    </form>
-  </section>
-  <section id="projects" aria-label="Projects" hidden>
-    <div class="lanes">
-      <div>
-        <nav id="catalog" aria-label="The projects {name} attends to"><p>Reading the projects.</p></nav>
-        <form id="add-project">
-          <label for="add-name">Add a project</label>
-          <input id="add-name" autocomplete="off" placeholder="Its folder's name">
-          <button type="submit">Add</button>
-          <p role="status" id="add-status"></p>
-        </form>
-      </div>
-      <div class="scroll" tabindex="0" role="region" aria-label="The project's own view"><div id="project" aria-live="polite"></div></div>
-    </div>
-  </section>
-  <section id="sessions" aria-label="Sessions" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="The sessions {name} runs"><div id="sessions-body" aria-live="polite"><p>{name} runs no session.</p></div></div>
-  </section>
-  <section id="activity" aria-label="Activity" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="Runs and their cost">
-      <h2>Cost by day</h2>
-      <table id="days"><thead><tr><th scope="col">Day</th><th scope="col">Runs</th><th scope="col">US dollars</th></tr></thead><tbody></tbody></table>
-      <h2>Runs</h2>
-      <table id="runs"><thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Seconds</th><th scope="col">Turns</th><th scope="col">US dollars</th><th scope="col">Result</th></tr></thead><tbody></tbody></table>
-    </div>
-  </section>
-  <section id="settings" aria-label="Settings" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="Settings">
-      <form id="settings-form" class="fields">
-        <h2>The model</h2>
-        <label for="model">Model</label>
-        <select id="model" name="model"><option value="">The default of your plan</option></select>
-        <label for="model-other">Or another model, by its exact name</label>
-        <input id="model-other" name="model_other" type="text" autocomplete="off">
-        <label for="effort">Effort</label>
-        <select id="effort" name="effort"><option value="">The default of the model</option></select>
-        <p><button>Save</button> <span id="saved" role="status"></span></p>
-      </form>
-    </div>
-  </section>
-</main>
-<script src="/ui/app.js"></script>
+    <form class="composer"><label class="grow"><span class="hide">Message</span><textarea class="box" rows="2"></textarea></label><button class="send primary">Send</button></form>
+    <p class="note send-status" role="status" hidden></p>
+  </div>
+</template>
+<script src="/ui/icons.js"></script>
+<script src="/ui/workbench.js"></script>
 </body>
 </html>

@@ -155,9 +155,10 @@ def settle(question, choices, repos=None, run=None):
 
 def note(result):
     # The words JP reads under a question that reaches him: what was checked and why nothing decides it (issue 153).
-    standards = "; ".join(result.get("checked") or []) or "none that bears on it"
+    standards = "; ".join(result.get("checked") or []).rstrip(". ") or "none that bears on it"
+    why = str(result.get("why") or "").strip().rstrip(".") or "no reason given"
     return (f"Artemis checked the decision logs of every repository on every branch and the studio's rules: no ruling decides it. "
-            f"Standards checked: {standards}. None decides it: {result.get('why') or 'no reason given'}.")
+            f"Standards checked: {standards}. None decides it: {why}.")
 
 
 def told(result):
@@ -180,7 +181,10 @@ def finish(one, result, session, title, question):
             return None
         producer.journal([{"at": producer.stamp(), "kind": "answered by Artemis", "id": one, "session": session, "title": title, "question": question,
                            "answer": result["answer"], "by": result["kind"], "source": result["source"], "quote": result.get("quote"), "reason": result.get("reason")}])
-        producer.say(f"Artemis answered question {one}", line(one, title, question, result))
+        # JP reads it as a note of Artemis's own, its parts kept apart so the window shows them in short words with Overturn as a control (the
+        # master's review of draft 4, fixes 3 and 4).
+        producer.add_to_conversation("", {"settled": {"id": one, "title": title, "question": question.strip(), "answer": result["answer"], "kind": result["kind"],
+                                                      "source": result["source"], "quote": result.get("quote") or ""}}, producer.master_tab())
         return result
     found = producer_store.asked(producer.store(), one)
     if found and producer.store().show(one, f"{found['why']}\n{note(result)}"):

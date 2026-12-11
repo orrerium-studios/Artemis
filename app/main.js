@@ -28,6 +28,40 @@ const OFFSCREEN = process.env.ARTEMIS_TEST_WINDOW === "offscreen";
 const step = OFFSCREEN ? name => console.error(`[artemis ${new Date().toISOString()}] ${name}`) : () => {};
 step("main script runs");
 
+// How often the app looks for a newer installed version of itself, in milliseconds (issue 131).
+const UPDATE = Number(process.env.ARTEMIS_UPDATE_MS) || 5000;
+
+function currentFolder() {
+  // The folder install_release.ps1 points at the newest installed version, a junction named `current` beside the version folders; a test names another through the environment.
+  return process.env.ARTEMIS_CURRENT || path.join(path.dirname(path.dirname(process.execPath)), "current");
+}
+
+function installedVersion() {
+  // The version `current` leads to: the name of the version folder its junction names, or null where there is no such junction, as in a build run from its own folder.
+  try {
+    const named = path.basename(fs.readlinkSync(currentFolder()));
+    return /^\d+\.\d+\.\d+$/.test(named) ? named : null;
+  } catch {
+    return null;
+  }
+}
+
+function restartIfNewer() {
+  // An open window never shows a new version on its own (issue 131): once the install points `current` at a version other than this program's, the
+  // program starts again from it, hidden when its window was hidden, and ends. The mark it starts with stops a second restart for the same version.
+  const installed = installedVersion();
+  if (!installed || installed === app.getVersion() || process.argv.includes(`--restarted-for=${installed}`)) return false;
+  const program = path.join(currentFolder(), path.basename(process.execPath));
+  if (!fs.existsSync(program)) return false;
+  const args = process.argv.slice(1).filter(one => one !== "--hidden" && !one.startsWith("--restarted-for="));
+  if (!(window && window.isVisible())) args.push("--hidden");
+  args.push(`--restarted-for=${installed}`);
+  app.relaunch({ execPath: program, args });
+  quitting = true;
+  app.exit(0);
+  return true;
+}
+
 function firstRun() {
   // On its first run for a user the app sets itself to start at sign-in, once; the tray's checkbox turns that off and it stays off. A test's run, which names its own service, sets nothing.
   const mark = path.join(app.getPath("userData"), "sign-in-set");
@@ -119,7 +153,8 @@ async function listen() {
 }
 
 async function load() {
-  // Shows the service's page, or the page that says the service is not running and keeps trying until it is.
+  // Shows the service's page, or the page that says the service is not running and keeps trying until it is. The page reloads itself when the
+  // service runs a version other than the one it was loaded from (issue 131).
   clearTimeout(retry);
   if (!window) return;
   if (await answers()) {
@@ -180,6 +215,8 @@ async function start() {
   }
 
   ipcMain.handle("start-service", () => { startService(); load(); });
+  if (restartIfNewer()) return;
+  setInterval(restartIfNewer, UPDATE);
   if (!(await answers())) startService();
   await load();
   setInterval(look, LOOK);

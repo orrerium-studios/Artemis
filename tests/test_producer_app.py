@@ -1,4 +1,5 @@
 import ctypes
+import ctypes.wintypes
 import json
 import os
 import subprocess
@@ -21,7 +22,7 @@ from artemis import producer, producer_store
 
 APP = os.path.join(HERE, "..", "app")
 EXE = os.path.join(APP, "dist", "win-unpacked", "Artemis.exe")
-REPORT = "# Morning report\n\n## Beam\n- Merged: Moth wings locked (`approved/LEDGER.md:30`)\n"
+REPORT = "# Morning report\nBuilt at 2026-12-10T08:00:00-08:00 from the records.\n\n# Beam\n- **Merged:** pull request #30 \"Moth wings locked\" (`approved/LEDGER.md:30`)\n"
 user = ctypes.windll.user32
 user.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
@@ -114,8 +115,8 @@ def present(page, selector, seconds=30):
         except PlaywrightError:
             pass  # The window moved to another address while it was asked; the next ask reaches the new page.
         time.sleep(0.2)
-    held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.id, document.getElementById('q').value, document.getElementById('send').disabled, document.getElementById('meta').textContent, document.getElementById('log').innerHTML]")
-    raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, heading line and log: {held}")
+    held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.className, document.querySelector('#main .conv .box')?.value, document.querySelector('#main .conv .send')?.disabled, document.getElementById('live-text')?.textContent, document.querySelector('#main .conv .log')?.innerHTML]")
+    raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, status and log: {held}")
 
 
 def wait_for(check, seconds=20):
@@ -147,6 +148,7 @@ class AppCase(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def launch(self, *extra):
+        # The program's window opens off the screen, out of the taskbar and the tray, so no test shows a window on JP's screen.
         env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", **TEST_WINDOW}
         # The program's own output goes to a file in its profile, so a test that fails to reach it can say what the program reported.
         with open(os.path.join(self.profile, f"output-{len(self.procs)}.txt"), "wb") as output:
@@ -217,19 +219,24 @@ class AppCase(unittest.TestCase):
         self.serve()
         pid = self.launch().pid
         page = self.page()
-        present(page, "#opening h1")
+        present(page, "#main .conv .opening h1")
         self.assertEqual(page.title(), "Artemis")
-        self.assertIn("Moth wings locked", page.inner_text("#opening"))
+        # The conversation opens with the short summary of the report (issue 127).
+        self.assertIn("Beam: 1 merged", page.inner_text("#main .conv .opening"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
-        page.fill("#q", "Where is Aimia?")
+        # The test's window is off the screen, so JP never sees it.
+        rect = ctypes.wintypes.RECT()
+        user.GetWindowRect(ctypes.c_void_p(window_of(pid)), ctypes.byref(rect))
+        self.assertLess(rect.right, 0, "the test's window is on the screen")
+        page.fill("#main .conv .box", "Where is Aimia?")
         # With no desktop, as on the check's runner, a key press sent to the window is at times lost, so Enter is pressed until the page takes the message.
         for _ in range(10):
             page.keyboard.press("Enter")
-            if wait_for(lambda: page.input_value("#q") == "", seconds=2):
+            if wait_for(lambda: page.input_value("#main .conv .box") == "", seconds=2):
                 break
-        present(page, "#log .a strong")
-        self.assertEqual(page.inner_text("#log .a"), "Aimia stands at step 2.")
-        box = page.evaluate("(() => { const r = document.getElementById('q').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
+        present(page, "#main .conv .log .a strong")
+        self.assertEqual(page.inner_text("#main .conv .log .a"), "Aimia stands at step 2.")
+        box = page.evaluate("(() => { const r = document.querySelector('#main .conv .box').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
         self.assertEqual(box, [True, True])
         # The page cannot reach Node, and the shell hands it 2 calls only: start the service, and the path of a dropped file (issue 113).
         self.assertEqual(page.evaluate("[typeof require, typeof process, Object.keys(window.shell).join()]"), ["undefined", "undefined", "startService,pathOf"])
@@ -241,7 +248,7 @@ class AppCase(unittest.TestCase):
         # Issue 170: a start of the app in this file never shows JP a window, and Windows still counts the window as shown, so the tests of hiding and showing judge it.
         self.serve()
         pid = self.launch().pid
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         self.assertTrue(wait_for(lambda: window_state(pid)[:2] == (True, DESKTOP)), window_state(pid))
         handle = window_of(pid)
         self.assertIsNone(on_screen(handle))
@@ -252,26 +259,26 @@ class AppCase(unittest.TestCase):
         self.serve()
         self.launch()
         page = self.page()
-        present(page, "#opening h1")
+        present(page, "#main .conv .opening h1")
         picture = "new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'shot.png', { type: 'image/png' })"
-        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.getElementById('q').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); }})()")
-        self.assertTrue(wait_for(lambda: "pasted-" in page.input_value("#q")), page.input_value("#q"))
-        pasted = page.input_value("#q").strip().strip('"')
+        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.querySelector('#main .conv .box').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); }})()")
+        self.assertTrue(wait_for(lambda: "pasted-" in page.input_value("#main .conv .box")), page.input_value("#main .conv .box"))
+        pasted = page.input_value("#main .conv .box").strip().strip('"')
         self.assertEqual(os.path.dirname(pasted), producer.file("work"))
         self.assertTrue(os.path.isfile(pasted))
         page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.body.dispatchEvent(new DragEvent('drop', {{ dataTransfer: dt, bubbles: true, cancelable: true }})); }})()")
-        self.assertTrue(wait_for(lambda: page.input_value("#q").count("pasted-") == 2), page.input_value("#q"))
+        self.assertTrue(wait_for(lambda: page.input_value("#main .conv .box").count("pasted-") == 2), page.input_value("#main .conv .box"))
         self.assertEqual(len(os.listdir(producer.file("work"))), 2)
         page.evaluate("location.href = 'file:///C:/Windows/win.ini'")
         time.sleep(2)
         self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"), page.url)
-        self.assertIn("pasted-", page.input_value("#q"))
+        self.assertIn("pasted-", page.input_value("#main .conv .box"))
 
     @unittest.skipUnless(DESKTOP, "hiding and showing a window can be seen only in a session with a desktop")
     def test_closing_keeps_it_in_the_tray_and_a_second_start_brings_the_same_window_back(self):
         self.serve()
         first = self.launch()
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
         user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
         user.PostMessageW(ctypes.c_void_p(window_of(first.pid)), 0x0010, 0, 0)
@@ -286,7 +293,7 @@ class AppCase(unittest.TestCase):
     def test_started_hidden_it_sits_in_the_tray_and_opens_when_started_again(self):
         self.serve()
         first = self.launch("--hidden")
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         time.sleep(1)
         # Each check names the step and the first window's state (exists, shows, answers) when it fails, so a failure keeps its evidence (issue 144).
         seen = self.state(first.pid)
@@ -316,7 +323,7 @@ class AppCase(unittest.TestCase):
         os.environ["ARTEMIS_LOOK_MS"] = "600000"
         self.addCleanup(os.environ.pop, "ARTEMIS_LOOK_MS", None)
         self.launch("--hidden")
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         self.assertTrue(wait_for(lambda: len(seen) >= 1), "the app never asked for the question at its start")
         time.sleep(2)
         put = time.monotonic()
@@ -332,8 +339,50 @@ class AppCase(unittest.TestCase):
         self.assertIn("service is not running", page.inner_text("h1"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         self.serve()
-        present(page, "#opening h1")
+        present(page, "#main .conv .opening h1")
         self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"))
+
+    def junction(self, link, target):
+        # A junction, as install_release.ps1 makes `current`; removed after the test without touching what it names.
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", link, target], check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ["cmd.exe", "/c", "rmdir", link], capture_output=True)
+
+    def restarted(self):
+        # The window programs started again for version 9.9.9 from this test's profile, by their process ids.
+        found = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='Artemis.exe'\" | Where-Object { $_.CommandLine -like '*restarted-for=9.9.9*' -and $_.CommandLine -like '*" + self.profile.replace("'", "''") + "*' } | ForEach-Object { $_.ProcessId }"], capture_output=True, text=True)
+        return [int(one) for one in found.stdout.split()]
+
+    def test_known_bad_the_window_program_restarts_onto_a_newer_installed_version(self):
+        # Issue 131. Known bad: until issue 131 an open window kept its own version until JP quit it from the tray and started it again.
+        with open(os.path.join(APP, "package.json"), encoding="utf-8") as f:
+            own = json.load(f)["version"]
+        built, folders = os.path.dirname(os.path.abspath(EXE)), tempfile.mkdtemp()
+        self.junction(os.path.join(folders, own), built)
+        self.junction(os.path.join(folders, "same"), os.path.join(folders, own))
+        self.junction(os.path.join(folders, "9.9.9"), built)
+        self.junction(os.path.join(folders, "current"), os.path.join(folders, "9.9.9"))
+        self.serve()
+        for name, value in (("ARTEMIS_UPDATE_MS", "500"), ("ARTEMIS_CURRENT", os.path.join(folders, "same"))):
+            os.environ[name] = value
+            self.addCleanup(os.environ.pop, name, None)
+        # The control: while `current` names the program's own version, it stays as it is.
+        first = self.launch()
+        present(self.page(), "#main .conv .opening h1")
+        time.sleep(3)
+        self.assertIsNone(first.poll(), "the program ended with no newer version installed")
+        subprocess.run(["taskkill", "/pid", str(first.pid), "/t", "/f"], capture_output=True)
+        first.wait(20)
+        # An install points `current` at a newer version: the open program starts again from it and ends.
+        os.environ["ARTEMIS_CURRENT"] = os.path.join(folders, "current")
+        second = self.launch()
+        self.assertEqual(second.wait(30), 0)
+        self.assertTrue(wait_for(lambda: self.restarted(), 30), "no program started again for 9.9.9")
+        for pid in self.restarted():
+            self.addCleanup(subprocess.run, ["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
+        present(self.page(), "#main .conv .opening h1")
+        # It starts only once for that version: the program started again is still running after its own looks.
+        time.sleep(3)
+        self.assertEqual(len(self.restarted()), 1)
 
     def test_the_app_carries_the_name_jp_gave_and_pinned_versions(self):
         with open(os.path.join(APP, "package.json"), encoding="utf-8") as f:

@@ -367,8 +367,24 @@ def run_agent(prompt, resume=None):
                 result = message
         return result
 
+    stop = STOP.get()
+
+    async def stoppable():
+        # Runs the query and cancels it the moment JP's Escape sets the stop, which ends the SDK's command line (issue 136).
+        task = asyncio.ensure_future(run())
+        while not task.done():
+            if stop is not None and stop.is_set():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                raise Stopped()
+            await asyncio.wait({task}, timeout=0.2)
+        return task.result()
+
     try:
-        result = asyncio.run(asyncio.wait_for(run(), CONFIG["timeout_minutes"] * 60))
+        result = asyncio.run(asyncio.wait_for(stoppable(), CONFIG["timeout_minutes"] * 60))
     except asyncio.TimeoutError:
         raise RuntimeError(f"the agent run passed {CONFIG['timeout_minutes']} minutes and was stopped") from None
     if result is None:
@@ -381,6 +397,8 @@ def run_agent(prompt, resume=None):
 # The kinds of run JP starts himself, in which a call outside the allowed list waits for his approval (issue 3); every other run is unattended and refuses it.
 APPROVING = ("chat", "ask")
 APPROVE = contextvars.ContextVar("producer_approve", default=False)
+# The event JP's Escape sets to stop the run in flight (issue 136), or None for a run he cannot stop.
+STOP = contextvars.ContextVar("producer_stop", default=None)
 # Who asks, as the broker names a question of Artemis's own conversation, and the seconds between 2 looks for JP's answer.
 ASKER = "artemis-conversation"
 APPROVAL_LOOK = 0.5
@@ -415,8 +433,9 @@ async def approve(tool, data, context):
     return kit.PermissionResultDeny(message=f"JP denied this in the window: {words}" if words is not None else "JP did not allow this in the window; do not run it.")
 
 
-def run(kind, prompt, runner=None, resume=None, heard=None):
+def run(kind, prompt, runner=None, resume=None, heard=None, stop=None):
     # 1 run of the agent in a folder of its own (the run folders of ProtoZoa): the prompt, every message of the SDK, the answer, and a record with the seconds, the cost in US dollars and the token counts. A run that fails keeps its folder and its error.
+    # `stop`, an event JP's Escape sets, ends the run and raises Stopped (issue 136).
     runner = runner or run_agent
     started = now()
     run_id = f"{started.strftime('%Y%m%dT%H%M%S')}-{kind}-{uuid.uuid4().hex[:6]}"
@@ -424,7 +443,7 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     os.makedirs(folder)
     write_atomic(os.path.join(folder, "prompt.md"), prompt)
     record = {"id": run_id, "at": stamp(started), "kind": kind, "resumed": resume}
-    marks = TRACE.set(os.path.join(folder, "messages.jsonl")), STREAM.set(heard), APPROVE.set(kind in APPROVING)
+    marks = TRACE.set(os.path.join(folder, "messages.jsonl")), STREAM.set(heard), APPROVE.set(kind in APPROVING), STOP.set(stop)
     # Each run of the model, whatever its kind, is journaled with its record's id, and so is a run that fails (issue 29); every tool call in it is journaled by the tool guard.
     try:
         answer = runner(prompt, resume=resume) if resume else runner(prompt)
@@ -438,11 +457,15 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
         TRACE.reset(marks[0])
         STREAM.reset(marks[1])
         APPROVE.reset(marks[2])
+        STOP.reset(marks[3])
     record.update(seconds=round((now() - started).total_seconds(), 1), cost_usd=answer.get("cost_usd"), turns=answer.get("turns"), usage=answer.get("usage"), session=answer.get("session"))
     write_atomic(os.path.join(folder, "answer.md"), answer.get("text") or "")
     write_atomic(os.path.join(folder, "run.json"), json.dumps(record, indent=1, default=str))
     store().add_run(record)
     journal([{"at": stamp(), "kind": "agent run", "run": run_id, "of": kind, "cost_usd": answer.get("cost_usd"), "seconds": record["seconds"]}])
+    if stop is not None and stop.is_set():
+        # A run that ended on its own after JP stopped it is recorded and its answer dropped: he has the turn as he stopped it.
+        raise Stopped()
     return {**answer, "run": run_id}
 
 
@@ -460,7 +483,9 @@ def to_html(markdown):
         text = html.escape(line)
         text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
         text = re.sub(r"`(.+?)`", r"<code>\1</code>", text)
-        item = re.match(r"\s*(?:[-*]|\d+\.) (.*)", text)
+        item = re.match(r"\s*[-*] (.*)", text)
+        # A numbered line stays numbered, from its own number, so steps split by a "You see:" line count on 1 to N (C131).
+        step = re.match(r"\s*(\d+)\. (.*)", text)
         row = re.match(r"\s*\|(.+)\|\s*$", text)
         head = re.match(r"(#{1,3}) (.*)", text)
         if row:
@@ -470,10 +495,20 @@ def to_html(markdown):
             cell = "td" if block else "th"
             out.append(("" if block else "<table>") + "<tr>" + "".join(f"<{cell}>{part.strip()}</{cell}>" for part in row.group(1).split("|")) + "</tr>")
             block = "table"
+        elif step:
+            close("ol")
+            out.append(("" if block else f'<ol start="{int(step.group(1))}">') + f"<li>{step.group(2)}</li>")
+            block = "ol"
         elif item:
             close("ul")
             out.append(("" if block else "<ul>") + f"<li>{item.group(1)}</li>")
             block = "ul"
+        elif block in ("ol", "ul") and not text.strip():
+            # A blank line inside a list keeps it open, so a step's own lines after it stay in its item (CommonMark, list items).
+            continue
+        elif block in ("ol", "ul") and (line[:1].isspace() or text.startswith("You see:")):
+            # A step's indented line, or its "You see:" line (C131), is part of its list item, on a line of its own.
+            out[-1] = out[-1][: -len("</li>")] + f'<span class="more">{text.strip()}</span></li>'
         else:
             close()
             if head:
@@ -484,9 +519,9 @@ def to_html(markdown):
     return "\n".join(out)
 
 
-def spend_today():
-    # Adds up what today's runs cost, every kind of run in the runs table (issue 46).
-    runs = store().runs_of_day(now().date().isoformat())
+def spend_today(db=None):
+    # Adds up what today's runs cost, every kind of run in the runs table (issue 46); db is the store to read, the one opened per call when not given.
+    runs = (db or store()).runs_of_day(now().date().isoformat())
     return len(runs), round(sum(run["cost_usd"] or 0 for run in runs), 2)
 
 
@@ -495,8 +530,6 @@ TITLE = CONFIG["name"]
 # The question the agent is answering now, for the page to show; empty when it is idle.
 WORKING = {}
 LOCK = threading.Lock()
-# Held while a conversation is read and written again, so a turn and a line of the screen written at once both stay (issue 153).
-CHAT_LOCK = threading.Lock()
 
 
 UI = os.path.join(HERE, "producer_ui")
@@ -506,7 +539,7 @@ SETTINGS = {"model": None, "effort": ("", *CONFIG["efforts"])}
 
 def page():
     with open(os.path.join(UI, "index.html"), encoding="utf-8") as f:
-        return f.read().replace("{name}", html.escape(TITLE))
+        return f.read().replace("{name}", html.escape(TITLE)).replace("{version}", html.escape(RUNNING_VERSION))
 
 
 def settings():
@@ -545,42 +578,206 @@ def activity():
 
 
 def chat_key(project=""):
-    # Where a conversation is kept: the studio's own, or 1 per project, so each project has its own conversation with Artemis (issue 4).
+    # Where a project's conversations are kept: the studio's own, or 1 set per project, so each project has its own conversations with Artemis (issue 4).
     return "chat." + re.sub(r"[^a-z0-9]+", "_", project.lower()).strip("_") if project else "chat"
 
 
-def view(project=""):
-    # What the page shows, as 1 JSON object: the status line, the opening report, the questions the broker holds for JP, the conversation, and the question in flight with the answer as far as it is written.
-    # The opening is the newest morning report (issue 90).
+# The count that changes with every write to any conversation, which the event stream carries so the page reads its state again (issues 129 and 130).
+CHATS_CHANGED = "chats_changed"
+
+
+def as_tabs(held):
+    # A project's conversations as tabs, each kept after a new one starts, and the id of the one open (issue 129). A conversation kept before
+    # issue 129, 1 per project as {session, turns}, becomes the first tab.
+    held = held or {}
+    if "tabs" not in held:
+        held = {"tabs": [{"id": 1, "at": stamp(), "session": held.get("session"), "turns": held.get("turns", [])}], "open": 1}
+    return held
+
+
+def talks(project=""):
+    return as_tabs(load(chat_key(project), {}))
+
+
+def conversation(project="", tab=None):
+    # 1 conversation of the project: the tab named, or the one open; None when the project holds no tab by that id.
+    held = talks(project)
+    wanted = held["open"] if tab in (None, "", 0) else int(tab)
+    return next((one for one in held["tabs"] if one["id"] == wanted), None)
+
+
+def change_talks(project, change):
+    # Changes a project's conversations in 1 transaction of the store, so a turn, an event and JP's answer to a question, written by the service
+    # and by a command at once, all stay (issues 129, 130 and 137); marks the change for the event stream. Returns what change returned.
+    out = []
+
+    def step(held):
+        held = as_tabs(held)
+        out.append(change(held))
+        for one in held["tabs"]:
+            one["turns"] = one.get("turns", [])[-CONFIG["chat_items"]:]
+        return held
+
+    store().update(chat_key(project), {}, step)
+    store().update(CHATS_CHANGED, 0, lambda count: count + 1)
+    return out[0]
+
+
+def add_to_conversation(project, item, tab=None, session=None):
+    # Adds 1 item to a conversation of the project, the tab named or the one open, with the SDK run it resumes from when one is given, and returns
+    # that tab's id; a tab dropped since is passed over for the open one.
+    def change(held):
+        wanted = held["open"] if tab in (None, "", 0) else int(tab)
+        found = next((one for one in held["tabs"] if one["id"] == wanted), None) or next(one for one in held["tabs"] if one["id"] == held["open"])
+        found["turns"] = found.get("turns", []) + [{"at": stamp(), **item}]
+        found["session"] = session or found.get("session")
+        return found["id"]
+    return change_talks(project, change)
+
+
+def master_tab():
+    # The master chat, Artemis's conversation about the whole studio: the studio's first conversation, fixed first in the list and never dropped
+    # (JP, 2026-12-10, docs/DECISIONS.md:49, "its locked there"; docs/WINDOW.md, Conversations).
+    return talks("")["tabs"][0]["id"]
+
+
+def new_conversation(project=""):
+    # Opens a new tab for the project and leaves every earlier one as it is (issue 129); the oldest tabs past the number kept are dropped, but never
+    # the master chat, the studio's first. Returns its id.
+    def change(held):
+        number = max((one["id"] for one in held["tabs"]), default=0) + 1
+        tabs = held["tabs"] + [{"id": number, "at": stamp(), "session": None, "turns": []}]
+        held["tabs"] = ([tabs[0]] + tabs[1:][-(CONFIG["chat_tabs"] - 1):]) if not project else tabs[-CONFIG["chat_tabs"]:]
+        held["open"] = number
+        return number
+    return change_talks(project, change)
+
+
+def rename_conversation(project, tab, title):
+    # Gives 1 conversation the title JP typed in place of the first thing he said in it (Workspace picture, 7); False when the project holds no tab by that id or the title is empty.
+    title = " ".join((title or "").split())[:80]
+
+    def change(held):
+        found = next((one for one in held["tabs"] if one["id"] == tab), None)
+        if not found or not title:
+            return False
+        found["title"] = title
+        return True
+    return change_talks(project, change)
+
+
+def open_conversation(project, tab):
+    # Makes 1 tab the open one; False when the project holds no tab by that id.
+    def change(held):
+        if not any(one["id"] == tab for one in held["tabs"]):
+            return False
+        held["open"] = tab
+        return True
+    return change_talks(project, change)
+
+
+def tab_title(tab):
+    # A tab's name: the first thing JP said in it, cut short, or the day it was opened while he has said nothing in it.
+    if tab.get("title"):
+        return tab["title"]
+    said = next((turn["q"] for turn in tab.get("turns", []) if turn.get("q")), "")
+    return (said[:40] + ("..." if len(said) > 40 else "")) if said else f"New, {str(tab.get('at', ''))[:10]}"
+
+
+def shown_turn(turn):
+    # 1 item of a conversation as the page draws it: JP's message with Artemis's answer, or an event in a project (issue 130).
+    # JP's message to a session's question shows with the question it answers, and the session's response under it (issue 137).
+    if turn.get("event"):
+        return {"event": html.escape(turn["event"]), "at": html.escape(str(turn.get("at", ""))[11:16])}
+    if turn.get("exchange"):
+        return {"exchange": turn["exchange"], "asked": html.escape(turn.get("asked", "")), "from": html.escape(turn.get("from", "")), "said": html.escape(turn.get("said", ""))}
+    if turn.get("response") is not None:
+        return {"response": to_html(turn["response"]), "from": html.escape(turn.get("from", ""))}
+    settled = turn.get("settled") or settled_of(turn)
+    if settled:
+        # An answer Artemis gave a session: a note of Artemis's own, never JP's message (the master's review of draft 4, fixes 3 and 4).
+        return {"settled": {key: html.escape(str(settled.get(key) or "")) for key in ("id", "title", "question", "answer", "kind", "source", "quote")},
+                "at": html.escape(str(turn.get("at", ""))[11:16])}
+    return {"q": html.escape(turn["q"]), "a": to_html(turn["a"])}
+
+
+# A note of Artemis's own written before its parts were kept apart: "Artemis answered question N" with its 1 line.
+SETTLED_LINE = re.compile(r'Artemis answered question (\d+) of (.+?), "(.*)", with "(.*?)", from the (\w+) (.+?)\. To overturn it', re.S)
+
+
+def settled_of(turn):
+    # The parts of an answer Artemis gave, read back from a note written as 1 line before they were kept apart; None for any other item.
+    if not re.fullmatch(r"Artemis answered question \d+", str(turn.get("q") or "")):
+        return None
+    found = SETTLED_LINE.match(str(turn.get("a") or ""))
+    return dict(zip(("id", "title", "question", "answer", "kind", "source"), found.groups())) if found else None
+
+
+def view(project="", tab=None):
+    # What the page shows, as 1 JSON object: the status line, the opening summary, the questions the broker holds for JP, the conversation's tabs,
+    # the open conversation, and the question in flight with the answer as far as it is written. The opening is a short summary of what the newest
+    # morning report says changed; the report itself is the Report view (issue 127).
     from artemis import report
     runs, cost = spend_today()
     sweep_questions()
     asked = producer_store.next_question(store())
-    listed = producer_store.ranked(store())
-    turns, working = talk_now(project)
+    listed = producer_store.in_front(store())
+    # The conversation and the answer in flight are read together under the chat's lock, as Escape keeps the stopped turn and clears the answer in
+    # flight under it (issue 136): no view finds neither.
+    with LOCK:
+        held = talks(project)
+        shown = conversation(project, tab) or conversation(project)
+        flight = dict(WORKING)
+    here = bool(flight) and flight.get("project", "") == project and flight.get("tab") == shown["id"]
     return {
-        "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"]} for one in listed],
+        "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"], "session": one.get("session"), "thread": one["thread"], "replied": one["answer"] if one["status"] == producer_store.REPLIED else None} for one in listed],
         "meta": f"Today: {runs} runs, {cost} US dollars.",
-        "opening": to_html(report.latest() or "The morning report is not written yet: the service writes it after its first pass."),
+        "cost": cost_today(),
+        "master": master_tab(),
+        "opening": to_html(report.summary(report.latest())),
         "question": {"id": asked["id"], "question": asked["question"], "choices": asked["choices"], "why": asked["why"], "decisions": asked["decisions"], "waiting": len(store().questions("open"))} if asked else None,
-        "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in turns],
+        "tabs": [{"id": one["id"], "title": tab_title(one)} for one in held["tabs"]],
+        "tab": shown["id"],
+        "turns": [shown_turn(turn) for turn in shown.get("turns", [])],
         "project": project,
-        "working": html.escape(working["question"]) if working and working.get("project", "") == project else None,
-        "partial": to_html(working.get("text") or "") if working and working.get("project", "") == project else "",
+        "working": html.escape(flight["question"]) if here else None,
+        "partial": to_html(flight.get("text") or "") if here else "",
+        "busy": bool(flight),
     }
 
 
-def talk_now(project="", db=None):
-    # The conversation's turns and a copy of the question in flight, read together under CHAT_LOCK, which keeps a turn and ends its question in 1 step:
-    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145). db is the store to read, the one opened per call when not given.
-    with CHAT_LOCK:
-        return (db or store()).get(chat_key(project), {}).get("turns", []), dict(WORKING)
+
+# Today's cost of the sessions' turns, as last read from the journal, with when; read again after SESSION_COST_SECONDS, as the journal is long.
+SESSION_COST = {}
+SESSION_COST_SECONDS = 60
+
+
+
+def cost_today(db=None):
+    # Today's whole cost, Artemis's own runs and the sessions' turns, for the status bar of every place (docs/WINDOW.md, Status bar).
+    return round(spend_today(db)[1] + session_cost_today(), 2)
+
+
+def session_cost_today():
+    # The US dollars the sessions' turns cost today, as the SDK counts them, for the status bar's cost (docs/WINDOW.md, Status bar).
+    import time
+    held = SESSION_COST.get("held")
+    if held and time.monotonic() - held[0] < SESSION_COST_SECONDS:
+        return held[1]
+    from artemis import company
+    found = company.usage_today(now())["session_usd"]
+    SESSION_COST["held"] = (time.monotonic(), found)
+    return found
 
 
 def sweep_questions(moment=None):
     # Withdraws each open question of a working session that nothing waits on any more, and journals each (issue 84).
+    # Only the process that runs the sessions knows which are live: a page served by a process that runs none, as a branch's page or a test's,
+    # withdraws nothing, or it would take every session's question for 1 nothing waits on (issue 140).
     from artemis import coordinator, sessions
-    live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")] if sessions.RUNNING else []
+    if not sessions.RUNNING:
+        return []
+    live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")]
     # A session of Artemis's the ledger still holds running waits on its questions too: a restart of the service ended its program, and it
     # resumes on the next pass and gets JP's answer then (issue 208).
     live += [entry["session_id"] for entry in coordinator.read_ledger()["started"] if entry.get("sdk") and entry.get("state", "running") == "running" and entry.get("session_id")]
@@ -599,10 +796,34 @@ def session_marks():
 
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
+    # It carries the version of the service, so a page loaded from an earlier version reloads itself once a new one installs (issue 131).
     # It reads the store kept open while a stream holds it, as every quarter second's open of the file risked a stall of seconds (issue 216).
     db = reader()
-    turns, working = talk_now(db=db)
-    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(db.questions("open")), "sessions": session_marks()}
+    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": db.get(CHATS_CHANGED, 0), "questions": len(db.questions("open")), "sessions": session_marks(), "version": RUNNING_VERSION, "places": db.get("places read at", None), "cost": cost_today(db)}
+
+
+def version(running=None, found=None):
+    # The version of the Artemis that runs, as the package that holds this very file names it, so the window never shows another copy's
+    # version (the master's review of draft 4, fix 8): a build record left in a checkout, or a package installed beside the code that runs, is
+    # not it. Code run from a git checkout says so after the version the checkout's own record gives; "" when no record holds the code.
+    import importlib.metadata
+    running = os.path.normcase(os.path.realpath(running or __file__))
+    for dist in (importlib.metadata.distributions() if found is None else found):
+        if (dist.metadata["Name"] or "").lower() != "artemis":
+            continue
+        try:
+            held = os.path.normcase(os.path.realpath(str(dist.locate_file(os.path.join("artemis", os.path.basename(running))))))
+        except (OSError, TypeError, ValueError):
+            continue
+        if held == running:
+            checkout = os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(running))), ".git")) or os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(running))), ".git"))
+            return dist.version + (" (from a checkout)" if checkout else "")
+    return ""
+
+
+# The version this program started as, read once: an install replaces the package under a running service, which keeps its own version until the
+# install starts it again, and only then does the page see a new one (issue 131).
+RUNNING_VERSION = version()
 
 
 def retrieved(question):
@@ -620,55 +841,106 @@ def retrieved(question):
     return f"\n\nThe records the knowledge index retrieves for this, best first; check each against its file before you rely on it:\n{shown}"
 
 
-def chat(question, runner=None, heard=None, project="", done=None):
-    # 1 turn of JP's conversation with the agent in its window, the studio's or 1 project's (issue 4). A later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
-    # done, when given, runs under CHAT_LOCK in the same step that keeps the turn, so the question in flight ends as its answer is kept (issue 145).
-    talk = load(chat_key(project), {})
+def since_last_answer(tab):
+    # What the conversation holds after Artemis's last answer that the agent has not been told: the events in the projects, JP's answers and
+    # replies to sessions and their responses, and each message JP took back (issues 130, 136 and 137), as lines for the next prompt.
+    lines = []
+    for item in reversed(tab.get("turns", [])):
+        if item.get("q") is not None:
+            break
+        lines.insert(0, f"- {conversation_line(item)}")
+    gone = [f"- JP took back his message \"{said}\" and your answer to it: disregard both." for said in tab.get("taken_back", [])]
+    if not lines + gone:
+        return ""
+    return "\n\nSince your last answer in this conversation:\n" + "\n".join(gone + lines)
+
+
+def conversation_line(item):
+    # 1 item of a conversation that is not a turn, as plain words.
+    if item.get("settled"):
+        one = item["settled"]
+        return f"Artemis answered question {one['id']} of {one['title']}, \"{one['question'][:300]}\", with \"{one['answer']}\", from the {one['kind']} {one['source']}."
+    if item.get("event"):
+        return f"{item.get('at', '')[:16]} {item['event']}"
+    if item.get("exchange"):
+        verb = {"answer": "answered", "reply": "replied to", "skip": "skipped"}.get(item["exchange"], item["exchange"])
+        return f"JP {verb} the question of {item.get('from') or 'a session'}, \"{item.get('asked', '')[:300]}\"" + (f": \"{item['said']}\"" if item.get("said") else "")
+    if item.get("response"):
+        return f"{item.get('from') or 'The session'} responded: \"{item['response'][:600]}\""
+    return ""
+
+
+def chat(question, runner=None, heard=None, project="", tab=None, stop=None):
+    # 1 turn of JP's conversation with the agent in its window, in 1 tab of the studio's conversations or 1 project's (issues 4 and 129). A later
+    # turn resumes the same run of the SDK, so the agent keeps what was said, and is told what happened in the conversation since its last answer
+    # (issue 130). The turn is added to its tab, keeping every item written there meanwhile, and journaled with its cost. A turn JP stopped is
+    # kept as stopped, with what was written of it (issue 136).
+    talk = conversation(project, tab) or conversation(project)
+    tab = talk["id"]
     about = f" This conversation is about the project {project} alone: keep to its records, its sessions and its issues." if project else ""
+    told = since_last_answer(talk)
     answer = None
     if talk.get("session"):
         try:
-            answer = run("chat", f"JP says: {question}{retrieved(question)}", runner, resume=talk["session"], heard=heard)
+            answer = run("chat", f"{told.strip() + chr(10) + chr(10) if told else ''}JP says: {question}{retrieved(question)}", runner, resume=talk["session"], heard=heard, stop=stop)
+        except Stopped:
+            raise
         except Exception as error:  # A conversation the SDK can no longer resume starts again below.
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
-        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
+        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about}{told} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard, stop=stop)
     text = held_to_standard((answer.get("text") or "").strip(), "chat")
-    with CHAT_LOCK:
-        # The conversation is read again, so a line the screen wrote while the model ran is kept (issue 153).
-        talk = {**load(chat_key(project), {}), "session": answer.get("session") or talk.get("session")}
-        talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]
-        save(chat_key(project), talk)
-        if done:
-            done()
+
+    def change(held):
+        found = next((one for one in held["tabs"] if one["id"] == tab), None)
+        if found is None:
+            return
+        found["turns"] = found.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}]
+        found["session"] = answer.get("session") or found.get("session")
+        found["taken_back"] = []
+
+    # The answer is kept and the answer in flight cleared together, under the chat's lock that view reads them under, so no view shows the answer
+    # twice, kept and still being written; an answer JP stopped meanwhile is not kept, as stop_chat kept the stopped turn (issue 136).
+    with LOCK:
+        if stop is not None and stop.is_set():
+            raise Stopped()
+        change_talks(project, change)
+        if stop is not None and WORKING.get("stop") is stop:
+            WORKING.clear()
     journal([{"at": stamp(), "kind": "ask", "project": project, "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     return text
 
 
-def say(heading, text, project=""):
-    # Writes 1 turn of Artemis's own into JP's conversation, with no run of the model: a heading and its line, such as an answer Artemis gave a session (issue 153).
-    with CHAT_LOCK:
-        talk = load(chat_key(project), {})
-        talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": heading, "a": text}])[-CONFIG["chat_turns"]:]
-        save(chat_key(project), talk)
+class Stopped(Exception):
+    # JP stopped the answer in flight with Escape (issue 136).
+    pass
 
 
-def start_chat(question, runner=None, project=""):
+def say(heading, text, project="", tab=None):
+    # Writes 1 turn of Artemis's own into JP's conversation, with no run of the model: a heading and its line, such as an answer Artemis gave a
+    # session (issue 153); into the chat named, else the studio's master chat or the project's open chat (docs/WINDOW.md, Conversations).
+    add_to_conversation(project, {"q": heading, "a": text}, tab or (master_tab() if not project else None))
+
+
+def start_chat(question, runner=None, project="", tab=None):
     # Starts 1 turn on a thread of its own, so the page stays live while the agent reads and shows the answer as it is written; returns False while an earlier turn is still running.
     # JP's words that overturn an answer Artemis gave a session go to that session at once, with no run of the model (issue 153).
+    talk = conversation(project, tab) or conversation(project)
     from artemis import screen
     reply = screen.overturn(question)
     if reply is not None:
-        say(question, reply, project)
+        say(question, reply, project, talk["id"])
         return True
+    stop = threading.Event()
     with LOCK:
         if WORKING:
             return False
-        WORKING.update(question=question, text="", project=project)
+        WORKING.update(question=question, text="", project=project, tab=talk["id"], stop=stop)
 
     def heard(text):
         # A new turn of the model starts its text again, so what shows is the turn being written, and at the end the final answer.
-        WORKING["text"] = "" if text is None else WORKING.get("text", "") + text
+        if WORKING.get("stop") is stop:
+            WORKING["text"] = "" if text is None else WORKING.get("text", "") + text
 
     ended = []
 
@@ -680,32 +952,110 @@ def start_chat(question, runner=None, project=""):
 
     def turn():
         try:
-            chat(question, runner, heard, project, done=end)
+            chat(question, runner, heard, project, talk["id"], stop)
+        except Stopped:
+            pass  # stop_chat kept the turn and freed the window.
         except Exception as error:  # A failed turn is shown to JP as the answer, with its cause, and the window stays usable.
-            if ended:
-                return
-            with CHAT_LOCK:
-                try:
-                    talk = load(chat_key(project), {})
-                    talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": f"I could not answer: the run failed. {type(error).__name__}: {error}"[:600]}])[-CONFIG["chat_turns"]:]
-                    save(chat_key(project), talk)
-                finally:
-                    end()
+            if not stop.is_set():
+                add_to_conversation(project, {"q": question, "a": f"I could not answer: the run failed. {type(error).__name__}: {error}"[:600]}, talk["id"])
         finally:
-            if not ended:
-                with CHAT_LOCK:
-                    end()
+            with LOCK:
+                if WORKING.get("stop") is stop:
+                    WORKING.clear()
 
     threading.Thread(target=turn, daemon=True).start()
     return True
 
 
-def take_answer(one, words, skip=False):
-    # Takes JP's answer to a question in the broker from the window and closes it, so the session waiting on it reads his words.
-    key = producer_store.answer(store(), one, words, stamp(), skip)
-    if key:
-        journal([{"at": stamp(), "kind": "answer", "key": key, "skipped": bool(skip)}])
+def stop_chat():
+    # JP's Escape while an answer is being written (issue 136): the run is stopped, the turn is kept with what was written of it, marked stopped, and
+    # the window is free at once. False when no answer is in flight. The turn is kept before the window is freed, so no read of the state between
+    # the 2 finds the conversation with neither the answer in flight nor the stopped turn.
+    with LOCK:
+        if not WORKING:
+            return False
+        held = dict(WORKING)
+        held["stop"].set()
+        written = (held.get("text") or "").strip()
+        add_to_conversation(held["project"], {"q": held["question"], "a": (written + "\n\n" if written else "") + "(JP stopped this answer.)", "stopped": True}, held["tab"])
+        WORKING.clear()
+    journal([{"at": stamp(), "kind": "chat stopped", "project": held["project"], "question": held["question"]}])
+    return True
+
+
+def take_back(project="", tab=None):
+    # JP's second Escape (issue 136): his last message in the tab, with its answer, leaves the conversation and comes back to him to edit; the agent
+    # is told at the next turn to disregard both. Returns his words, or None when the tab holds no message of his or an answer is in flight.
+    if WORKING:
+        return None
+
+    def change(held):
+        wanted = held["open"] if tab in (None, "", 0) else int(tab)
+        found = next((one for one in held["tabs"] if one["id"] == wanted), None)
+        if not found:
+            return None
+        turns = found.get("turns", [])
+        last = next((n for n in range(len(turns) - 1, -1, -1) if turns[n].get("q") is not None), None)
+        if last is None:
+            return None
+        said = turns[last]["q"]
+        found["turns"] = turns[:last] + turns[last + 1:]
+        found["taken_back"] = found.get("taken_back", []) + [said]
+        return said
+
+    said = change_talks(project, change)
+    if said is not None:
+        journal([{"at": stamp(), "kind": "message taken back", "project": project, "question": said}])
+    return said
+
+
+# What a session hears when JP replies to its question without answering it (issue 135): it is not his answer and not a ruling.
+REPLIED_NOTE = ("JP has not answered this yet. He replied: \"{words}\"\n\n(Artemis: this is his reply, not his answer and not a ruling: file nothing "
+                "from it. Respond to him by asking your question again, with your response to his reply at its start; he reads both in the window.)")
+
+
+def take_answer(one, words, skip=False, reply=None, settle=False, project="", tab=None):
+    # Takes JP's message to a question in the broker from the window, so the session waiting on it reads his words (issue 51), and adds it to the
+    # conversation he is in, with the question it answers (issue 137). Words that ask something back are a reply and keep the question in front of
+    # him until the session asks again (issue 135); `reply` set to True or False overrides the reading of his words, and `settle` closes a question
+    # he replied to. The session's response is added under his message when it comes. Returns the question's key, or None when it is not waiting.
+    found = producer_store.asked(store(), one)
+    if not found:
+        return None
+    if settle:
+        key = producer_store.settle(store(), one, stamp())
+        kind = "settled"
+    elif not skip and (producer_store.is_reply(words) if reply is None else reply):
+        key = producer_store.reply(store(), one, words, stamp())
+        kind = "reply"
+    else:
+        key = producer_store.answer(store(), one, words, stamp(), skip)
+        kind = "skip" if skip else "answer"
+    if not key:
+        return None
+    journal([{"at": stamp(), "kind": "answer", "key": key, "skipped": bool(skip), "as": kind}])
+    if kind != "settled":
+        shown = add_to_conversation(project, {"exchange": kind, "asked": found["question"], "from": found["why"], "said": "" if skip else words.strip()}, tab)
+        if producer_store.from_session(key):
+            store().put(responding_key(key), {"project": project, "tab": shown, "from": found["why"]})
     return key
+
+
+def responding_key(fact_key):
+    # Where the window keeps the conversation a session's response goes to: 1 per session, named by its question keys' session part.
+    return "responding." + ".".join(str(fact_key).split(".")[:2])
+
+
+def post_response(session, text, fact_key=None):
+    # Adds a session's response to JP's last message to it under that message in the conversation (issue 137), once; a session with no message
+    # waiting for its response adds nothing. `session` is its id or title, `fact_key` a question key of it when known.
+    key = responding_key(fact_key or f"{producer_store.SESSION}{producer_store.norm_key(session)}.x")
+    where = load(key, None)
+    if not where:
+        return False
+    store().run("delete from state where key = ?", (key,))
+    add_to_conversation(where["project"], {"response": text.strip()[:4000], "from": where["from"]}, where["tab"])
+    return True
 
 
 def put_question(session, title, question, choices, status="open"):
@@ -723,6 +1073,8 @@ def put_question(session, title, question, choices, status="open"):
 
 def ask_jp(session, title, question, choices, wait=True, poll=2.0):
     # Puts a working session's question to JP in this window, ahead of Artemis's own, and with wait returns his words once he answers there, or None when he skipped it (issue 51). A session runs it in the background, so it keeps working and is told when the command ends.
+    # A question asked right after JP's message to the session is its response to him, shown under that message (issues 135 and 137).
+    post_response(session, question)
     # The question waits for the service's screen, which answers it from a ruling or a standard that decides it, or opens it to JP (issue 153).
     one = put_question(session, title, question, choices, producer_store.SCREENING)
     if not wait:
@@ -732,6 +1084,11 @@ def ask_jp(session, title, question, choices, wait=True, poll=2.0):
 
 class Withdrawn(Exception):
     # A question closed before JP answered it, with the reason it was withdrawn: never his answer (issue 104).
+    pass
+
+
+class Replied(Exception):
+    # JP replied to a question without answering it, with his words: never his answer and never a ruling (issue 135).
     pass
 
 
@@ -752,6 +1109,8 @@ def wait_jp(one, poll=2.0):
             journal([{"at": stamp(), "kind": "session answer", "id": one, "key": found["fact_key"], "status": found["status"]}])
             if found["status"] == "withdrawn":
                 raise Withdrawn(found["answer"])
+            if found["status"] in (producer_store.REPLIED, "superseded"):
+                raise Replied(found["answer"])
             if found["status"] == "answered" and producer_store.by_artemis(found):
                 raise Settled(found["answer"])
             return found["answer"] if found["status"] == "answered" else None
@@ -836,7 +1195,70 @@ def site(runner=None, port=None):
         return HTMLResponse(page(), headers=fresh)
 
     async def state(request):
-        return JSONResponse(await run_in_threadpool(view, request.query_params.get("project", "")), headers=fresh)
+        return JSONResponse(await run_in_threadpool(view, request.query_params.get("project", ""), request.query_params.get("tab") or None), headers=fresh)
+
+    async def report_page(request):
+        # 1 day's morning report, whole, for the Report place, the newest when no day is named, with the days kept (issue 127; docs/WINDOW.md, Report).
+        from artemis import report
+        day = request.query_params.get("day") or ""
+        text = await run_in_threadpool(report.of_day, day)
+        days = await run_in_threadpool(report.listed_days)
+        return JSONResponse({"html": to_html(text or "The morning report is not written yet: the service writes it after its first pass."), "day": day if day in days else (days[0] if days else ""), "days": days}, headers=fresh)
+
+    async def portfolio_page(request):
+        # The Portfolio dashboard: JP's games, apps and tools as cards (docs/WINDOW.md, Portfolio).
+        from artemis import places
+        return JSONResponse(await run_in_threadpool(places.portfolio), headers=fresh)
+
+    async def studio_page(request):
+        # The Studio's Overview: the studio's own repositories, apart from JP's portfolio (docs/WINDOW.md, Studio).
+        from artemis import places
+        return JSONResponse(await run_in_threadpool(places.studio), headers=fresh)
+
+    async def place_project(request):
+        # 1 project's page, in Portfolio or Studio (docs/WINDOW.md, Portfolio).
+        from artemis import places
+        found = await run_in_threadpool(places.page, request.query_params.get("name") or "")
+        return JSONResponse(found, headers=fresh) if found else PlainTextResponse("The catalog holds no project by that name.", 404)
+
+    async def company_page(request):
+        # The studio overview of the Company view (JP, 2026-12-10, docs/DECISIONS.md, "Studio overview (Recommended)"; issue 128).
+        from artemis import company
+        return JSONResponse(await run_in_threadpool(company.overview), headers=fresh)
+
+    async def workspace_list(request):
+        # The Workspace's list: every project with its conversations and its sessions (issues 139 and 140).
+        from artemis import workspace
+        return JSONResponse(await run_in_threadpool(workspace.tree), headers=fresh)
+
+    async def workspace_session(request):
+        # 1 session's pane, whether Artemis runs it now or only its record is left (issues 139 and 140).
+        from artemis import workspace
+        found = await run_in_threadpool(workspace.session, request.query_params.get("id") or "")
+        return JSONResponse(found, headers=fresh) if found else PlainTextResponse("The ledger holds no session by that id.", 404)
+
+    async def tab_open(request):
+        # Moves the Conversation view to 1 of the project's tabs (issue 129).
+        given = await form(request)
+        if not (given.get("tab") or "").isdigit():
+            return PlainTextResponse("A tab is named by its number.", 400)
+        if request.url.path == "/tab/rename":
+            done = await run_in_threadpool(rename_conversation, given.get("project") or "", int(given["tab"]), given.get("title") or "")
+            return PlainTextResponse("Renamed.") if done else PlainTextResponse("A conversation is renamed to a title of words.", 400)
+        done = await run_in_threadpool(open_conversation, given.get("project") or "", int(given["tab"]))
+        return PlainTextResponse("Opened.") if done else PlainTextResponse("The project holds no conversation by that number.", 404)
+
+    async def stop(request):
+        # JP's first Escape: stops the answer in flight (issue 136).
+        await form(request)
+        done = await run_in_threadpool(stop_chat)
+        return PlainTextResponse("Stopped.") if done else PlainTextResponse("No answer is being written.", 409)
+
+    async def take(request):
+        # JP's second Escape: his last message comes back to him to edit (issue 136).
+        given = await form(request)
+        said = await run_in_threadpool(take_back, given.get("project") or "", given.get("tab") or None)
+        return PlainTextResponse(said) if said is not None else PlainTextResponse("No message of yours to take back.", 409)
 
     async def question(request):
         return JSONResponse(await run_in_threadpool(next_asked), headers=fresh)
@@ -849,15 +1271,17 @@ def site(runner=None, port=None):
         return JSONResponse(live + sessions.stopped_views({one["id"] for one in live}), headers=fresh)
 
     async def session_message(request):
-        # JP's message to 1 session, sent as its next turn.
+        # A message to 1 session, sent as its next turn: JP's when the window's message box sends it ("by": "JP"), else another session's,
+        # through `artemis session message` (the master's review of draft 4: only words JP typed draw as his).
         from artemis import sessions
         given = await form(request)
+        by = "JP" if given.get("by") == "JP" else "a session"
         if not (given.get("id") or "").strip() or not (given.get("words") or "").strip():
             return PlainTextResponse("A message names the session's id and holds words.", 400)
         # A session no process runs any more is resumed with the words as its next turn, at the supervisor's pace, and a send that fails answers
         # its reason: the message never answers 500 (issue 193).
         try:
-            done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
+            done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip(), 30, by)
         except Exception as error:
             return PlainTextResponse(f"The message was not sent: {type(error).__name__}: {error}", 409)
         if done:
@@ -896,6 +1320,13 @@ def site(runner=None, port=None):
             journal([{"at": stamp(), "kind": "session_start_failed", "repo": slug, "error": f"{type(error).__name__}: {error}"[:500]}])
             return PlainTextResponse(f"It did not start: {type(error).__name__}: {error}", 409)
         return JSONResponse(answer, headers=fresh) if code == 200 else PlainTextResponse(answer, code)
+
+    async def session_interrupt(request):
+        # Stops the turn 1 session is writing, at JP's Stop or Escape, and leaves the session running (Workspace picture, 11).
+        from artemis import sessions
+        given = await form(request)
+        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.interrupt, (given.get("id") or "").strip())
+        return PlainTextResponse("Stopped.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
 
     async def session_stop(request):
         # Stops 1 session at JP's word and keeps it stopped: follow-through does not resume it (issue 3).
@@ -951,9 +1382,9 @@ def site(runner=None, port=None):
         return JSONResponse(found, headers=fresh) if found else PlainTextResponse("Artemis runs no session by that id.", 404)
 
     async def asset(request):
-        # The page's own 2 files, and no other file of the folder.
+        # The page's own 3 files, and no other file of the folder.
         name = request.path_params["name"]
-        if name not in ("app.css", "app.js"):
+        if name not in ("workbench.css", "workbench.js", "icons.js"):
             return PlainTextResponse("Not found", 404)
         with open(os.path.join(UI, name), encoding="utf-8") as f:
             return PlainTextResponse(f.read(), media_type="text/css; charset=utf-8" if name.endswith(".css") else "text/javascript; charset=utf-8", headers=fresh)
@@ -967,6 +1398,23 @@ def site(runner=None, port=None):
             return JSONResponse({**await run_in_threadpool(settings), "choices": {"models": CONFIG["models"], "efforts": CONFIG["efforts"]}}, headers=fresh)
         problem = await run_in_threadpool(set_settings, await form(request))
         return PlainTextResponse(problem, 400) if problem else PlainTextResponse("Saved. It holds from the next message.")
+
+    async def folders_page(request):
+        # The user's project folders (C10): GET reads the setting; POST keeps the folders given, 1 full path a line, as the user's choice.
+        from artemis import folders
+        if request.method == "GET":
+            return JSONResponse(await run_in_threadpool(folders.held), headers=fresh)
+        given = [line for line in ((await form(request)).get("folders") or "").splitlines() if line.strip()]
+        try:
+            kept = await run_in_threadpool(folders.keep, given)
+        except ValueError as error:
+            return PlainTextResponse(str(error), 400)
+        return JSONResponse(kept, headers=fresh)
+
+    async def folders_find(request):
+        # Finds the user's project folders again, as `artemis setup` does, in place of the ones kept.
+        from artemis import folders
+        return JSONResponse(await run_in_threadpool(folders.find_again), headers=fresh)
 
     async def events(request):
         async def stream():
@@ -990,11 +1438,10 @@ def site(runner=None, port=None):
 
     async def new(request):
         # The request is read before any answer: a server that closes a connection with request data unread makes Windows reset it, and the client gets WinError 10053 in place of the 409 (issue 36, as StudioOperations issue 134 fixed in its copy).
+        # A new conversation is a new tab, and every earlier one stays as it is (issue 129).
         fields = await form(request)
-        if WORKING:
-            return PlainTextResponse("A turn is still running.", 409)
-        save(chat_key(fields.get("project") or ""), {})
-        return PlainTextResponse("A new conversation is started.")
+        number = await run_in_threadpool(new_conversation, fields.get("project") or "")
+        return JSONResponse({"tab": number}, headers=fresh)
 
     async def message(request):
         fields = await form(request)
@@ -1003,7 +1450,7 @@ def site(runner=None, port=None):
             return PlainTextResponse("No question was given.", 400)
         if request.url.path == "/ask":
             return PlainTextResponse(await run_in_threadpool(ask, question, runner))
-        if not start_chat(question, runner, fields.get("project") or ""):
+        if not start_chat(question, runner, fields.get("project") or "", fields.get("tab") or None):
             return PlainTextResponse("An earlier question is still being answered.", 409)
         return PlainTextResponse("Started.", 202)
 
@@ -1015,15 +1462,19 @@ def site(runner=None, port=None):
         return PlainTextResponse(problem, 400) if problem else PlainTextResponse(path)
 
     async def answered(request):
+        # An answer, a skip, a reply (reply=1, or words that ask something back), or a reply's question marked answered (settle=1), added to the
+        # conversation JP is in (issues 135 and 137).
         given = await form(request)
-        skip = given.get("skip") == "1"
-        if not (given.get("id") or "").isdigit() or not (skip or (given.get("words") or "").strip()):
+        skip, settle = given.get("skip") == "1", given.get("settle") == "1"
+        if not (given.get("id") or "").isdigit() or not (skip or settle or (given.get("words") or "").strip()):
             return PlainTextResponse("An answer names the question's id and holds words, or skips.", 400)
-        key = await run_in_threadpool(take_answer, int(given["id"]), given.get("words") or "", skip)
+        reply = {"1": True, "0": False}.get(given.get("reply") or "")
+        key = await run_in_threadpool(lambda: take_answer(int(given["id"]), given.get("words") or "", skip, reply, settle, given.get("project") or "", given.get("tab") or None))
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/resume", session_resume, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/interrupt", session_interrupt, methods=["POST"]), Route("/sessions/resume", session_resume, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]), Route("/folders", folders_page, methods=["GET", "POST"]), Route("/folders/find", folders_find, methods=["POST"]),
+        Route("/workspace", workspace_list), Route("/workspace/session", workspace_session), Route("/report", report_page), Route("/company", company_page), Route("/portfolio", portfolio_page), Route("/studio", studio_page), Route("/place/project", place_project), Route("/tab", tab_open, methods=["POST"]), Route("/tab/rename", tab_open, methods=["POST"]), Route("/stop", stop, methods=["POST"]), Route("/takeback", take, methods=["POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -1076,6 +1527,11 @@ def service(runner=None, rounds=None, pause=None):
     screening = threading.Event()
     screen.watch(screening)
     print(f"Associate producer service: page at http://127.0.0.1:{server.server_address[1]}/", flush=True)
+    # What the Portfolio and Studio places read from this PC is read once in the background now, so the first place JP opens does not wait on it
+    # (docs/DECISIONS.md:51).
+    from artemis import places
+    warming = threading.Thread(target=places.warm, daemon=True)
+    warming.start()
     done, looked = 0, None
     try:
         while rounds is None or done < rounds:
@@ -1084,6 +1540,21 @@ def service(runner=None, rounds=None, pause=None):
                 # After a pass, the morning report is built again from the records once it is older than its interval (issue 90).
                 from artemis import report
                 report.refresh()
+            # What happened in the projects since the last round goes into their conversations (issue 130); a look that fails is journaled and the service goes on.
+            try:
+                from artemis import feed
+                feed.post()
+            except Exception as error:
+                journal([{"at": stamp(), "kind": "feed_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+            # The snapshot of what GitHub alone holds for the Portfolio and Studio places is read again once it is older than its refresh time, so
+            # no view waits on GitHub (JP, 2026-12-10, docs/DECISIONS.md:51; RFC 5861).
+            try:
+                from artemis import places
+                if places.stale(places.snapshot()):
+                    # In a process of its own, so its reads never slow a view this service serves.
+                    places.refresh_apart()
+            except Exception as error:  # A failed read of GitHub is journaled and the service goes on.
+                journal([{"at": stamp(), "kind": "places_refresh_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
             if looked != last and sessions.RUNNING:
                 # After each look over the repositories, the sessions whose issues are all closed are archived (issue 69).
                 try:
@@ -1095,6 +1566,7 @@ def service(runner=None, rounds=None, pause=None):
     finally:
         screening.set()
         coordinator.OPENER = before
+        warming.join(places.SPEC["warm_seconds"])
         if sessions.RUNNING:
             sessions.RUNNING.close()
             sessions.RUNNING = None
@@ -1149,6 +1621,8 @@ def told(one):
         return f"Artemis answered question {one}, which never reached JP: {answer}"
     except Withdrawn as gone:
         return f"Question {one} was withdrawn before JP answered it ({gone}), so it is not his answer: ask it again if you still need it."
+    except Replied as words:
+        return f"Question {one}: " + REPLIED_NOTE.format(words=words)
 
 
 def through_service(path, fields, timeout=180):
@@ -1298,12 +1772,20 @@ def main(args=None):
         service()
     elif job == "status":
         print(status())
+    elif job == "places":
+        # The snapshot of what GitHub alone holds for the Portfolio and Studio places, read in a process of its own, which the service starts so
+        # its reads never slow a view the service serves (docs/DECISIONS.md:51).
+        from artemis import places
+        places.refresh_quietly()
     elif job == "report":
         # The morning report, built from the records, written to report.md in the data folder and printed for the start of day (issue 90).
         from artemis import report
         report.show()
     elif job == "setup":
         print(setup())
+        # The GitHub sign-in (issue 177) takes its step here, before the folders, as the folders are found by the accounts it links.
+        from artemis import folders
+        print(folders.told(folders.setup()))
     else:
         sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|resume|stop|archive|rename ... | status | report | setup")
 

@@ -172,6 +172,8 @@ class Session:
         self.state, self.steps, self.client, self.asked = "starting", [], None, []
         # The ledger state JP's word or the archive set, "stopped" or "archived", which follow-through keeps and never resumes (issue 3); None while the session is Artemis's to run.
         self.held_as = None
+        # True from JP's answer to this session's question until its next words, which are its response to him (issue 137).
+        self.responding = False
         # Set as the service stops: each waiting call ends naming the restart, and the session's open questions stay open for its resume (issue
         # 208). calls counts the permission callbacks that run now, so the stop waits for them to end before it interrupts the session.
         self.restarting, self.calls = False, 0
@@ -232,6 +234,9 @@ class Session:
 
     def put(self, question, choices, status="open"):
         # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id; its entry is journaled first (issue 160).
+        # A question asked right after JP's message to this session is its response to him, shown under that message (issues 135 and 137); a
+        # question the screen takes first enters with its status (issue 153).
+        producer.post_response(self.id, question)
         one = producer.put_question(self.id, self.name, question, choices, status)
         self.asked.append(one)
         return one
@@ -270,7 +275,13 @@ class Session:
                     status, words = await self.wait(one)
                     if status == RESTARTING:
                         return self.cut(types, [one for _, one in waiting])
-                    answers[text] = f"{words}\n\n(Artemis: {producer_store.FILE_RULING})" if status == "answered" else unanswered(status, words, "question")
+                    if status == producer_store.REPLIED:
+                        # A reply is not his answer and is never filed as a ruling (issue 135): the session responds and asks again.
+                        answers[text] = producer.REPLIED_NOTE.format(words=words)
+                    else:
+                        answers[text] = f"{words}\n\n(Artemis: {producer_store.FILE_RULING})" if status == "answered" else unanswered(status, words, "question")
+                # The session's next words are its response to JP, shown under his message in the conversation (issue 137).
+                self.responding = bool(waiting)
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
                 return types.PermissionResultAllow(updated_input={**data, "answers": answers})
             asking = getattr(context, "title", None) or f"use {tool}"
@@ -288,6 +299,13 @@ class Session:
             status, words = await self.wait(one)
             if status == RESTARTING:
                 return self.cut(types, [one])
+            self.responding = True
+            if status == producer_store.REPLIED:
+                # A reply to a permission request is neither an Allow nor a Deny: the call does not run, and the session responds and asks again (issue 135).
+                reason = producer.REPLIED_NOTE.format(words=words)
+                self.step("denied", reason)
+                self.decided(tool, data, False, "JP", words)
+                return types.PermissionResultDeny(message=reason)
             if status == "answered" and allowed(words):
                 self.step("allowed", words)
                 self.decided(tool, data, True, "JP", words)
@@ -323,6 +341,9 @@ class Session:
                 name = type(block).__name__
                 if name == "TextBlock" and getattr(block, "text", "").strip():
                     self.step("text", block.text)
+                    if self.responding:
+                        self.responding = False
+                        producer.post_response(self.id, block.text)
                 elif name == "ToolUseBlock":
                     self.step("tool", f"{block.name}: {detail(block.name, getattr(block, 'input', {}) or {})}")
         elif kind == "ResultMessage":
@@ -393,10 +414,11 @@ class Session:
                     if producer_store.withdraw(producer.store(), one, f"the session {self.state}", producer.stamp()):
                         producer.journal([{"at": producer.stamp(), "kind": "question withdrawn", "id": one, "session": self.id}])
 
-    async def send(self, text):
-        # Sends JP's or Artemis's message to the session as its next turn.
+    async def send(self, text, by="Artemis"):
+        # Sends a message to the session as its next turn, recording who sent it: "JP" for words he typed in the window, "a session" for
+        # another session's, "Artemis" for its own (follow-through, the turn check, a relayed answer). Only JP's draw as his (the master's review).
         self.state = "working"
-        self.step("message", text)
+        self.step("message", text, by=by)
         await self.client.query(text)
 
     async def stop(self, restarting=False):
@@ -527,7 +549,7 @@ class Sessions:
         producer.journal([{"at": producer.stamp(), "kind": "session resumed" if resume else "session started", "session": session.id, "title": name, "folder": folder}])
         return session.id
 
-    def send(self, session_id, text, timeout=30):
+    def send(self, session_id, text, timeout=30, by="Artemis"):
         # Sends a message to 1 session; False when Artemis runs no session by that id. The message sent, from JP, follow-through or the turn check, is journaled, and so is a send that fails (issue 29).
         # A session no process runs any more, stopped, failed or archived, is not sent to either: its closed program raised, and the window
         # answered 500 (issue 193). The caller resumes it.
@@ -535,11 +557,11 @@ class Sessions:
         if not session or session.client is None or session.state in ("stopped", "failed", "archived") or self.tasks[session_id].done():
             return False
         try:
-            asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
+            asyncio.run_coroutine_threadsafe(session.send(text, by), self.loop).result(timeout)
         except Exception as error:
             producer.journal([{"at": producer.stamp(), "kind": "session_message_failed", "session": session_id, "error": f"{type(error).__name__}: {error}"[:500]}])
             raise
-        producer.journal([{"at": producer.stamp(), "kind": "session message", "session": session_id, "title": session.name, "text": text[:2000]}])
+        producer.journal([{"at": producer.stamp(), "kind": "session message", "session": session_id, "title": session.name, "text": text[:2000], "by": by}])
         return True
 
     def stop(self, session_id, timeout=30, held=False, restarting=False):
@@ -561,6 +583,22 @@ class Sessions:
             session.held_as = "stopped"
             mark(session_id, state="stopped")
         producer.journal([{"at": producer.stamp(), "kind": "session stopped", "session": session_id, "title": session.name, "held": held, **({"restarting": True} if restarting else {})}])
+        return True
+
+    def interrupt(self, session_id, timeout=30):
+        # Stops the turn a session is writing and leaves the session running, to take JP's next message, as Escape does in the assistant's own
+        # command line (Workspace picture, 11; issue 136). False when Artemis runs no session by that id; the stop and a failed one are journaled.
+        session = self.live.get(session_id)
+        if not session or session.client is None:
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(session.client.interrupt(), self.loop).result(timeout)
+        except Exception as error:
+            producer.journal([{"at": producer.stamp(), "kind": "session_stop_failed", "session": session_id, "error": f"interrupt: {type(error).__name__}: {error}"[:500]}])
+            raise
+        session.step("interrupted", "JP stopped this turn in the window")
+        session.state = "idle"
+        producer.journal([{"at": producer.stamp(), "kind": "session interrupted", "session": session_id, "title": session.name}])
         return True
 
     def archive(self, session_id, why, timeout=30):
