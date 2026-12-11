@@ -104,9 +104,12 @@ class GitHubSectionCase(unittest.TestCase):
         self.assertEqual(self.page.locator('input[name="github-owner"]:checked').count(), 3, "every one shows until the user picks")
         self.assertEqual(self.violations(), [])
         self.page.uncheck('input[value="beam-lab"]')
-        self.page.click('[data-github="owners"]')
-        self.page.wait_for_function("() => document.querySelector('#settings-github .github-said') && document.querySelector('#settings-github input[value=\"beam-lab\"]') && !document.querySelector('#settings-github input[value=\"beam-lab\"]').checked")
+        # The service keeps the picks before it answers, so the test reads them once the answer is in, not when the box is unchecked.
+        with self.page.expect_response(lambda answer: answer.url.endswith("/github/owners")) as saved:
+            self.page.click('[data-github="owners"]')
+        self.assertEqual(saved.value.status, 200)
         self.assertEqual(github_account.owners(), ["newcomer", "orrerium-studios"])
+        self.page.wait_for_function("() => { const box = document.querySelector('#settings-github input[value=\"beam-lab\"]'); return box && !box.checked; }")
         self.page.click('[data-github="signout"]')
         self.page.wait_for_selector('[data-github="start"]')
         self.page.wait_for_selector("#github-needed .github-needed")
