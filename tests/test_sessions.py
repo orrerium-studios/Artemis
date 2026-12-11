@@ -602,6 +602,10 @@ class JournalCase(Base):
         # Known bad: a call Artemis let a session run in sign-off mode auto, and JP's Allow or Deny, left no entry that named the call.
         running, one = self.start([("Bash", {"command": "git push -u origin group-7"}, "run git push"), ("Bash", {"command": "rm x"}, None)])
         found, _ = self.open_question()
+        # The question reaches the broker a moment before its journal entry is written, so the entry is waited for.
+        begun = time.monotonic()
+        while not self.entries("session question") and time.monotonic() - begun < 1:
+            time.sleep(0.01)
         self.assertEqual(self.entries("session question")[0]["id"], found["id"])
         producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
         begun = time.monotonic()
