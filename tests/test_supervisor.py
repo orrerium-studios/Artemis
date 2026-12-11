@@ -52,9 +52,9 @@ class Running:
         hit, self.hit = self.hit, None
         return (True, hit) if hit is not None else (False, None)
 
-    def resume(self, entry, why=None):
+    def resume(self, entry, why=None, words=None):
         self.resumed.append(entry["session_id"])
-        self.why = why
+        self.why, self.words = why, words
         self.live[entry["session_id"]] = Live()
 
     def archive(self, session_id, why):
@@ -697,6 +697,25 @@ class AdoptCase(Case):
         self.supervise()
         self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93], [144]])
 
+
+    def test_a_resume_jp_asked_for_runs_first_in_the_pass_and_takes_its_1_place(self):
+        # Issue 193: a session stopped on JP's word resumes on his word, ahead of the groups the pass gives a session, and counts in the same pace.
+        coordinator.write_ledger({"limit": {"value": 4}, "started": [{"session_id": "st", "repo": BEAM, "issues": [92, 93], "title": "Beam: Milestone 9 Group #3", "folder": self.root, "sdk": True, "state": "stopped"}]})
+        self.issues[BEAM] = [grouped(92), grouped(93), issue(144, "in progress", "found", "do")]
+        supervisor.ask_resume("st", "Carry on.")
+        self.cpu = 97
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+        self.assertIn({"repo": BEAM, "session": "st", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.cpu = 40
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.running.words, self.running.why), (["st"], "Carry on.", supervisor.ASKED_WHY))
+        self.assertEqual(self.states()["st"], "running")
+        self.assertEqual(self.adopted, [])
+        self.assertIn({"repo": BEAM, "did": "waiting", "issues": [144], "why": "1 session was resumed or given a group in this pass, the most 1 pass gives"}, done)
+        self.assertEqual(producer.load(supervisor.ASKED, []), [])
+        self.supervise()
+        self.assertEqual([issues for _, issues, _ in self.adopted], [[144]])
 
 class LedgerCase(Case):
     def test_known_bad_a_pass_keeps_a_session_recorded_after_it_read_the_ledger(self):

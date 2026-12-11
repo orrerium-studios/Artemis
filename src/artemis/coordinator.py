@@ -155,15 +155,22 @@ def brief(slug, issues, claim):
     )
 
 
-def worktree(repo, branch, root=None):
-    # Makes the worktree the session works in, in the studio's Worktrees folder as <Repository><Branch> in PascalCase (JP, 2026-12-09,
+def worktrees_folder():
+    # The folder each worktree Artemis makes goes to, new or rebuilt: the one StudioOperations names, from the setting STUDIO_WORKTREES when it
+    # is set, else the first company root's Worktrees folder (StudioPolicy issue 358; issue 186), so no folder name is written here.
+    from studio_jobs import jobs
+    return jobs.new_worktrees_folder()
+
+
+def worktree(repo, branch, place=None):
+    # Makes the worktree the session works in, in the worktrees folder (place, else worktrees_folder()) as <Repository><Branch> in PascalCase (JP, 2026-12-09,
     # StudioPolicy docs/DECISIONS.md; issue 254), on a new branch cut from origin/working (C84), and returns its folder. A branch an earlier
     # start left is used again, where `worktree add -b` refused it on every pass (issue 111): a clean worktree left for it elsewhere is removed,
     # and git refuses one with uncommitted work, which then stays for its owner and fails the start; the branch is cut again from origin/working
     # when it holds no commits of its own and kept as it is when it does.
     from studio_jobs import jobs
     # The worktree made or used again, each leftover worktree removed, or the reason it could not be made, is journaled before the start goes on (issue 29).
-    folder = os.path.join(root or jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
+    folder = os.path.join(place or worktrees_folder(), os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
     base = f"origin/{SPEC['base']}"
     try:
         jobs.git_ok(repo, "fetch", "--quiet", "origin", SPEC["base"])
@@ -188,18 +195,21 @@ def worktree(repo, branch, root=None):
     return folder
 
 
-def rebuild(slug, branch, folder):
-    # Makes again, in its own folder, the worktree of a session whose folder is gone, from its branch on GitHub, so its resume opens in it (issue 156:
-    # a resume in a removed folder failed with WinError 267). Returns None once it is made, or the reason it cannot be, for the item to be blocked on.
-    # A local branch that GitHub's holds is moved up to it; one with commits GitHub lacks is kept as it is, so no commit is lost.
+def rebuild(slug, branch, gone, place=None):
+    # Makes again the worktree of a session whose folder is gone, from its branch on GitHub, so its resume opens in it (issue 156: a resume in a
+    # removed folder failed with WinError 267), under the gone folder's name in the worktrees folder (place, else worktrees_folder(); issue 186);
+    # the session resumes there by its id, which the session program finds from any folder. Returns (the folder made, None), or (None, the reason it cannot
+    # be made) for the item to be blocked on. A local branch that GitHub's holds is moved up to it; one with commits GitHub lacks is kept as it is,
+    # so no commit is lost.
     from studio_jobs import jobs
     if not branch:
-        return f"its folder {folder} is gone and its ledger entry names no branch"
+        return None, f"its folder {gone} is gone and its ledger entry names no branch"
+    folder = os.path.join(place or worktrees_folder(), os.path.basename(os.path.normpath(gone)))
     try:
         repo = repository_of(slug)
         code, _ = jobs.git(repo, "ls-remote", "--exit-code", "--heads", "origin", branch)
         if code == 2:
-            return f"its folder {folder} is gone and its branch {branch} is not on GitHub"
+            return None, f"its folder {gone} is gone and its branch {branch} is not on GitHub"
         if code:
             raise RuntimeError(f"git ls-remote exited {code}")
         remote = f"refs/remotes/origin/{branch}"
@@ -213,9 +223,9 @@ def rebuild(slug, branch, folder):
             jobs.git_ok(repo, "worktree", "add", folder, branch)
     except Exception as error:
         producer.journal([{"at": producer.stamp(), "kind": "worktree_add_failed", "repo": slug, "branch": branch, "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
-        return f"its folder {folder} is gone and could not be made again from {branch}: {type(error).__name__}: {error}"[:500]
+        return None, f"its folder {gone} is gone and could not be made again at {folder} from {branch}: {type(error).__name__}: {error}"[:500]
     producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": slug, "branch": branch, "folder": folder, "rebuilt": True}])
-    return None
+    return folder, None
 
 
 def listed_worktrees(repo):

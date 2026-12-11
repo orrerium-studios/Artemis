@@ -356,7 +356,7 @@ class Sessions:
         hit, self.limited = self.limited, None
         return (True, hit["reset"]) if hit else (False, None)
 
-    def resume(self, entry, why="the PC or its service restarted"):
+    def resume(self, entry, why="the PC or its service restarted", words=None):
         # Resumes 1 session the ledger records, under its own id, in its own folder, saying why: a restart that ended its program (T2), a stop or
         # failure, or the close of an issue that blocked it (issue 107: every resume said "restarted", which hid the real cause).
         # A session whose issues are all closed is archived, never resumed, and one whose folder is gone resumes in the worktree made again from its
@@ -372,11 +372,15 @@ class Sessions:
             return None
         if not os.path.isdir(entry["folder"]):
             from artemis import coordinator, supervisor
-            reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
+            made, reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
             if reason:
                 supervisor.block(entry, self, reason)
                 return None
-        prompt = (
+            # The worktree is made again in the worktrees folder (issue 186), so the ledger records the folder the session now runs in.
+            entry["folder"] = made
+            mark(entry["session_id"], folder=made)
+        # JP's words, when a resume on his word carries them, are the session's next turn as he wrote them (issue 193).
+        prompt = words or (
             f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
             f"{named} of {entry['repo']} until its pull request merges or it is blocked."
         )
@@ -414,8 +418,10 @@ class Sessions:
 
     def send(self, session_id, text, timeout=30):
         # Sends a message to 1 session; False when Artemis runs no session by that id. The message sent, from JP, follow-through or the turn check, is journaled, and so is a send that fails (issue 29).
+        # A session no process runs any more, stopped, failed or archived, is not sent to either: its closed program raised, and the window
+        # answered 500 (issue 193). The caller resumes it.
         session = self.live.get(session_id)
-        if not session or session.client is None:
+        if not session or session.client is None or session.state in ("stopped", "failed", "archived") or self.tasks[session_id].done():
             return False
         try:
             asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
@@ -508,6 +514,15 @@ class Sessions:
             self.archive(session.id, f"issues {', '.join('#' + str(n) for n in session.issues)} of {session.slug} are closed")
             done.append(session.id)
         return done
+
+
+def stopped_views(live):
+    # The sessions the ledger holds stopped that no process of Artemis's runs, as the window shows a session, so one stopped before a restart of
+    # the service still has its Resume (issue 193).
+    from artemis import coordinator
+    return [{"id": entry["session_id"], "name": entry.get("title") or entry["session_id"], "slug": entry.get("repo"), "issues": entry.get("issues") or [], "folder": entry.get("folder") or "",
+             "state": "stopped", "processes": [], "steps": []}
+            for entry in coordinator.read_ledger()["started"] if entry.get("sdk") and entry.get("state") == "stopped" and entry.get("session_id") not in live]
 
 
 def mark(session_id, **fields):

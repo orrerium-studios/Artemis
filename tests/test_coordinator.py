@@ -500,6 +500,7 @@ class WorktreeCase(unittest.TestCase):
         self.git(seed, "push", "--quiet", "origin", f"HEAD:{self.base}")
         self.git(self.root, "clone", "--quiet", "--branch", self.base, origin, self.repo)
         self.seed = seed
+        self.trees = os.path.join(self.root, "Worktrees")
 
     def git(self, folder, *args):
         done = subprocess.run(["git", "-C", folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args], capture_output=True, text=True)
@@ -527,14 +528,14 @@ class WorktreeCase(unittest.TestCase):
         return folder, made
 
     def test_a_new_branch_is_cut_from_the_base(self):
-        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
-        self.assertEqual(folder, os.path.join(self.root, "Worktrees", "RepoGroup2"))
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
+        self.assertEqual(folder, os.path.join(self.trees, "RepoGroup2"))
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), self.git(self.repo, "rev-parse", f"origin/{self.base}"))
 
     def test_a_branch_left_with_no_commits_of_its_own_is_cut_again_from_the_base(self):
         old, _ = self.leftover()
         tip = self.advance_origin()
-        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
         self.assertFalse(os.path.exists(old))
         self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), tip)
@@ -544,27 +545,27 @@ class WorktreeCase(unittest.TestCase):
     def test_a_branch_left_with_a_commit_of_its_own_keeps_it(self):
         old, made = self.leftover("work")
         self.advance_origin()
-        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
         self.assertFalse(os.path.exists(old))
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
 
     def test_a_branch_already_at_the_folder_is_used_as_it_is(self):
-        first = coordinator.worktree(self.repo, "group-2", root=self.root)
-        self.assertEqual(coordinator.worktree(self.repo, "group-2", root=self.root), first)
+        first = coordinator.worktree(self.repo, "group-2", place=self.trees)
+        self.assertEqual(coordinator.worktree(self.repo, "group-2", place=self.trees), first)
 
     def test_known_bad_a_leftover_worktree_with_uncommitted_work_fails_the_start_and_stays(self):
         old, _ = self.leftover()
         with open(os.path.join(old, "unsaved.txt"), "w", encoding="utf-8") as handle:
             handle.write("not committed")
         with self.assertRaises(RuntimeError):
-            coordinator.worktree(self.repo, "group-2", root=self.root)
+            coordinator.worktree(self.repo, "group-2", place=self.trees)
         self.assertTrue(os.path.isfile(os.path.join(old, "unsaved.txt")))
         self.assertEqual(producer.journal_tail(1)[0]["kind"], "worktree_add_failed")
 
     # Issue 156: a resume in a worktree that was removed failed with WinError 267; the worktree is made again from its branch on GitHub.
     def removed(self, branch):
         # A worktree a start made, its work pushed to GitHub, then its folder deleted, as a cleanup or JP's hand leaves it.
-        folder = coordinator.worktree(self.repo, branch, root=self.root)
+        folder = coordinator.worktree(self.repo, branch, place=self.trees)
         made = self.commit(folder, "work")
         self.git(folder, "push", "--quiet", "origin", f"HEAD:{branch}")
         shutil.rmtree(folder, onerror=lambda go, path, _: (os.chmod(path, stat.S_IWRITE), go(path)))
@@ -578,7 +579,7 @@ class WorktreeCase(unittest.TestCase):
         self.git(self.seed, "checkout", "--quiet", "-b", "group-3", "FETCH_HEAD")
         later = self.commit(self.seed, "pushed later")
         self.git(self.seed, "push", "--quiet", "origin", "HEAD:group-3")
-        self.assertIsNone(coordinator.rebuild("o/Repo", "group-3", folder))
+        self.assertEqual(coordinator.rebuild("o/Repo", "group-3", folder, place=self.trees), (folder, None))
         self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-3")
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), later)
         self.assertTrue(producer.journal_tail(1)[0]["rebuilt"])
@@ -587,16 +588,45 @@ class WorktreeCase(unittest.TestCase):
         folder, made = self.removed("group-4")
         self.git(self.repo, "worktree", "prune")
         self.git(self.repo, "branch", "--quiet", "-D", "group-4")
-        self.assertIsNone(coordinator.rebuild("o/Repo", "group-4", folder))
+        self.assertEqual(coordinator.rebuild("o/Repo", "group-4", folder, place=self.trees), (folder, None))
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
         self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "group-4@{upstream}"), "origin/group-4")
 
     def test_known_bad_a_removed_worktree_whose_branch_is_not_on_github_is_not_made(self):
         folder, _ = self.removed("group-5")
         self.git(self.seed, "push", "--quiet", "origin", "--delete", "group-5")
-        reason = coordinator.rebuild("o/Repo", "group-5", folder)
+        made, reason = coordinator.rebuild("o/Repo", "group-5", folder, place=self.trees)
+        self.assertIsNone(made)
         self.assertEqual(reason, f"its folder {folder} is gone and its branch group-5 is not on GitHub")
         self.assertFalse(os.path.exists(folder))
+
+    # Issue 186: each worktree Artemis makes, new or rebuilt, goes to the folder the setting STUDIO_WORKTREES names, through StudioOperations.
+    def setting(self, folder):
+        # The setting as the machine holds it: set to folder, or not set when folder is None.
+        held = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(held)))
+        os.environ.pop("STUDIO_WORKTREES", None)
+        if folder:
+            os.environ["STUDIO_WORKTREES"] = folder
+
+    def test_with_the_setting_unset_worktrees_go_to_the_first_company_roots_worktrees_folder(self):
+        from studio_jobs import jobs
+        self.setting(None)
+        self.assertEqual(coordinator.worktrees_folder(), os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees"))
+
+    def test_with_the_setting_set_a_new_worktree_goes_to_the_folder_it_names(self):
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder = coordinator.worktree(self.repo, "group-2")
+        self.assertEqual(folder, os.path.join(self.root, "DevDrive", "RepoGroup2"))
+        self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
+
+    def test_with_the_setting_set_a_worktree_gone_from_the_old_folder_is_made_again_in_the_folder_it_names(self):
+        old, made = self.removed("group-3")
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder, reason = coordinator.rebuild("o/Repo", "group-3", old)
+        self.assertEqual((folder, reason), (os.path.join(self.root, "DevDrive", "RepoGroup3"), None))
+        self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
+        self.assertFalse(os.path.exists(old))
 
 
 if __name__ == "__main__":
