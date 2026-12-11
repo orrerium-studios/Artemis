@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 import urllib.parse
 import urllib.request
 
@@ -911,15 +912,24 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".part")], [])
 
     def test_a_write_the_swap_keeps_refusing_raises_after_its_bounded_time_and_leaves_no_part_file(self):
+        # Issue 198: the bound is read on a clock the test drives, since under the load of a full run Windows woke a sleep of 0.25 s up to 2.86 s
+        # late, and a bound on the wall clock failed with no change to the code. The swap is still refused by a real reader holding the file open.
         path = os.path.join(self.root, "coordinator.json")
         producer.write_atomic(path, "old\n")
-        with open(path, encoding="utf-8"):
-            began = time.monotonic()
+        now, slept = [0.0], []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+        with open(path, encoding="utf-8"), unittest.mock.patch.object(producer, "time", clock):
             with self.assertRaises(PermissionError):
                 producer.write_atomic(path, "new\n")
-            spent = time.monotonic() - began
-        self.assertGreaterEqual(spent, producer.SWAP_RETRY[0])
-        self.assertLess(spent, producer.SWAP_RETRY[0] + 2)
+        limit, wait = producer.SWAP_RETRY
+        # It retries the swap through its whole bound and gives up at the first refusal once the bound has passed.
+        self.assertEqual(slept, [wait] * round(limit / wait))
+        self.assertEqual(now[0], limit)
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "old\n")
         self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".part")], [])
