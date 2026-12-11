@@ -23,8 +23,9 @@ ADDED = ("ruling", "source", "session", "overturned")
 SCREENING, CHECKING = "screening", "checking"
 PENDING = ("open", SCREENING, CHECKING)
 MAX_CHOICES = 4
-# The store files whose questions table this process has given the ruling column.
-MIGRATED = set()
+# The store files this process has set up: WAL mode, the tables and the ruling column. A later Store of a file in it opens no connection for
+# the setup, which took a second connection on every call and slept 0.1 seconds on each lock it met, in the path of a session's question to JP (issue 147).
+READY = set()
 # The choices of a permission request a session Artemis runs puts to JP, which is not a ruling.
 PERMISSION = ["Allow", "Deny"]
 # The note that goes with each answer JP gives a session, so the session files it as a ruling where C121 puts it (issue 75).
@@ -39,25 +40,27 @@ class Store:
     # Each call opens the file, does its work in 1 transaction and closes it, so the service, a session's hook and a command can all use it at once.
     def __init__(self, path):
         self.path = path
+        if path in READY and os.path.exists(path):
+            return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # Another program opening the file at the same moment holds it briefly; the setup tries again every 100 milliseconds for up to 15 seconds (SQLite, "database is locked", SQLITE_BUSY).
         for attempt in range(150):
             db = self.open()
             try:
                 db.execute("pragma journal_mode = wal")
-                db.executescript(SCHEMA)
+                # The tables in 1 transaction, so a new file is flushed to disk once and not once per table (issue 147).
+                db.executescript(f"begin;\n{SCHEMA}\ncommit;")
                 # The columns a store made before them lacks: the decision log row that files JP's answer as a ruling (issue 75), and the ruling
-                # or standard Artemis answered a session from, the session's id and JP's words overturning that answer (issue 153). Checked once
-                # per file in a process, and another program adding one first is no fault.
-                if path not in MIGRATED:
-                    have = [row[1] for row in db.execute("pragma table_info(questions)")]
-                    for column in [one for one in ADDED if one not in have]:
-                        try:
-                            db.execute(f"alter table questions add column {column} text")
-                        except sqlite3.OperationalError as error:
-                            if "duplicate column" not in str(error):
-                                raise
-                MIGRATED.add(path)
+                # or standard Artemis answered a session from, the session's id and JP's words overturning that answer (issue 153). Another
+                # program adding one first is no fault.
+                have = [row[1] for row in db.execute("pragma table_info(questions)")]
+                for column in [one for one in ADDED if one not in have]:
+                    try:
+                        db.execute(f"alter table questions add column {column} text")
+                    except sqlite3.OperationalError as error:
+                        if "duplicate column" not in str(error):
+                            raise
+                READY.add(path)
                 return
             except sqlite3.OperationalError as error:
                 if "locked" not in str(error) or attempt == 149:

@@ -4,6 +4,7 @@
 # back to that session (human-in-the-loop approval through the permission callback; orchestrator-workers, "Building effective agents").
 # The sessions run in 1 event loop on a thread of their own, so the service's page and its passes go on while a session waits for JP.
 import asyncio
+import concurrent.futures
 import datetime
 import json
 import os
@@ -234,6 +235,11 @@ class Sessions:
     # Every working session Artemis runs, in 1 event loop on a thread of its own.
     def __init__(self, client_factory=None):
         self.loop = asyncio.new_event_loop()
+        # The thread that checks a question or a request against the rulings and the standards starts with the loop and waits idle, so no request waits for Windows to start
+        # a thread: on 2026-12-10 that start took 1.215 seconds of a question's way to JP's window (issue 147).
+        pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="artemis-sessions-check")
+        pool.submit(lambda: None).result()
+        self.loop.set_default_executor(pool)
         self.live, self.tasks, self.factory = {}, {}, client_factory
         self.limited = None
         # The check of each ended turn; the service sets it, and a test leaves it unset.
