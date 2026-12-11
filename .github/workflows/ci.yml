@@ -82,7 +82,7 @@ jobs:
           zizmor --offline .github
       - name: Structure
         run: python scripts/verify_structure.py
-      # Artemis's tests need Python 3.13 with studio-jobs, which it reads the studio's settings and the routine's helpers from, Playwright for the page and the window, and the built window app.
+      # Artemis's tests need Python 3.13 with studio-jobs, which it reads the studio's settings and the routine's helpers from, Playwright for the page and the window, setuptools for the install test's build of the wheel with no package index (issue 199), and the built window app.
       # The runner keeps its packages between runs, and pip keeps an installed studio-jobs whose version matches the pinned commit's even when
       # its code differs (issue 186: 2 commits both 1.28.0), so studio-jobs is installed again from the pinned commit on every run.
       - name: Install studio-jobs, artemis and the test tools
@@ -93,7 +93,7 @@ jobs:
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
           STUDIO_JOBS="studio-jobs @ git+https://github.com/orrerium-studios/StudioOperations@bc166714d7e1107cb7e186882b0676733f48430e"
-          python -m pip install --disable-pip-version-check "$STUDIO_JOBS" playwright==1.65.2 axe-playwright-python==0.1.9
+          python -m pip install --disable-pip-version-check "$STUDIO_JOBS" playwright==1.65.2 axe-playwright-python==0.1.9 setuptools==84.0.0
           python -m pip install --disable-pip-version-check --force-reinstall --no-deps "$STUDIO_JOBS"
           python -m pip install --disable-pip-version-check --no-deps .
           python -m pip install --disable-pip-version-check --quiet -c install/meaning-constraints.txt fastembed==0.9.1
@@ -104,6 +104,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
       # studio_jobs, which the tests import, loads git_check, names and studioissues from the studio hooks folder the global git config names, as StudioOperations' ci sets it on its runner. The folder holds no hook script that git runs.
+      # The setting goes into a global config file of this job in $RUNNER_TEMP, which the Tests step names with GIT_CONFIG_GLOBAL, never into the runner account's own: a self-hosted runner keeps that config for every later job, and the pool runners share 1 account (GitHub Docs, "Security hardening for GitHub Actions", "Hardening for self-hosted runners"; issue 218).
       - name: The studio hooks folder for the tests
         shell: bash
         env:
@@ -114,6 +115,9 @@ jobs:
           rm -rf "$RUNNER_TEMP/StudioPolicy"
           git clone --quiet --depth 1 --branch working https://github.com/orrerium-studios/StudioPolicy.git "$RUNNER_TEMP/StudioPolicy"
           cp "$RUNNER_TEMP/StudioPolicy/hooks/tool.example.json" "$RUNNER_TEMP/StudioPolicy/hooks/tool.json"
-          git config --global core.hooksPath "$(cygpath -m "$RUNNER_TEMP/StudioPolicy/git-hooks")"
+          rm -f "$RUNNER_TEMP/gitconfig"
+          git config --file "$RUNNER_TEMP/gitconfig" core.hooksPath "$(cygpath -m "$RUNNER_TEMP/StudioPolicy/git-hooks")"
       - name: Tests
+        env:
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/gitconfig
         run: python -I scripts/run_tests.py

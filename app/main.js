@@ -24,6 +24,10 @@ function atSignIn() {
 // A test's run of the real program puts its window off the screen, out of the taskbar and the tray, never takes the focus and raises no
 // notification, so the tests the studio's sessions run never show a window on JP's screen; Windows still counts the window as shown.
 const OFFSCREEN = process.env.ARTEMIS_TEST_WINDOW === "offscreen";
+// A test's run also writes each step of its start, with the time, to its output, so a start that stalls shows the step it stalled after (issue 187).
+const step = OFFSCREEN ? name => console.error(`[artemis ${new Date().toISOString()}] ${name}`) : () => {};
+step("main script runs");
+
 // How often the app looks for a newer installed version of itself, in milliseconds (issue 131).
 const UPDATE = Number(process.env.ARTEMIS_UPDATE_MS) || 5000;
 
@@ -68,8 +72,10 @@ function firstRun() {
 
 // 1 window per sign-in: a second start brings the first to the front and ends.
 if (!app.requestSingleInstanceLock()) {
+  step("another start holds the lock; this one ends");
   app.quit();
 } else {
+  step("holds the 1-window lock");
   app.on("second-instance", show);
   app.whenReady().then(start);
 }
@@ -160,6 +166,7 @@ async function load() {
 }
 
 async function start() {
+  step("ready");
   app.setAppUserModelId("OrreriumStudios.AssociateProducer");
   firstRun();
   // The page asks for no camera, microphone, location or notification, so every such request is refused.
@@ -170,6 +177,7 @@ async function start() {
     ...(OFFSCREEN ? { x: -32000, y: -32000, skipTaskbar: true } : {}),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, "preload.js") },
   });
+  step("window made");
   if (OFFSCREEN && !hidden) window.showInactive();
   window.setMenu(null);
   // The window shows the service's page and its own offline page and nothing else: a link elsewhere opens in the browser, and no page opens a window.
