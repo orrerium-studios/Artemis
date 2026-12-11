@@ -355,8 +355,16 @@ def distribution_lines(moment, repos, rate=None):
     return distribution.lines(plans, today, rates)
 
 
+def finance_lines(moment, repos):
+    # The finance domain's state: each recent day whose spend on Artemis's runs is above the median of the 7 days before it, with its runs and
+    # their causes (issue 77).
+    from artemis import finance
+    runs = producer.store().runs(SPEC["runs_read"])
+    return finance.lines(finance.high_days(runs, moment.date(), producer.file("runs")))
+
+
 # The lines of a domain's own state beside its register lines, by domain (issues 76, 77 and 92).
-DOMAIN_LINES = {"AI policy": evaluation_lines, "marketing and distribution": distribution_lines}
+DOMAIN_LINES = {"AI policy": evaluation_lines, "finance": finance_lines, "marketing and distribution": distribution_lines}
 
 
 def domain(name, moment, repos):
