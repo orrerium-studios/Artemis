@@ -104,7 +104,8 @@ def read_repository(slug, reader=None, lister=None):
     found = (lister or supervisor.open_issues)(slug)
     pulls = ask("pr", "list", "--repo", slug, "--state", "open", "--limit", "50", "--json", "number,title,isDraft,url")
     ran = ask("run", "list", "--repo", slug, "--branch", report.BASE, "--workflow", SPEC["checks_workflow"], "--limit", "1", "--json", "conclusion,status,workflowName")
-    released = ask("release", "list", "--repo", slug, "--limit", "1", "--json", "tagName,publishedAt")
+    # A prerelease, such as the `working-build` the deploy installs from, is not a release of the project.
+    released = ask("release", "list", "--repo", slug, "--exclude-pre-releases", "--limit", "1", "--json", "tagName,publishedAt")
     return {"issues": None if found is None else [{"number": one["number"], "title": one["title"], "labels": sorted(supervisor.labels(one))} for one in found],
             "pulls": pulls if isinstance(pulls, list) else None, "check": ran[0] if isinstance(ran, list) and ran else None,
             "release": released[0] if isinstance(released, list) and released else None}

@@ -368,6 +368,11 @@ class PageCase(unittest.TestCase):
     def test_known_bad_portfolio_and_studio_open_from_the_snapshot_with_no_github_call(self):
         # JP, 2026-12-10, docs/DECISIONS.md:51. Known bad: until issue 140 the Company view read GitHub for every repository while it opened, 29
         # seconds on JP's records. Each place opens from the snapshot and the local checkouts, and the test fails on any GitHub call while it opens.
+        # A project with no repository on GitHub, which no read will ever give: its card says so, never "not read yet".
+        from artemis import workspace
+        self.catalog.append({"name": "Notes", "folder": "C:/o/Tools/Notes", "active": False})
+        slug_of = workspace.slug_of
+        self.patch(workspace, "slug_of", lambda folder: None if folder and folder.endswith("Notes") else slug_of(folder))
         self.github.clear()
         started = time.monotonic()
         self.place("portfolio")
@@ -377,7 +382,9 @@ class PageCase(unittest.TestCase):
         for words in ("Game", "In progress: #15 A crash", "2 issues wait for your decision"):
             self.assertIn(words, beam)
         # The studio's repositories are not in his portfolio (docs/DECISIONS.md:46), and a parked project is under Inactive.
-        self.assertEqual(self.page.locator("#main .pcard[data-project]").evaluate_all("cards => cards.map(c => c.dataset.project)"), ["Beam", "SlowLight"])
+        self.assertEqual(self.page.locator("#main .pcard[data-project]").evaluate_all("cards => cards.map(c => c.dataset.project)"), ["Beam", "SlowLight", "Notes"])
+        self.assertIn("No repository on GitHub", self.page.inner_text("#main .pcard[data-project='Notes']"))
+        self.assertNotIn("not read yet", self.page.inner_text("#main .pcard[data-project='Notes']"))
         self.assertIn("GitHub read at", self.page.inner_text("#main .read-at"))
         # The master chat panel sits collapsed on the right with the count of the questions waiting (docs/DECISIONS.md:49).
         self.assertIn("slim", self.page.get_attribute("#panel", "class"))

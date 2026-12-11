@@ -716,16 +716,18 @@ function showProject(name) {
 
 const readAt = at => '<p class="read-at">' + (at ? "GitHub read at " + clock(at) + ". It is read again in the background." : "GitHub is being read for the first time; this page fills in when it is.") + "</p>";
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+// What a fact says while GitHub has not given it: not read yet, or never, for a project with no repository on GitHub.
+const unread = p => p.slug ? "GitHub not read yet" : "No repository on GitHub";
 
 // A card's facts: JP picks 4 of them with Customize cards (docs/WINDOW.md, Made to be arranged).
 const FACTS = {
   state: ["State", p => dot(p.active ? (p.working ? "running" : "idle") : "idle") + " " + (p.active ? (p.working || (p.progress && p.progress.length) ? "Active" : "Active, nothing in progress") : "Parked")],
-  progress: ["Group in progress", p => p.progress == null ? "GitHub not read yet" : p.progress.length ? plain("In progress: #" + p.progress[0].number + " " + p.progress[0].title) : "Nothing in progress"],
+  progress: ["Group in progress", p => p.progress == null ? unread(p) : p.progress.length ? plain("In progress: #" + p.progress[0].number + " " + p.progress[0].title) : "Nothing in progress"],
   sessions: ["Sessions", p => p.working + p.blocked ? plural(p.working + p.blocked, "session", "sessions") + ": " + p.working + " working, " + p.blocked + " blocked" : "No session running"],
-  decisions: ["Waiting for your decision", p => p.decisions == null ? "GitHub not read yet" : p.decisions ? plural(p.decisions, "issue waits", "issues wait") + " for your decision" : "Nothing waits for your decision"],
+  decisions: ["Waiting for your decision", p => p.decisions == null ? unread(p) : p.decisions ? plural(p.decisions, "issue waits", "issues wait") + " for your decision" : "Nothing waits for your decision"],
   merged: ["Last merge", p => p.merged ? plain("Last merge " + ago(p.merged.at)) : "No merge in the checkout on this PC"],
-  pulls: ["Open pull requests", p => p.pulls == null ? "GitHub not read yet" : plural(p.pulls.length, "open pull request", "open pull requests")],
-  ready: ["Ready issues", p => p.ready == null ? "GitHub not read yet" : plural(p.ready, "issue", "issues") + " Ready"],
+  pulls: ["Open pull requests", p => p.pulls == null ? unread(p) : plural(p.pulls.length, "open pull request", "open pull requests")],
+  ready: ["Ready issues", p => p.ready == null ? unread(p) : plural(p.ready, "issue", "issues") + " Ready"],
   check: ["Checks", p => p.check ? "Checks " + ({ success: "pass", failure: "fail" }[p.check.conclusion] || plain(p.check.status || "")) + " on working" : "No checks run on working"],
 };
 const inFocusCard = p => p.active && (p.working + p.blocked > 0 || layout.focus.includes(p.name));
@@ -805,14 +807,14 @@ async function drawProject(name, place) {
   const p = await reply.json();
   const focused = layout.focus.includes(p.name);
   const fact = (label, value, detail) => '<div class="fact"><dt>' + label + "</dt><dd><span>" + value + '</span><span class="fs">' + (detail || "") + "</span></dd></div>";
-  const pulls = p.pulls == null ? "GitHub not read yet" : p.pulls.length ? "<ul>" + p.pulls.slice(0, 5).map(one => '<li><a href="' + plain(one.url) + '" target="_blank" rel="noopener">' + plain(one.title) + "</a>" + (one.isDraft ? ' <span class="note">draft</span>' : "") + "</li>").join("") + "</ul>" : "None open";
+  const pulls = p.pulls == null ? unread(p) : p.pulls.length ? "<ul>" + p.pulls.slice(0, 5).map(one => '<li><a href="' + plain(one.url) + '" target="_blank" rel="noopener">' + plain(one.title) + "</a>" + (one.isDraft ? ' <span class="note">draft</span>' : "") + "</li>").join("") + "</ul>" : "None open";
   const body = '<div class="page-head"><h1>' + plain(p.name) + "</h1>" + (p.type ? '<span class="chip">' + plain(p.type) + "</span>" : "") + '<span class="chip">' + dot(p.working ? "running" : "idle") + " " + (p.active ? "Active" : "Parked") + "</span>" +
     '<span class="grow"></span>' + (place === "portfolio" ? '<button type="button" id="focus-toggle" aria-pressed="' + focused + '">' + icon("pin", 16) + (focused ? " Focused" : " Focus") + "</button>" : "") +
     '<button type="button" class="subtle icon-button" id="project-more" aria-haspopup="menu" aria-label="More actions" title="More actions">' + icon("more", 20) + "</button></div>" + readAt(p.read_at) +
     '<dl class="facts">' +
-    fact("In progress", p.progress == null ? "GitHub not read yet" : p.progress.length ? p.progress.map(one => plain("#" + one.number + " " + one.title)).join("<br>") : "No group in progress") +
-    fact("Ready", p.ready == null ? "GitHub not read yet" : plural(p.ready, "issue", "issues") + " decided \"do\" wait to start") +
-    fact("Waiting for your decision", p.decisions == null ? "GitHub not read yet" : p.decisions ? plural(p.decisions, "issue is", "issues are") + " assigned to you" : "Nothing waits for you", p.slug ? '<a href="https://github.com/' + plain(p.slug) + '/issues" target="_blank" rel="noopener">Its issues on GitHub &#x2197;</a>' : "") +
+    fact("In progress", p.progress == null ? unread(p) : p.progress.length ? p.progress.map(one => plain("#" + one.number + " " + one.title)).join("<br>") : "No group in progress") +
+    fact("Ready", p.ready == null ? unread(p) : plural(p.ready, "issue", "issues") + " decided \"do\" wait to start") +
+    fact("Waiting for your decision", p.decisions == null ? unread(p) : p.decisions ? plural(p.decisions, "issue is", "issues are") + " assigned to you" : "Nothing waits for you", p.slug ? '<a href="https://github.com/' + plain(p.slug) + '/issues" target="_blank" rel="noopener">Its issues on GitHub &#x2197;</a>' : "") +
     fact("Sessions", p.sessions ? plural(p.sessions, "session", "sessions") + ": " + p.working + " working, " + p.blocked + " blocked, " + (p.sessions - p.working - p.blocked) + " finished" : "No session", p.sessions ? '<button type="button" class="linkish" id="to-sessions">Open in Conversations &#x2197;</button>' : "") +
     fact("Open pull requests", pulls) +
     fact("Last merge", p.merged ? plain(p.merged.title) : "No merge in the checkout on this PC", p.merged ? plain(ago(p.merged.at)) + ", from the checkout on this PC" : "") +
