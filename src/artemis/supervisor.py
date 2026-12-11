@@ -1,8 +1,11 @@
 # Artemis's supervisor (docs/PLAN.md, part 2; issue 88): every pass it looks at every active project, Beam first, resumes each session of its own
-# that a restart ended, and starts the Ready work of each repository with no group in progress, defects first, while the number of sessions running
-# is under its adaptive limit. The limit follows additive increase and multiplicative decrease (TCP congestion control; JP, 2026-12-10,
-# docs/DECISIONS.md, "Limit on sessions adaptive"): 1 more while Ready work waits and the plan's usage limit and the PC have room, half as many when
-# either runs short. It keeps the PC awake while a session runs (docs/DECISIONS.md, 2026-12-10) and records each action in the journal (issue 29).
+# that a restart ended, and starts the Ready work of each repository with no group in progress, defects first, while the PC has room. No count
+# of sessions is the limit (StudioPolicy docs/DECISIONS.md:239; issue 245): a session starts or resumes only while the processors' average over
+# the last cpu_average_seconds is under cpu_target and the memory in use is under memory_load_max, and not until the average has had time to
+# show the session started before it (admission control on measured load; Google SRE, "Handling Overload"). What is held is not refused: it
+# waits where it is recorded, on GitHub, in the ledger or in the queue, and each pass takes it up again in the same order, defects first. The
+# plan's usage limit holds every start until its reset. It keeps the PC awake while a session runs (docs/DECISIONS.md, 2026-12-10) and
+# records each action in the journal (issue 29).
 import ctypes
 import datetime
 import json
@@ -12,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from artemis import coordinator, producer
+from artemis import coordinator, load, producer
 
 SPEC = producer.AUDIT["supervisor"]
 NO_WINDOW = producer.NO_WINDOW
@@ -192,13 +195,12 @@ def ask_not_started(slug, number, title, why):
     return one
 
 
-def no_room(limit, busy):
-    # Why no session may start now, as (what was done, why): the plan's usage limit holds every start, or the adaptive limit is reached; None when 1 may.
+def no_room(limit, gate):
+    # Why no session may start now, as (what was done, why): the plan's usage limit holds every start, or the PC has no room; None when 1 may.
     if limit.get("hold_until"):
         return "held", f"the plan's usage limit holds every start until {limit['hold_until']}"
-    if busy >= int(limit.get("value") or SPEC["start_limit"]):
-        return "waiting", f"{busy} sessions run and the limit is {limit.get('value')}"
-    return None
+    why = gate()
+    return ("held", why) if why else None
 
 
 def memory_load():
@@ -213,24 +215,34 @@ def memory_load():
 
 
 def cpu_load(seconds=1.0):
-    # The share of the processors in use over 1 second, in percent, from 2 readings of Windows' system times (GetSystemTimes, whose kernel time
-    # holds the idle time); 0 when it cannot be read (issue 163).
-    import time
-    from ctypes import wintypes
+    # The share of the processors in use over the last cpu_average_seconds, in percent, from the readings load.py keeps (issues 163 and 245).
+    return load.cpu_load(seconds)
 
-    def times():
-        idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-        if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
-            raise OSError("GetSystemTimes failed")
-        return [one.dwHighDateTime << 32 | one.dwLowDateTime for one in (idle, kernel, user)]
-    try:
-        first = times()
-        time.sleep(seconds)
-        idle, kernel, user = [later - earlier for later, earlier in zip(times(), first)]
-    except (AttributeError, OSError):
-        return 0
-    total = kernel + user
-    return round(100 * (total - idle) / total) if total > 0 else 0
+
+# Issue 245: on 2026-12-11 from 03:00 to 08:10 the processors measured 96.3% to 100% while Artemis ran as many sessions as its count allowed.
+# Every start and resume now passes 1 gate. SETTLE holds when the last session started or resumed, by CLOCK: the average needs
+# cpu_average_seconds to show that session's load, so nothing more starts until then, and 1 measurement never starts more than 1 session.
+SETTLE = {"at": None}
+CLOCK = time.monotonic
+
+
+def mark():
+    # Records that a session started or resumed now.
+    SETTLE["at"] = CLOCK()
+
+
+def busy(cpu=None, memory=None, measured=None):
+    # Why the PC has no room for 1 more session now, or None, with the processors' load when it was measured for it.
+    short = (memory or memory_load)()
+    if short >= SPEC["memory_load_max"]:
+        return f"the PC's memory is {short}% in use, at or over {SPEC['memory_load_max']}%", measured
+    since = None if SETTLE["at"] is None else CLOCK() - SETTLE["at"]
+    if since is not None and 0 <= since < SPEC["cpu_average_seconds"]:
+        return f"a session started or resumed {int(since)} seconds ago, and the processors' average over {SPEC['cpu_average_seconds']} seconds does not show its load yet", measured
+    measured = (cpu or cpu_load)() if measured is None else measured
+    if measured >= SPEC["cpu_target"]:
+        return f"the PC's processors are {measured}% in use, at or over {SPEC['cpu_target']}%", measured
+    return None, measured
 
 
 # Whether the last pass held the PC awake, so the journal records each change and not each pass (issue 29); None before the first pass.
@@ -249,16 +261,6 @@ def keep_awake(on):
     if on != AWAKE:
         AWAKE = on
         producer.journal([{"at": producer.stamp(), "kind": "keep awake", "on": on}])
-
-
-def adapt(limit, short, waited, most):
-    # 1 step of additive increase and multiplicative decrease: half as many sessions when the plan's usage limit or the PC ran short, 1 more when Ready work waited for a free place, never under 1 or over the number of repositories.
-    value = int(limit.get("value") or SPEC["start_limit"])
-    if short:
-        value = max(1, value // 2)
-    elif waited:
-        value = min(most, value + 1)
-    return {"value": value, "changed": stamp(), "why": short or ("Ready work waited" if waited else limit.get("why", ""))}
 
 
 def backoff_until(limit, reset):
@@ -392,6 +394,7 @@ def nudge(entry, running, text):
     if entry["attempts"] > SPEC["attempts"]:
         return block(entry, running, f"{SPEC['attempts']} attempts made no progress; the last: {text}")
     running.send(entry["session_id"], text)
+    mark()
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "sent", "attempt": entry["attempts"], "text": text}
 
 
@@ -469,12 +472,22 @@ def resumed(entry, running, why, held=None, lister=None, words=None, **more):
         why += f", and the sessions of its group are joined in this one, which works {', '.join('#' + str(n) for n in entry['issues'])} in 1 pull request (C27)"
     running.resume(entry, why, **({"words": words} if words else {}))
     did = entry.get("state") if entry.get("state") in ("archived", "blocked") else "resumed"
+    if did == "resumed":
+        mark()
     return {"repo": entry["repo"], "session": entry["session_id"], "did": did, "why": entry.get("blocked") if did == "blocked" else why, **more}
 
 
-def follow(held, running, lister, puller):
+def follow(held, running, lister, puller, gate=None):
     # 1 pass of follow-through over Artemis's own sessions; returns what it did and the repositories whose issues block a session, to go first.
+    # gate answers why the PC has no room now, or None: a resume or a message it holds waits for a later pass and spends no attempt (issue 245).
     done, expedite = [], []
+    gate = gate or (lambda: None)
+
+    def wait(entry):
+        why = gate()
+        if why:
+            done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "held", "why": why})
+        return why
     for entry in held["started"]:
         if not entry.get("sdk"):
             continue
@@ -497,6 +510,8 @@ def follow(held, running, lister, puller):
                 elif state == "closed":
                     closed.append(f"{slug}#{number}")
             if closed and len(closed) == len(entry["blocked_on"]):
+                if wait(entry):
+                    continue
                 entry["state"], entry["attempts"] = "running", 0
                 entry.pop("blocked", None), entry.pop("blocked_on", None)
                 done.append(resumed(entry, running, f"{', '.join(closed)}, which blocked it, {'is' if len(closed) == 1 else 'are'} closed", held, lister))
@@ -518,6 +533,8 @@ def follow(held, running, lister, puller):
             if attempts > SPEC["attempts"]:
                 entry["attempts"] = attempts
                 done.append(block(entry, running, f"its session {state} {SPEC['attempts']} times"))
+                continue
+            if wait(entry):
                 continue
             one = resumed(entry, running, f"its session {state}", held, lister, attempt=attempts)
             if one["did"] != "passed over":
@@ -545,6 +562,8 @@ def follow(held, running, lister, puller):
             text = f"The checks of pull request #{pull['number']} failed: {', '.join(pull['failed']) or 'see gh pr checks'}. Read them with `gh pr checks {pull['number']} --repo {entry['repo']}`, fix them, and push."
         else:
             text = f"Your group {', '.join('#' + str(n) for n in entry['issues'])} of {entry['repo']} is still open and its branch has no pull request. Carry on, push, and open the pull request into working that closes it."
+        if int(entry.get("attempts") or 0) < SPEC["attempts"] and wait(entry):
+            continue
         done.append(nudge(entry, running, text))
     return done, expedite
 
@@ -679,9 +698,9 @@ def adopt(repo, slug, marked, group, held, running, starter=None):
 # Issue 193: a session stopped on JP's word resumes on his word, through `session resume`, a message to it or the window's Resume, at the pace
 # adoptions keep (issue 163). Issue 217: a start on JP's word, from `artemis start`, waits in the same queue under the same pace, so neither
 # goes ahead of the other because of how it was asked for. Each pass, and each request between passes, runs them defects (`bug`) first, then in
-# the order asked, while fewer than adoptions_per_pass sessions were resumed, started or given a group since the pass began and the processors
-# are under cpu_load_max; a request that has waited queue_max_passes passes runs whatever the load and the pace (aging, so no request waits
-# forever). The store keeps the key it had before starts joined it, so the requests queued before stay queued.
+# the order asked, while fewer than adoptions_per_pass sessions were resumed, started or given a group since the pass began and the PC has
+# room (busy, above); a request that has waited queue_max_passes passes goes ahead of the pace but never of the load (issue 245; aging, so no
+# request waits behind the pace forever). The store keeps the key it had before starts joined it, so the requests queued before stay queued.
 ASKED = "resume_asked"
 QUEUE = threading.Lock()
 # Held through each pass, so a request between passes never writes the ledger beside the older copy a pass holds.
@@ -692,14 +711,12 @@ PACE = {"count": 0}
 ASKED_WHY, UNKNOWN = "JP asked for it", "Artemis started no session by that id"
 
 
-def pace(cpu=None, measured=None):
-    # Why a request waits now, or None, with the processors' load measured for it, which 1 drain of the queue measures once.
-    if PACE["count"] >= SPEC["adoptions_per_pass"]:
+def pace(cpu=None, measured=None, overdue=False, memory=None):
+    # Why a request waits now, or None, with the processors' load measured for it, which 1 drain of the queue measures once. A request
+    # that has waited queue_max_passes passes goes ahead of the pace, never of the load: the PC's load always holds a start (issue 245).
+    if not overdue and PACE["count"] >= SPEC["adoptions_per_pass"]:
         return f"{PACE['count']} session was resumed, started or given a group since this pass began, the most 1 pass gives", measured
-    measured = (cpu or cpu_load)() if measured is None else measured
-    if measured >= SPEC["cpu_load_max"]:
-        return f"the PC's processors are {measured}% in use, at or over {SPEC['cpu_load_max']}%", measured
-    return None, measured
+    return busy(cpu, memory, measured)
 
 
 def found_again(session_id, held):
@@ -779,10 +796,10 @@ def started_asked(one, held):
     return result
 
 
-def resume_asked(held, running, lister=None, cpu=None, passed=False):
+def resume_asked(held, running, lister=None, cpu=None, passed=False, memory=None):
     # Runs the starts and resumes JP asked for, defects first, then in the order asked, while the pace allows, clearing the stop his word held,
     # and keeps the rest queued. On a pass (`passed`) each request it keeps has waited 1 pass more, and 1 that has waited queue_max_passes runs
-    # whatever the load and the pace (issue 217). Returns what came of each request, a start's with its request's id as `asked`.
+    # ahead of the pace, though never while the PC has no room (issues 217 and 245). Returns what came of each request, a start's with its request's id as `asked`.
     done, measured, read = [], None, {}
 
     def issues_of(slug):
@@ -803,7 +820,7 @@ def resume_asked(held, running, lister=None, cpu=None, passed=False):
                 continue
             waited = int(one.get("passes") or 0)
             overdue = waited >= SPEC["queue_max_passes"]
-            wait, measured = (None, measured) if overdue else pace(cpu, measured)
+            wait, measured = pace(cpu, measured, overdue, memory)
             if wait:
                 one["passes"] = waited + (1 if passed else 0)
                 left.append(index)
@@ -821,8 +838,9 @@ def resume_asked(held, running, lister=None, cpu=None, passed=False):
                     entry.clear(), entry.update(before)
             if result["did"] in ("resumed", "started"):
                 PACE["count"] += 1
+                mark()
                 if overdue:
-                    result["overdue"] = f"it waited {waited} passes, the most a request waits (queue_max_passes), so neither the load nor the pace held it"
+                    result["overdue"] = f"it waited {waited} passes, the most a request waits (queue_max_passes), so the pace did not hold it"
             done.append({**result, "asked": one["id"]} if is_start(one) else result)
         producer.save(ASKED, [asked[index] for index in sorted(left)])
     return done
@@ -917,15 +935,13 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
     except Exception as error:  # Planning that cannot start leaves the pass going.
         producer.journal([{"at": producer.stamp(), "kind": "plan_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
     held = coordinator.read_ledger()
-    limit = held.get("limit") or {"value": SPEC["start_limit"]}
+    limit = {key: value for key, value in (held.get("limit") or {}).items() if key in ("hits", "hold_until")}
     done, elsewhere = [], started_elsewhere(now() - datetime.timedelta(minutes=SPEC["handoff_grace_minutes"]))
     repos = ordered(jobs.routine_repositories() if repos is None else repos)
     slugs = {repo: jobs.github_slug(repo) for repo in repos}
 
-    # The plan's usage limit or the PC running short halves the limit; a usage limit also holds every start until its reset.
+    # The plan's usage limit holds every start until its reset.
     hit, reset = running.limit_hit()
-    load = memory()
-    short = "the plan's usage limit was reached" if hit else (f"the PC's memory is {load}% in use" if load >= SPEC["memory_load_max"] else "")
     if hit:
         limit["hits"] = int(limit.get("hits") or 0) + 1
         limit["hold_until"] = backoff_until(limit, reset)
@@ -936,6 +952,10 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
     TITLES = names
     looked = {}
 
+    def gate():
+        # Why the PC has no room for 1 more session now, or None; every start and resume of the pass asks it (issue 245).
+        return busy(cpu, memory)[0]
+
     def look(slug):
         # The repository's open issues, read once in this pass for each check of a resume's claim and the groups no session holds (issue 163).
         if slug.lower() not in looked:
@@ -944,7 +964,7 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
 
     # The sessions JP asked to start or resume go first, and count toward this pass's pace with the groups given a session below (issues 193 and 217).
     PACE["count"] = 0
-    done += resume_asked(held, running, look, cpu, passed=True)
+    done += resume_asked(held, running, look, cpu, passed=True, memory=memory)
     # A start still queued holds its issues, so no step below starts them beside it (issue 217).
     elsewhere |= queued_starts()
 
@@ -965,18 +985,20 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             if reason:
                 done.append(block_named(entry, running, reason, []))
                 continue
+            full = gate()
+            if full:
+                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "held", "why": full})
+                continue
             done.append(resumed(entry, running, "the PC or its service restarted", held, look, title=entry["title"]))
 
-    followed, expedite = follow(held, running, lister, puller)
+    followed, expedite = follow(held, running, lister, puller, gate)
     done += followed
     # The repositories whose issues block a session go first (expedite).
     repos = sorted(repos, key=lambda repo: (slugs[repo] or "").lower() not in {slug.lower() for slug in expedite})
     coordinator.write_ledger(held)
-    busy = sum(1 for session in running.live.values() if session.state in ACTIVE)
-    waited = False
     # Each group in progress that no session holds gets exactly 1 session under its claim, before any new group starts (issue 163). Its group is
-    # in progress already, so the 1 group per repository of C27 does not hold it back; the limit on sessions and a held start do.
-    titles, adopted, busy_cpu = None, PACE["count"], None
+    # in progress already, so the 1 group per repository of C27 does not hold it back; the PC's load and a held start do.
+    titles, adopted = None, PACE["count"]
     for repo in repos:
         slug = slugs[repo]
         issues = look(slug) if slug else None
@@ -995,17 +1017,13 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             if limit.get("hold_until"):
                 done.append({"repo": slug, "did": "held", "issues": numbers, "why": f"the plan's usage limit holds every start until {limit['hold_until']}"})
                 continue
-            if busy >= int(limit.get("value") or SPEC["start_limit"]):
-                waited = True
-                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{busy} sessions run and the limit is {limit.get('value')}"})
-                continue
-            # They start at a pace the PC allows: at most adoptions_per_pass in 1 pass, and none while its processors are busy (issue 163).
+            # They start at a pace the PC allows: at most adoptions_per_pass in 1 pass, and none while it has no room (issues 163 and 245).
             if adopted >= SPEC["adoptions_per_pass"]:
                 done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{adopted} session was resumed, started or given a group in this pass, the most 1 pass gives"})
                 continue
-            busy_cpu = (cpu or cpu_load)() if busy_cpu is None else busy_cpu
-            if busy_cpu >= SPEC["cpu_load_max"]:
-                done.append({"repo": slug, "did": "held", "issues": numbers, "why": f"the PC's processors are {busy_cpu}% in use, at or over {SPEC['cpu_load_max']}%"})
+            full = gate()
+            if full:
+                done.append({"repo": slug, "did": "held", "issues": numbers, "why": full})
                 continue
             coordinator.write_ledger(held)
             try:
@@ -1016,8 +1034,9 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             coordinator.write_ledger(held)
             held = coordinator.read_ledger()
             if one["did"] in ("adopted", "resumed"):
-                busy, adopted = busy + 1, adopted + 1
+                adopted += 1
                 PACE["count"] = adopted
+                mark()
             done.append(one)
 
     # Each handed-off issue starts as its own session before any Ready group, outside the 1-group limit (C130), the blockers of a blocked session
@@ -1028,19 +1047,18 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
     waiting = handed_off(held, repos, slugs, lister, elsewhere)
     began = set()
     for repo, slug, number, name in waiting:
-        full = no_room(limit, busy)
-        if full:
-            waited = waited or full[0] == "waiting"
-            done.append({"repo": slug, "did": full[0], "issues": [number], "why": full[1]})
+        if limit.get("hold_until"):
+            done.append({"repo": slug, "did": "held", "issues": [number], "why": f"the plan's usage limit holds every start until {limit['hold_until']}"})
             continue
-        if (slug.lower(), number) in kept:
-            if adopted >= SPEC["adoptions_per_pass"]:
-                done.append({"repo": slug, "did": "waiting", "issues": [number], "why": f"{adopted} session was resumed, started or given a group in this pass, the most 1 pass gives"})
-                continue
-            busy_cpu = (cpu or cpu_load)() if busy_cpu is None else busy_cpu
-            if busy_cpu >= SPEC["cpu_load_max"]:
-                done.append({"repo": slug, "did": "held", "issues": [number], "why": f"the PC's processors are {busy_cpu}% in use, at or over {SPEC['cpu_load_max']}%"})
-                continue
+        paced = (slug.lower(), number) in kept
+        if paced and adopted >= SPEC["adoptions_per_pass"]:
+            done.append({"repo": slug, "did": "waiting", "issues": [number], "why": f"{adopted} session was resumed, started or given a group in this pass, the most 1 pass gives"})
+            continue
+        full = gate()
+        if full:
+            done.append({"repo": slug, "did": "held", "issues": [number], "why": full})
+            continue
+        if paced:
             adopted += 1
             PACE["count"] = adopted
         coordinator.write_ledger(held)
@@ -1055,7 +1073,7 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
         for one in held["started"]:
             if one.get("session_id") == entry["session_id"]:
                 one["handed_off"] = True
-        busy += 1
+        mark()
         began.add((slug.lower(), number))
         done.append({"repo": slug, "did": "started", "issues": [number], "session": entry["session_id"], "title": entry["title"], "why": "handed off"})
     # A handed-off issue of a parked repository waits with its project, recorded in the ledger and listed on the project's page, and is no question
@@ -1103,9 +1121,8 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             if others:
                 done.append({"repo": slug, "did": "passed over", "why": f"group {', '.join('#' + str(n) for n in others)} is in progress in another session (C27)"})
             continue
-        full = no_room(limit, busy)
+        full = no_room(limit, gate)
         if full:
-            waited = waited or full[0] == "waiting"
             done.append({"repo": slug, "did": full[0], "why": full[1]})
             continue
         coordinator.write_ledger(held)
@@ -1115,10 +1132,9 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             done.append({"repo": slug, "did": "start failed", "issues": [number for number, _ in group], "error": f"{type(error).__name__}: {error}"[:500]})
             continue
         held = coordinator.read_ledger()
-        busy += 1
+        mark()
         done.append({"repo": slug, "did": "started", "issues": [number for number, _ in group], "session": entry["session_id"], "title": entry["title"]})
 
-    limit.update(adapt(limit, short, waited and not short, max(1, len(repos))))
     held["limit"] = limit
     coordinator.write_ledger(held)
     keep_awake(any(session.state in ACTIVE for session in running.live.values()))

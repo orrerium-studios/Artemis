@@ -23,7 +23,7 @@ Artemis is finished when all 13 pass, whatever its issues say.
 
 | # | Test | Passes when |
 |---|---|---|
-| T1 | Overnight | JP leaves with Ready issues queued across the projects. At the start of day, read from the morning report, each one has merged or has 1 named blocker only JP can clear, and no Ready item waited more than 5 minutes for a session while the adaptive limit had room. |
+| T1 | Overnight | JP leaves with Ready issues queued across the projects. At the start of day, read from the morning report, each one has merged or has 1 named blocker only JP can clear, and no Ready item waited more than 5 minutes for a session while the PC and the plan's usage limit had room (issue 245). |
 | T2 | Restart | JP reboots mid-run. Every session continues within 10 minutes of sign-in. |
 | T3 | Questions | A session's question reaches the window within 5 seconds, every open question is visible, and JP's answer reaches the session. |
 | T4 | No re-asking | A question a `DECISIONS.md` row answers is answered from that row, with the row cited, and never reaches JP. |
@@ -41,7 +41,7 @@ Artemis is finished when all 13 pass, whatever its issues say.
 
 - **Projects.** Every active project the daily routine covers: Beam first, then StudioPolicy, StudioOperations, StudioIssues, ProjectTemplate, FrappeStack, Artemis, ProtoZoa and UserFolder.
 - **What it starts.** Anything in the Ready queue: "do", bug, found and handed-off issues, defects first.
-- **Sessions at once.** At most 1 group per repository (C27). The number running is set by additive increase and multiplicative decrease, the method of TCP congestion control: 1 more session while a repository has Ready work and the plan's usage limit and the PC's memory and processor have room; half as many when the limit is hit or the PC runs short, then 1 at a time back up.
+- **Sessions at once.** At most 1 group per repository (C27), and no count of sessions in total (StudioPolicy `docs/DECISIONS.md:239`; issue 245). A session starts or resumes only while the PC has room: the processors' use, averaged over the last 60 seconds, under `supervisor.cpu_target`, and memory under `supervisor.memory_load_max` (admission control on measured load; Google SRE, "Handling Overload"). What is held waits in its order, defects first, and is never refused; the plan's usage limit holds every start until its reset.
 - **Compartments.** Each session runs in its own worktree of its own repository and loads only that project's rules, memory and decision log, and each project has its own lane in the window and the morning report. A session stays on its task until it merges or is blocked: a problem it finds outside its task is opened with `--hand-off` and started by Artemis as its own session, and a blocker of its own task is handed off the same way while the task waits, blocked on it, with the blocker first in the queue (Kanban: new work enters the queue as its own item; blocked items and the expedite class).
 - **Permissions.** What the studio guard allows runs without asking, its refusals stay refusals, and only a call the guard would prompt for waits for JP (policy as code).
 - **Questions.** A question a `DECISIONS.md` row answers is answered from that row with the row cited and listed in the morning report; every other question reaches the window at once.
@@ -60,7 +60,7 @@ The session engine first, then the domains, then the phone. This session builds 
 |---|---|---|---|
 | 0. Clear the path | Releases on GitHub Flow, the package builder fetched from `working`, the guard's refusals named again, the studio rule changes of 2026-12-10, Artemis installed on the `Orrery` layout | | #39, and the issues of StudioPolicy and StudioOperations this plan opened |
 | 1. Lean core | A file or function stays only when a test needs it | all | #87 |
-| 2. Supervisor | Starts Ready work in every active project up to the adaptive limit, in compartments, resumes after a restart, keeps the PC awake | T1, T2, T8 | #88, #29 |
+| 2. Supervisor | Starts Ready work in every active project while the PC has room, in compartments, resumes after a restart, keeps the PC awake | T1, T2, T8 | #88, #29 |
 | 3. Follow-through | Resumes stopped sessions, sends failed checks back, archives merged sessions, blocks after 3 attempts | T1, T7 | #89 |
 | 4. Question desk and knowledge index | Every open question listed by session; answered from the decision logs when a row holds the answer; the index of every project's records, kept up to the records on each pass of the service (issue 122) and searched by domain; JP's answers filed as rulings | T3, T4 | #84, #71, #75 |
 | 5. Morning report | Every active project, read at the start of day | T5, T8 | #90 |

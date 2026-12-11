@@ -66,6 +66,10 @@ class Running:
         return True
 
 
+# Why a start waits behind the session started just before it in the same pass (issue 245).
+SETTLING = "a session started or resumed 0 seconds ago, and the processors' average over 60 seconds does not show its load yet"
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.root = os.path.realpath(tempfile.mkdtemp())
@@ -92,6 +96,12 @@ class Case(unittest.TestCase):
         # The titles of the session program's live processes, the groups given a session under their claim, and the names StudioPolicy's settings
         # give a project and a group milestone (issue 163).
         self.names, self.adopted, self.cpu = [], [], 10
+        # The supervisor's clock, which each pass of a case moves on by the 5 minutes between passes, so the session started in 1 pass
+        # holds no start of the next; within 1 pass it stands still, as the 60 seconds after a start have not passed (issue 245).
+        self.clock = 0.0
+        self.patch(supervisor, "CLOCK", lambda: self.clock)
+        self.patch(supervisor, "SETTLE", {"at": None})
+        self.patch(supervisor, "memory_load", lambda: self.load)
         self.patch(coordinator, "project_name", lambda slug: slug.split("/")[-1])
         self.patch(coordinator, "group_pattern", lambda: re.compile(r"Group #\d+"))
         self.patch(sessions, "transcript", lambda folder, session_id: session_id in self.transcripts)
@@ -125,6 +135,7 @@ class Case(unittest.TestCase):
         return entry
 
     def supervise(self, repos=REPOS):
+        self.clock += 300
         return supervisor.supervise(repos, self.running, lambda slug: self.issues.get(slug), self.next_of, self.start, lambda: self.load, self.pull,
                                     lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
 
@@ -149,12 +160,16 @@ class StartCase(Case):
         # Each repository's run of open_steps.py next is journaled with its time (issue 226), then the pass's entry.
         self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["next", "next", "next", "supervise"])
 
-    def test_beam_goes_first_and_the_limit_rises_by_1_while_ready_work_waits(self):
+    def test_known_bad_beam_goes_first_and_1_session_starts_on_1_measurement(self):
+        # Known bad (issue 245): every start of 1 pass ran on 1 measurement of the processors, taken before any of them, so 13 sessions ran at
+        # once on 2026-12-11 and the PC stayed at 96.3% to 100%. The next start waits until the average shows the session started before it.
         for slug in self.issues:
             self.ready[slug] = [(1, "Work")]
-        self.supervise()
+        done = self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
-        self.assertEqual(coordinator.read_ledger()["limit"]["value"], 2)
+        self.assertIn({"repo": "orrerium-studios/StudioPolicy", "did": "held", "why": SETTLING}, done)
+        # No count of sessions is kept as a limit (StudioPolicy docs/DECISIONS.md:239).
+        self.assertNotIn("value", coordinator.read_ledger()["limit"])
         self.supervise()
         self.assertEqual([slug for slug, _ in self.started], ["orrerium-studios/Beam", "orrerium-studios/StudioPolicy"])
 
@@ -209,11 +224,11 @@ class StartCase(Case):
         self.ready["orrerium-studios/StudioPolicy"] = [(31, "Work")]
         done = self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/Beam", [162])])
-        self.assertIn({"repo": "orrerium-studios/ProtoZoa", "did": "waiting", "issues": [20], "why": "1 sessions run and the limit is 1"}, done)
-        held = coordinator.read_ledger()
-        self.assertTrue(held["started"][1]["handed_off"])
-        coordinator.write_ledger({**held, "limit": {"value": 4}})
-        self.supervise()
+        # Each later one waits for the average to show the session before it, and starts 1 a pass in the same order (issue 245).
+        self.assertIn({"repo": "orrerium-studios/ProtoZoa", "did": "held", "issues": [20], "why": SETTLING}, done)
+        self.assertTrue(coordinator.read_ledger()["started"][1]["handed_off"])
+        for _ in range(3):
+            self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/Beam", [162]), ("orrerium-studios/ProtoZoa", [20]), ("orrerium-studios/StudioPolicy", [30]), ("orrerium-studios/StudioPolicy", [31])])
         self.assertEqual(self.running.resumed, [])
 
@@ -275,15 +290,18 @@ class StartCase(Case):
         repos = REPOS + ["C:/s/SlowLight"]
         self.cpu = 95
         done = self.supervise(repos)
-        self.assertEqual(self.started, [("orrerium-studios/Beam", [9])])
-        self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "held", "issues": [5], "why": "the PC's processors are 95% in use, at or over 85%"}, done)
+        # Known bad (issue 245): Beam #9 started at 95%, as only a held issue asked the processors' load. The load holds every start.
+        self.assertEqual(self.started, [])
+        self.assertIn({"repo": "orrerium-studios/Beam", "did": "held", "issues": [9], "why": "the PC's processors are 95% in use, at or over 70%"}, done)
+        self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "held", "issues": [5], "why": "the PC's processors are 95% in use, at or over 70%"}, done)
         self.cpu = 10
         done = self.supervise(repos)
-        self.assertEqual(self.started[1:], [("orrerium-studios/SlowLight", [5])])
+        self.assertEqual(self.started, [("orrerium-studios/SlowLight", [5])])
         self.assertEqual([one["did"] for one in done if one.get("issues") == [4]], ["waiting"])
         self.assertEqual(coordinator.read_ledger()["held"], [["orrerium-studios/slowlight", 4], ["orrerium-studios/starscream", 3]])
         self.supervise(repos)
-        self.assertEqual(self.started[2:], [("orrerium-studios/SlowLight", [4])])
+        self.supervise(repos)
+        self.assertEqual(sorted(self.started[1:]), [("orrerium-studios/Beam", [9]), ("orrerium-studios/SlowLight", [4])])
         self.assertEqual(coordinator.read_ledger()["held"], [["orrerium-studios/starscream", 3]])
 
     def test_a_start_that_fails_leaves_the_others_going(self):
@@ -333,8 +351,12 @@ class RestartCase(Case):
         passed = {one["session"]: one["why"] for one in done if one.get("did") == "passed over" and one.get("session")}
         self.assertEqual(passed, {"a": "it is not resumed: process 47360 still runs it", "b": "it is not resumed: process 48920 still runs it"})
         self.assertEqual(coordinator.read_ledger()["started"][0]["attempts"], 1)
-        # Once the process has ended, the next pass resumes the session and counts the attempt.
+        # Once the process has ended, the next passes resume the sessions, 1 on each measurement (issue 245), and count the attempt; the pass
+        # that held the failed one spent none.
         self.running.holding = {}
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["b"])
+        self.assertEqual(coordinator.read_ledger()["started"][0]["attempts"], 1)
         self.supervise()
         self.assertEqual(sorted(self.running.resumed), ["a", "b"])
         self.assertEqual(coordinator.read_ledger()["started"][0]["attempts"], 2)
@@ -348,14 +370,14 @@ class RestartCase(Case):
 
 
 class LimitCase(Case):
-    def test_the_usage_limit_halves_the_limit_and_holds_every_start_until_its_reset(self):
+    def test_the_usage_limit_holds_every_start_until_its_reset(self):
         coordinator.write_ledger({"limit": {"value": 4}})
         reset = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)
         self.running.hit = reset
         self.ready["orrerium-studios/Beam"] = [(1, "Work")]
         done = self.supervise()
         limit = coordinator.read_ledger()["limit"]
-        self.assertEqual((limit["value"], limit["hold_until"]), (2, supervisor.stamp(reset)))
+        self.assertEqual(limit, {"hits": 1, "hold_until": supervisor.stamp(reset)})
         self.assertEqual(self.started, [])
         self.assertEqual(done[-1]["did"], "held")
 
@@ -376,15 +398,103 @@ class LimitCase(Case):
         self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
 
-    def test_memory_short_halves_the_limit(self):
-        coordinator.write_ledger({"limit": {"value": 4}})
+    def test_memory_short_holds_every_start_until_it_has_room(self):
         self.load = supervisor.SPEC["memory_load_max"]
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        done = self.supervise()
+        self.assertEqual(self.started, [])
+        self.assertIn({"repo": "orrerium-studios/Beam", "did": "held", "why": f"the PC's memory is {self.load}% in use, at or over {self.load}%"}, done)
+        self.load = 10
         self.supervise()
-        self.assertEqual(coordinator.read_ledger()["limit"]["value"], 2)
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
 
-    def test_the_limit_never_falls_under_1_or_rises_over_the_repositories(self):
-        self.assertEqual(supervisor.adapt({"value": 1}, "short", False, 3)["value"], 1)
-        self.assertEqual(supervisor.adapt({"value": 3}, "", True, 3)["value"], 3)
+    def test_no_count_of_sessions_is_the_limit(self):
+        # StudioPolicy docs/DECISIONS.md:239 and issue 245: as many sessions run as keep the PC under the target, so the 13th starts as the 1st does.
+        coordinator.write_ledger({"limit": {"value": 1}})
+        for number in range(12):
+            self.running.live[f"x{number}"] = Live("working")
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
+
+
+class LoadCase(Case):
+    # Issue 245: on 2026-12-11 from 03:00 to 08:10 the processors measured 96.3% to 100% at every check while Artemis ran as many sessions as its
+    # count allowed. Every start and resume waits while the processors' average is at or over supervisor.cpu_target, and none is refused.
+    BUSY = "the PC's processors are 97% in use, at or over 70%"
+
+    def test_the_target_is_70_percent_of_the_processors_over_60_seconds(self):
+        self.assertEqual((supervisor.SPEC["cpu_target"], supervisor.SPEC["cpu_average_seconds"], supervisor.SPEC["cpu_over_minutes"]), (70, 60, 5))
+        self.assertNotIn("start_limit", supervisor.SPEC)
+
+    def test_known_bad_a_ready_start_is_held_at_the_target_and_released_under_it(self):
+        # Known bad: a Ready group started whatever the processors' load, as only a group in progress and a request on JP's word asked it.
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        for self.cpu in (97, 70):
+            done = self.supervise()
+            self.assertEqual(self.started, [])
+            self.assertIn({"repo": "orrerium-studios/Beam", "did": "held", "why": f"the PC's processors are {self.cpu}% in use, at or over 70%"}, done)
+        self.cpu = 69
+        done = self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
+        self.assertEqual([one["did"] for one in done if one["repo"] == "orrerium-studios/Beam"], ["started"])
+
+    def test_known_bad_a_restart_resumes_no_session_over_the_target_and_1_on_each_measurement_under_it(self):
+        # Known bad: after a restart every session of the ledger resumed in 1 pass, 13 at once on 2026-12-11.
+        names = ["a", "b", "c"]
+        coordinator.write_ledger({"started": [{"session_id": name, "repo": "orrerium-studios/Beam", "issues": [number], "title": f"Beam: #{number} Work", "folder": f"C:/{name}", "sdk": True,
+                                               "state": "running", "handed_off": True} for number, name in enumerate(names, 4)]})
+        self.issues["orrerium-studios/Beam"] = [issue(4, "in progress", "do"), issue(5, "in progress", "do"), issue(6, "in progress", "do")]
+        self.cpu = 97
+        for _ in range(2):
+            done = self.supervise()
+            self.assertEqual(self.running.resumed, [])
+            self.assertEqual([(one["session"], one["did"], one["why"]) for one in done if one.get("session")], [(name, "held", self.BUSY) for name in names])
+        # None was refused: each is still the ledger's, running, and resumes in the ledger's order once the PC has room.
+        self.assertEqual([entry["state"] for entry in coordinator.read_ledger()["started"]], ["running"] * 3)
+        self.cpu = 20
+        for count in (1, 2, 3):
+            self.supervise()
+            self.assertEqual(self.running.resumed, names[:count])
+
+    def test_what_is_held_starts_in_its_order_defects_first_once_the_load_falls(self):
+        self.issues["orrerium-studios/StudioPolicy"] = [issue(30, "handed off", "found", "do")]
+        self.issues["orrerium-studios/ProtoZoa"] = [issue(20, "handed off", "found", "do", "bug")]
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        self.cpu = 97
+        for _ in range(3):
+            done = self.supervise()
+            self.assertEqual(self.started, [])
+            self.assertEqual([(one["repo"].split("/")[1], one["did"], one["why"]) for one in done], [("ProtoZoa", "held", self.BUSY), ("StudioPolicy", "held", self.BUSY), ("Beam", "held", self.BUSY)])
+        self.cpu = 20
+        for _ in range(3):
+            self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/ProtoZoa", [20]), ("orrerium-studios/StudioPolicy", [30]), ("orrerium-studios/Beam", [1])])
+
+    def test_no_start_follows_another_until_the_average_has_had_60_seconds_to_show_it(self):
+        self.ready = {"orrerium-studios/Beam": [(1, "Work")], "orrerium-studios/StudioPolicy": [(2, "Work")]}
+        self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
+        passes = lambda: supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), self.next_of, self.start, lambda: self.load, self.pull,
+                                              lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
+        self.clock += 59
+        done = passes()
+        self.assertEqual(len(self.started), 1)
+        self.assertIn({"repo": "orrerium-studios/StudioPolicy", "did": "held", "why": SETTLING.replace(" 0 seconds", " 59 seconds")}, done)
+        self.clock += 1
+        passes()
+        self.assertEqual(self.started[1:], [("orrerium-studios/StudioPolicy", [2])])
+
+    def test_memory_at_its_limit_holds_a_resume_as_it_holds_a_start(self):
+        coordinator.write_ledger({"started": [{"session_id": "a", "repo": "orrerium-studios/Beam", "issues": [4], "title": "Beam: #4 Work", "folder": "C:/a", "sdk": True, "state": "running"}]})
+        self.issues["orrerium-studios/Beam"] = [issue(4, "in progress", "do")]
+        self.load = 93
+        done = self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.assertIn({"repo": "orrerium-studios/Beam", "session": "a", "did": "held", "why": "the PC's memory is 93% in use, at or over 90%"}, done)
+        self.load = 50
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["a"])
 
 
 class AwakeCase(Case):
@@ -414,6 +524,19 @@ class FollowCase(Case):
     def test_a_session_that_stopped_with_no_pull_request_is_told_to_carry_on(self):
         self.supervise()
         self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
+
+    def test_known_bad_follow_through_sends_and_resumes_nothing_over_the_target_and_spends_no_attempt(self):
+        # Known bad (issue 245): follow-through set an idle session to work, and resumed a failed one, whatever the processors' load.
+        self.cpu = 97
+        for state in ("idle", "failed"):
+            self.running.live["a"].state = state
+            for _ in range(supervisor.SPEC["attempts"] + 1):
+                done = self.supervise()
+                self.assertIn({"repo": "orrerium-studios/Beam", "session": "a", "did": "held", "why": "the PC's processors are 97% in use, at or over 70%"}, done)
+        self.assertEqual((self.running.sent, self.running.resumed, self.entry().get("attempts"), self.entry()["state"]), ([], [], None, "running"))
+        self.cpu = 20
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.entry()["attempts"]), (["a"], 1))
 
     def test_known_bad_a_group_whose_pull_request_is_on_another_branch_is_not_told_to_open_one(self):
         # Known bad (issue 121): StudioPolicy group 333 was told twice to open a pull request while #329, on another branch, closed it.
@@ -718,13 +841,13 @@ class AdoptCase(Case):
         self.assertEqual(self.running.resumed, ["e2ca"])
         self.assertEqual(self.adopted, [])
 
-    def test_a_group_waits_for_a_place_under_the_limit(self):
+    def test_a_group_is_given_its_session_whatever_the_number_running(self):
+        # No count of sessions holds a group back (issue 245): the PC's load does.
         coordinator.write_ledger({"limit": {"value": 1}})
         self.running.live["x"] = Live("working")
         self.issues[BEAM] = [grouped(92), grouped(93)]
-        done = self.supervise()
-        self.assertEqual(self.adopted, [])
-        self.assertIn({"repo": BEAM, "did": "waiting", "issues": [92, 93], "why": "1 sessions run and the limit is 1"}, done)
+        self.supervise()
+        self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93]])
 
     def test_known_bad_a_session_stopped_on_jps_word_is_held_and_not_adopted(self):
         # Known bad: on 2026-12-10 the master stopped 20 sessions with `artemis session stop` to bring the PC down from 97% of its processors;
@@ -747,7 +870,7 @@ class AdoptCase(Case):
         self.cpu = 97
         done = self.supervise()
         self.assertEqual(self.adopted, [])
-        self.assertIn({"repo": BEAM, "did": "held", "issues": [92, 93], "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.assertIn({"repo": BEAM, "did": "held", "issues": [92, 93], "why": "the PC's processors are 97% in use, at or over 70%"}, done)
         self.cpu = 40
         self.supervise()
         self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93]])
@@ -763,7 +886,7 @@ class AdoptCase(Case):
         self.cpu = 97
         done = self.supervise()
         self.assertEqual((self.running.resumed, self.adopted), ([], []))
-        self.assertIn({"repo": BEAM, "session": "st", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.assertIn({"repo": BEAM, "session": "st", "did": "queued", "why": "the PC's processors are 97% in use, at or over 70%"}, done)
         self.cpu = 40
         done = self.supervise()
         self.assertEqual((self.running.resumed, self.running.words, self.running.why), (["st"], "Carry on.", supervisor.ASKED_WHY))
@@ -796,22 +919,24 @@ class QueueCase(Case):
     def start_now(self, *numbers):
         return supervisor.start_now(BEAM, list(numbers), running=self.running, lister=lambda slug: self.issues.get(slug), cpu=lambda: self.cpu)
 
-    def test_known_bad_a_resume_held_for_load_runs_once_it_has_waited_its_limit_of_passes(self):
-        # Known bad: a pass at or over cpu_load_max resumed nothing, so with the processors busy a queued resume waited forever.
+    def test_known_bad_an_overdue_resume_still_waits_while_the_processors_are_busy(self):
+        # Known bad (issue 245): a request that had waited queue_max_passes passes ran whatever the load, so on 2026-12-11 the queue kept the PC
+        # at 96% to 100% from 04:24 to 08:10. The load holds every start; an overdue request goes ahead of the pace only.
         limit = producer.AUDIT["supervisor"]["queue_max_passes"]
         self.assertGreater(limit, 0)
         supervisor.ask_resume("s1")
         self.cpu = 97
-        for _ in range(limit):
+        for _ in range(limit + 3):
             done = self.supervise()
             self.assertEqual(self.running.resumed, [])
-            self.assertIn({"repo": BEAM, "session": "s1", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
-        self.assertEqual([one["passes"] for one in producer.load(supervisor.ASKED, [])], [limit])
+            self.assertIn({"repo": BEAM, "session": "s1", "did": "queued", "why": "the PC's processors are 97% in use, at or over 70%"}, done)
+        # Once the load falls under the limit, the overdue request runs.
+        self.cpu = 20
         done = self.supervise()
         self.assertEqual(self.running.resumed, ["s1"])
         mine = next(one for one in done if one.get("session") == "s1")
         self.assertEqual(mine["did"], "resumed")
-        self.assertIn(f"it waited {limit} passes", mine["overdue"])
+        self.assertIn("the pace did not hold it", mine["overdue"])
         self.assertEqual(producer.load(supervisor.ASKED, []), [])
 
     def test_a_request_between_passes_counts_no_pass(self):
@@ -832,7 +957,7 @@ class QueueCase(Case):
         # While the start waits, no step of the pass starts its issue beside it, though #170 is handed off and the session limit has room.
         done = self.supervise()
         self.assertEqual((self.started, self.running.resumed), ([], []))
-        self.assertIn({"repo": BEAM, "issues": [170], "title": None, "asked": f"start {BEAM} #170", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.assertIn({"repo": BEAM, "issues": [170], "title": None, "asked": f"start {BEAM} #170", "did": "queued", "why": "the PC's processors are 97% in use, at or over 70%"}, done)
         # The load falls: the resume asked first takes the pass's 1 place, and the start waits for the next pass.
         self.cpu = 40
         done = self.supervise()
@@ -978,7 +1103,8 @@ class TwinCase(Case):
         self.supervise()
         self.assertEqual(self.running.resumed, [])
         self.issues[PT] = []
-        done = self.supervise()
+        # The second session is looked at on the pass after the first resumed (issue 245), and is archived then, never resumed beside it.
+        done = self.supervise() + self.supervise()
         self.supervise()
         self.assertEqual((self.running.resumed, self.working()), (["ef"], ["ef"]))
         self.assertEqual(self.states(), {"ef": "running", "b7": "archived"})
@@ -995,6 +1121,7 @@ class TwinCase(Case):
 
     def test_a_restart_resumes_1_of_2_sessions_of_1_group(self):
         self.ledger(("ef", "orrerium-studios/Artemis", {}), ("b7", "orrerium-studios/Artemis", {}))
+        self.supervise()
         self.supervise()
         self.assertEqual((self.running.resumed, self.working()), (["ef"], ["ef"]))
         self.assertEqual(self.states(), {"ef": "running", "b7": "archived"})
@@ -1074,7 +1201,10 @@ class NextCase(Case):
         self.patch(supervisor, "supervise", lambda: supervisor.one_pass(REPOS, self.running, lambda slug: self.issues.get(slug), self.next_of, self.start, lambda: self.load, self.pull,
                                                                         lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu))
         producer.look_over(None)
-        self.assertEqual(self.started, [("orrerium-studios/Beam", [1]), ("orrerium-studios/ProtoZoa", [3])])
+        # Beam starts, and ProtoZoa, read after the timeout, is held only until the average shows Beam's session (issue 245).
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
+        held = [one for one in producer.journal_tail(20) if one["kind"] == "supervise" and one["repo"] == "orrerium-studios/ProtoZoa"]
+        self.assertEqual([(one["did"], one["why"]) for one in held], [("held", SETTLING)])
         self.assertTrue(os.path.exists(producer.POLL))
         self.assertEqual(producer.journal_of("coordinate_failed", 5), [])
         times = [one for one in producer.journal_tail(20) if one["kind"] == "next"]
@@ -1108,7 +1238,9 @@ class NextCase(Case):
         self.patch(coordinator, "cleaned", lambda slug, lines: None)
         done = supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), supervisor.next_ready, self.start, lambda: self.load, self.pull,
                                     lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
-        self.assertEqual(self.started, [("orrerium-studios/StudioPolicy", [4]), ("orrerium-studios/ProtoZoa", [4])])
+        # StudioPolicy starts; ProtoZoa's run is read too, and its start waits for the average to show StudioPolicy's session (issue 245).
+        self.assertEqual(self.started, [("orrerium-studios/StudioPolicy", [4])])
+        self.assertIn({"repo": "orrerium-studios/ProtoZoa", "did": "held", "why": SETTLING}, done)
         beam = next(one for one in done if one["repo"] == "orrerium-studios/Beam")
         self.assertEqual(beam["did"], "passed over")
         self.assertIn("open_steps.py next failed after ", beam["why"])
