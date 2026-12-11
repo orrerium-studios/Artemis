@@ -138,6 +138,27 @@ def memory_load():
         return 0
 
 
+def cpu_load(seconds=1.0):
+    # The share of the processors in use over 1 second, in percent, from 2 readings of Windows' system times (GetSystemTimes, whose kernel time
+    # holds the idle time); 0 when it cannot be read (issue 163).
+    import time
+    from ctypes import wintypes
+
+    def times():
+        idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+        if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+            raise OSError("GetSystemTimes failed")
+        return [one.dwHighDateTime << 32 | one.dwLowDateTime for one in (idle, kernel, user)]
+    try:
+        first = times()
+        time.sleep(seconds)
+        idle, kernel, user = [later - earlier for later, earlier in zip(times(), first)]
+    except (AttributeError, OSError):
+        return 0
+    total = kernel + user
+    return round(100 * (total - idle) / total) if total > 0 else 0
+
+
 # Whether the last pass held the PC awake, so the journal records each change and not each pass (issue 29); None before the first pass.
 AWAKE = None
 
@@ -346,6 +367,11 @@ def resumed(entry, running, why, held=None, lister=None, **more):
     still = running.held(entry["session_id"])
     if still:
         return {"repo": entry["repo"], "session": entry["session_id"], "did": "passed over", "why": f"it is not resumed: {still}"}
+    # A session whose group in progress another session runs is set aside, never resumed beside it (issue 163: the session for #77 alone
+    # resumed into Group #3 of Artemis). One whose group no other session runs is joined into the group's 1 session (issue 162).
+    taken = taken_elsewhere(entry, lister) if held is not None else None
+    if taken:
+        return set_aside(entry, running, taken)
     before = list(entry.get("issues") or [])
     joined, archived = join(entry, held, running, lister)
     if joined:
@@ -436,7 +462,134 @@ def follow(held, running, lister, puller):
     return done, expedite
 
 
-def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, searcher=None):
+# Issue 163: a group in progress was left with no session able to work it. Group #3 of Artemis (#74, #76, #77, #92 and #93) was split into
+# sessions of 1 issue each, whose own claims the group refuses, and #173 and #144 lost their sessions to a ledger write and a removed worktree.
+# Each pass now sets aside the split sessions and gives each group in progress that no session holds exactly 1 session, under its claim.
+def groups_in_progress(issues):
+    # The groups in progress of 1 repository from its open issues: the issues under 1 group milestone together, each other 1 alone (C28), as
+    # (milestone or None, [issue, ..]).
+    groups = {}
+    for one in sorted(issues, key=lambda one: one["number"]):
+        if PROGRESS in labels(one):
+            marked = coordinator.group_milestone(one)
+            groups.setdefault(("milestone", marked["number"]) if marked else ("issue", one["number"]), (marked, []))[1].append(one)
+    return list(groups.values())
+
+
+def names_group(name, project, numbers, marked):
+    # Whether a session's title names the group as C129 titles one: `<Project>: #<issue> ` for 1 of its issues, or `<Project>: Milestone <number> `.
+    heads = [f"{project}: #{number} " for number in numbers] + ([f"{project}: Milestone {marked['number']} "] if marked else [])
+    return any((name + " ").lower().startswith(head.lower()) for head in heads)
+
+
+def runs(entry, running):
+    # Whether the session runs now, in Artemis or in a live process of the session program (issue 172).
+    return getattr(running.live.get(entry["session_id"]), "state", None) in ACTIVE or bool(running.held(entry["session_id"]))
+
+
+def holds(entry, running):
+    # Whether a session Artemis started holds its issues: it runs, waits for a resume, is blocked on an issue, or was stopped or archived on JP's
+    # word. One adopted once and blocked on JP's word is left for him, so no group is started again on every pass.
+    state = entry.get("state", "running")
+    if state == "stopped":
+        return True
+    if state == "blocked":
+        return bool(entry.get("blocked_on") or entry.get("adopted"))
+    if state == "archived":
+        return not entry.get("set_aside")
+    return state == "running" or runs(entry, running)
+
+
+def same_repo(entry, slug):
+    return (entry.get("repo") or "").lower() == slug.lower()
+
+
+def set_aside(entry, running, why):
+    # Archives 1 session of a split group (C29): through Sessions.archive when Artemis runs it, else in the ledger and the journal.
+    entry["state"], entry["set_aside"] = "archived", True
+    entry.pop("blocked", None), entry.pop("blocked_on", None)
+    if not running.archive(entry["session_id"], why):
+        producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": entry["session_id"], "title": entry.get("title"), "repo": entry["repo"], "issues": entry.get("issues"), "why": why}])
+    return {"repo": entry["repo"], "session": entry["session_id"], "did": "archived", "why": why}
+
+
+# The titles of the session program's live processes in this pass, which supervise sets (issue 163); a test names its own.
+TITLES = None
+
+
+def taken_elsewhere(entry, lister):
+    # Why the session may not be resumed, or None: its issues are part of a group in progress that a live process of the session program runs
+    # under the group's title, a session outside Artemis's ledger, so resumed it would work the group beside that session (C27, C28).
+    from artemis import sessions as session_module
+    mine = set(entry.get("issues") or [])
+    groups = [(marked, group) for marked, group in groups_in_progress((lister(entry["repo"]) if lister else None) or []) if mine & {one["number"] for one in group}]
+    if not groups:
+        return None
+    titles = [name for name in (TITLES or session_module.live_names)() if name != entry.get("title")]
+    project = coordinator.project_name(entry["repo"])
+    for marked, group in groups:
+        numbers = {one["number"] for one in group}
+        holder = next((name for name in titles if names_group(name, project, numbers, marked)), None)
+        if holder:
+            return f"its group {', '.join('#' + str(n) for n in sorted(numbers))} of {entry['repo']} is in progress in the session {holder}, so its own claim is refused (C27, C28)"
+    return None
+
+
+def orphans(slug, issues, held, running, names):
+    # The groups in progress of the repository that no session holds: none Artemis runs, waits to resume, holds blocked or archived on JP's word,
+    # and none a live process of the session program runs under a title that names it (C129).
+    project = coordinator.project_name(slug)
+    found = []
+    for marked, group in groups_in_progress(issues):
+        numbers = {one["number"] for one in group}
+        if any(entry.get("sdk") and same_repo(entry, slug) and numbers & set(entry.get("issues") or []) and holds(entry, running) for entry in held["started"]):
+            continue
+        if any(names_group(name, project, numbers, marked) for name in names):
+            continue
+        found.append((marked, group))
+    return found
+
+
+def recorded(slug, numbers, held):
+    # The newest session Artemis started for exactly these issues and has not archived or finished: from the ledger, else from the journal's
+    # record of its start, for a session a ledger write lost (issue 163: #173's bf721f9e). None when there is none.
+    wanted, known = sorted(numbers), {entry.get("session_id") for entry in held["started"]}
+    mine = [entry for entry in held["started"] if entry.get("sdk") and same_repo(entry, slug) and sorted(entry.get("issues") or []) == wanted and entry.get("state") not in ("archived", "done")]
+    if mine:
+        return mine[-1]
+    for one in producer.journal_of("start", 500):
+        if one.get("sdk") and same_repo(one, slug) and sorted(one.get("issues") or []) == wanted and one.get("session_id") not in known:
+            return {key: value for key, value in one.items() if key != "kind"}
+    return None
+
+
+def adopt(repo, slug, marked, group, held, running, starter=None):
+    # Gives 1 group in progress that no session holds exactly 1 session under its claim (C28): the session Artemis last started for it, resumed
+    # from its conversation in its worktree (made again from its branch when it is gone), or else a new session, titled with the milestone of a
+    # group (C129), told the claim stands. Returns what came of it.
+    from artemis import sessions as session_module
+    numbers = sorted(one["number"] for one in group)
+    named = ", ".join("#" + str(n) for n in numbers)
+    why = f"its group {named} of {slug} is in progress and no session worked it any more; the claim stands, so do not run open_steps.py claim for it again (C28)"
+    entry = recorded(slug, numbers, held)
+    if entry and entry not in held["started"]:
+        # A session the ledger lost goes back into it; one JP stopped, as its journal's last stop on his word says, stays stopped and holds its group.
+        held["started"].append(entry)
+        last = producer.store().journal_last(entry["session_id"], ("session stopped", "session resumed", "session started"))
+        if last and last.get("kind") == "session stopped" and last.get("held"):
+            entry["state"] = "stopped"
+            return {"repo": slug, "session": entry["session_id"], "did": "held", "issues": numbers, "why": "it was stopped on JP's word, so it stays stopped and holds its group"}
+    if entry and session_module.transcript(entry.get("folder"), entry["session_id"]):
+        entry.update(state="running", attempts=0, adopted=True)
+        entry.pop("blocked", None), entry.pop("blocked_on", None)
+        one = resumed(entry, running, why)
+        return {**one, "did": "adopted" if one["did"] == "resumed" else one["did"], "issues": numbers}
+    issues = [(one["number"], one["title"]) for one in sorted(group, key=lambda one: one["number"])]
+    entry = (starter or coordinator.start_claimed)(repo, slug, issues, (marked["number"], marked["title"]) if marked else None)
+    return {"repo": slug, "did": "adopted", "issues": numbers, "session": entry["session_id"], "title": entry["title"], "why": f"its group {named} is in progress and no session worked it, so a new session works it under its claim (C28)"}
+
+
+def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, searcher=None, adopter=None, names=None, cpu=None):
     # 1 pass. Returns what it did, 1 entry per repository it acted on or passed over, and journals each.
     from artemis import sessions as session_module
     from studio_jobs import jobs
@@ -475,6 +628,16 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     elif limit.get("hold_until") and limit["hold_until"] <= stamp():
         limit["hits"], limit["hold_until"] = 0, None
 
+    global TITLES
+    TITLES = names
+    looked = {}
+
+    def look(slug):
+        # The repository's open issues, read once in this pass for each check of a resume's claim and the groups no session holds (issue 163).
+        if slug.lower() not in looked:
+            looked[slug.lower()] = lister(slug)
+        return looked[slug.lower()]
+
     # A session of Artemis whose program a restart ended resumes under its own id (T2), unless its last turn ended BLOCKED: then it is blocked on
     # what that line names, and follow-through resumes it once every one of those issues is closed (issues 107 and 181).
     live = running.live
@@ -492,7 +655,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             if reason:
                 done.append(block_named(entry, running, reason, []))
                 continue
-            done.append(resumed(entry, running, "the PC or its service restarted", held, lister, title=entry["title"]))
+            done.append(resumed(entry, running, "the PC or its service restarted", held, look, title=entry["title"]))
 
     followed, expedite = follow(held, running, lister, puller)
     done += followed
@@ -501,6 +664,50 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     coordinator.write_ledger(held)
     busy = sum(1 for session in running.live.values() if session.state in ACTIVE)
     waited = False
+    # Each group in progress that no session holds gets exactly 1 session under its claim, before any new group starts (issue 163). Its group is
+    # in progress already, so the 1 group per repository of C27 does not hold it back; the limit on sessions and a held start do.
+    titles, adopted, busy_cpu = None, 0, None
+    for repo in repos:
+        slug = slugs[repo]
+        issues = look(slug) if slug else None
+        if not issues:
+            continue
+        if titles is None:
+            from artemis import sessions as session_module
+            titles = (names or session_module.live_names)()
+        try:
+            lost = orphans(slug, issues, held, running, titles)
+        except Exception as error:  # A repository whose sessions cannot be titled leaves the others going.
+            done.append({"repo": slug, "did": "adopt failed", "error": f"{type(error).__name__}: {error}"[:500]})
+            continue
+        for marked, group in lost:
+            numbers = sorted(one["number"] for one in group)
+            if limit.get("hold_until"):
+                done.append({"repo": slug, "did": "held", "issues": numbers, "why": f"the plan's usage limit holds every start until {limit['hold_until']}"})
+                continue
+            if busy >= int(limit.get("value") or SPEC["start_limit"]):
+                waited = True
+                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{busy} sessions run and the limit is {limit.get('value')}"})
+                continue
+            # They start at a pace the PC allows: at most adoptions_per_pass in 1 pass, and none while its processors are busy (issue 163).
+            if adopted >= SPEC["adoptions_per_pass"]:
+                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{adopted} group in progress was given a session in this pass, the most 1 pass gives"})
+                continue
+            busy_cpu = (cpu or cpu_load)() if busy_cpu is None else busy_cpu
+            if busy_cpu >= SPEC["cpu_load_max"]:
+                done.append({"repo": slug, "did": "held", "issues": numbers, "why": f"the PC's processors are {busy_cpu}% in use, at or over {SPEC['cpu_load_max']}%"})
+                continue
+            coordinator.write_ledger(held)
+            try:
+                one = adopt(repo, slug, marked, group, held, running, adopter)
+            except Exception as error:  # 1 group that cannot be adopted leaves the others going.
+                done.append({"repo": slug, "did": "adopt failed", "issues": numbers, "error": f"{type(error).__name__}: {error}"[:500]})
+                continue
+            coordinator.write_ledger(held)
+            held = coordinator.read_ledger()
+            if one["did"] in ("adopted", "resumed"):
+                busy, adopted = busy + 1, adopted + 1
+            done.append(one)
 
     # Each handed-off issue starts as its own session before any Ready group, outside the 1-group limit (C130), the blockers of a blocked session
     # first (issue 181). One that cannot start, as its repository is not one the routine covers or its start was refused, goes to JP as 1 question.

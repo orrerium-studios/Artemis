@@ -67,6 +67,8 @@ Issue 29 carries out JP's ruling of 2026-12-05, `docs/DECISIONS.md:14`. An actio
 | `supervisor.py:nudge` | Sends a session what remains of its group | `session message` | `test_sessions.py:test_follow_through_journals_the_message_it_sends` |
 | `supervisor.py:resumed` | Resumes a session through `Sessions.resume` and reports whether it resumed, was archived or was blocked (issue 156), or passes over one a live process still runs (issue 172); a session of a split group milestone takes the whole group, or is archived when another session of it runs (issue 162) | `session resumed`, `session archived`, `supervise` | `test_sessions.py:test_follow_through_archives_a_stopped_session_whose_issues_closed`, `test_supervisor.py:test_known_bad_a_session_a_live_process_still_runs_is_not_resumed_and_spends_no_attempt` |
 | `supervisor.py:retire` | Archives a session of a group milestone that a split start left, once another session of the group works the whole group (issue 162), through `Sessions.archive`, or in the ledger and the journal when no process runs it | `session archived` | `test_supervisor.py:test_a_restart_resumes_1_session_of_a_split_group` |
+| `supervisor.py:set_aside` | Archives a session whose group in progress a session outside Artemis's ledger runs, so it is never resumed beside it (issue 163) | `session archived` | `test_supervisor.py:test_a_session_on_part_of_a_group_another_session_holds_is_set_aside` |
+| `supervisor.py:adopt` | Gives a group in progress that no session holds 1 session under its claim: resumes the session Artemis last started for it from its conversation, found again in the journal when the ledger lost it, or starts a new one through `coordinator.start_claimed` (issue 163) | `session resumed`, `start`, `supervise` | `test_supervisor.py:test_known_bad_a_session_the_ledger_lost_is_resumed_from_its_conversation` |
 | `supervisor.py:follow` | Resumes a session that stopped or failed, or whose blocker closed | `session resumed`, `supervise` | `test_sessions.py:test_follow_through_journals_the_resume_of_a_stopped_session` |
 | `supervisor.py:supervise` | 1 pass: resumes, starts and holds sessions | `supervise`, and the kinds of the actions it calls | `test_supervisor.py:test_known_bad_ready_work_starts_with_no_merge` |
 | `tool_guard.py:hook` | Passes or refuses each tool call of an unattended run of the agent | `agent tool call` | `test_tool_guard.py:test_known_bad_each_tool_call_of_the_agent_is_journaled_with_the_guards_decision` |
@@ -78,7 +80,7 @@ These write Artemis's own records, not actions on anything else; the action each
 
 | Function | Record it writes |
 |---|---|
-| `coordinator.py:write_ledger` | `coordinator.json`, the sessions Artemis started, which StudioPolicy's guard reads |
+| `coordinator.py:write_ledger` | `coordinator.json`, the sessions Artemis started, which StudioPolicy's guard reads; it keeps each entry written after the copy it writes was read (issue 163) |
 | `sessions.py:mark` | A session's fields in `coordinator.json` |
 | `sessions.py:Session.step` | The session's own record, `sessions\<id>.jsonl` |
 | `producer.py:write_atomic` | Any file its caller names, whole or not at all; each caller is a row above or here |

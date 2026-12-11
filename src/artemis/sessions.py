@@ -62,15 +62,14 @@ def alive(pid, created=None):
         kernel.CloseHandle(handle)
 
 
-def processes(folder=None):
-    # Every live process of the session program, from its records, by the session it runs: {session id: [{"pid": .., "status": ..}, ..]}. A record
-    # whose process has ended, or that cannot be read, is left out (issue 172).
-    found = {}
+def live_records(folder=None):
+    # The session program's records whose process still runs; a record whose process has ended, or that cannot be read, is left out (issue 172).
     folder = folder or records_folder()
     try:
         names = os.listdir(folder)
     except OSError:
-        return found
+        return []
+    found = []
     for name in names:
         if not name.endswith(".json"):
             continue
@@ -82,8 +81,29 @@ def processes(folder=None):
         if not isinstance(record, dict) or not record.get("sessionId") or not isinstance(record.get("pid"), int):
             continue
         if alive(record["pid"], record.get("procStart")):
-            found.setdefault(record["sessionId"], []).append({"pid": record["pid"], "status": record.get("status")})
+            found.append(record)
     return found
+
+
+def processes(folder=None):
+    # Every live process of the session program, from its records, by the session it runs: {session id: [{"pid": .., "status": ..}, ..]} (issue 172).
+    found = {}
+    for record in live_records(folder):
+        found.setdefault(record["sessionId"], []).append({"pid": record["pid"], "status": record.get("status")})
+    return found
+
+
+def live_names(folder=None):
+    # The title of each session a live process of the session program runs, Artemis's or any other, so a group whose session runs anywhere is
+    # never given a second one (issue 163).
+    return [record["name"] for record in live_records(folder) if isinstance(record.get("name"), str)]
+
+
+def transcript(folder, session_id):
+    # Whether the session program holds the conversation of this session, started in this folder, so a resume can carry it on (issue 163).
+    # The program keeps it under its projects folder, in a folder named for the session's folder with every character but a letter or a digit as "-".
+    held = os.path.join(os.path.dirname(records_folder()), "projects", re.sub(r"[^A-Za-z0-9]", "-", folder or ""), f"{session_id}.jsonl")
+    return os.path.isfile(held)
 
 
 def detail(tool, data):
@@ -490,12 +510,13 @@ class Sessions:
 def mark(session_id, **fields):
     # Writes fields of 1 session's ledger entry, such as the state JP's word set or its new title; follow-through writes them again from the live session, so a pass that held an older ledger loses none of them.
     from artemis import coordinator
-    held = coordinator.read_ledger()
-    found = [entry for entry in held["started"] if entry.get("session_id") == session_id]
-    for entry in found:
-        entry.update(fields)
-    if found:
-        coordinator.write_ledger(held)
+    with coordinator.LEDGER:
+        held = coordinator.read_ledger()
+        found = [entry for entry in held["started"] if entry.get("session_id") == session_id]
+        for entry in found:
+            entry.update(fields)
+        if found:
+            coordinator.write_ledger(held)
     return bool(found)
 
 

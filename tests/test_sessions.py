@@ -361,6 +361,25 @@ class Failing(Client):
         self.closed = True
 
 
+class HolderCase(Base):
+    # Issue 163: a group in progress is held by a session that runs anywhere, and a session the ledger lost resumes only from its own conversation.
+    def test_the_titles_of_live_processes_are_read_and_an_ended_one_is_left_out(self):
+        with open(os.path.join(self.records, "1.json"), "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "sessionId": "a", "name": "Artemis: Milestone 9 Group #3"}, f)
+        with open(os.path.join(self.records, "2.json"), "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "sessionId": "b", "name": "Artemis: #173 Socket", "procStart": "1"}, f)
+        self.assertEqual(sessions.live_names(), ["Artemis: Milestone 9 Group #3"])
+
+    def test_a_conversation_is_found_under_the_folder_its_session_ran_in(self):
+        folder = r"C:\Users\jkpxb\Orrery\Worktrees\ArtemisGroup173"
+        held = os.path.join(os.path.dirname(self.records), "projects", "C--Users-jkpxb-Orrery-Worktrees-ArtemisGroup173")
+        os.makedirs(held)
+        open(os.path.join(held, "bf72.jsonl"), "w").close()
+        self.assertTrue(sessions.transcript(folder, "bf72"))
+        self.assertFalse(sessions.transcript(folder, "other"))
+        self.assertFalse(sessions.transcript(r"C:\Users\jkpxb\Orrery\Worktrees\ArtemisGroup144", "bf72"))
+
+
 class ProcessCase(Base):
     # Issue 172: 1 session ran in 2 processes at once, and the window called it idle while its process was busy.
     def test_known_bad_a_resume_while_the_first_process_still_runs_opens_no_second_one(self):

@@ -111,6 +111,10 @@ class Store:
         found = self.rows(f"select body from journal where kind in ({marks}) and json_extract(body, '$.session') = ? order by id desc limit 1", (*kinds, session_id))
         return json.loads(found[0]["body"]) if found else None
 
+    def journal_of(self, kind, count):
+        # The newest journal entries of 1 kind, newest first (issue 163: a session's start, from which a session the ledger lost is found again).
+        return [json.loads(row["body"]) for row in self.rows("select body from journal where kind = ? order by id desc limit ?", (kind, count))]
+
     def journal_since(self, at):
         # The journal's entries whose time sorts at or after the text given, oldest first (the morning report, issue 90).
         return [json.loads(row["body"]) for row in self.rows("select body from journal where at >= ? order by id", (at,))]

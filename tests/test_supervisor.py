@@ -1,5 +1,6 @@
 import datetime
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,13 @@ class Case(unittest.TestCase):
         # GitHub's state of 1 issue or pull request: open when the open-issue list holds it or it is an open pull request of self.open_pulls, unread when its repository is.
         self.open_pulls = {}
         self.patch(supervisor, "item_state", lambda slug, number: None if self.issues.get(slug) is None else "open" if number in {one["number"] for one in self.issues[slug]} or number in self.open_pulls.get(slug, ()) else "closed")
+        # The titles of the session program's live processes, the groups given a session under their claim, and the names StudioPolicy's settings
+        # give a project and a group milestone (issue 163).
+        self.names, self.adopted, self.cpu = [], [], 10
+        self.patch(coordinator, "project_name", lambda slug: slug.split("/")[-1])
+        self.patch(coordinator, "group_pattern", lambda: re.compile(r"Group #\d+"))
+        self.patch(sessions, "transcript", lambda folder, session_id: session_id in self.transcripts)
+        self.transcripts = set()
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -100,9 +108,19 @@ class Case(unittest.TestCase):
         self.started.append((slug, entry["issues"]))
         return entry
 
+    def adopt(self, repo, slug, issues, milestone=None):
+        # Records the session as coordinator.start_claimed does, titled as C129 sets, and makes it live.
+        entry = {"session_id": f"new-{len(self.adopted) + 1}", "repo": slug, "issues": [number for number, _ in issues], "title": coordinator.title(slug, issues, milestone), "folder": repo, "branch": "b", "sdk": True, "state": "running", "adopted": True}
+        held = coordinator.read_ledger()
+        held["started"].append(entry)
+        coordinator.write_ledger(held)
+        self.running.live[entry["session_id"]] = Live()
+        self.adopted.append((slug, entry["issues"], entry["title"]))
+        return entry
+
     def supervise(self):
         return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull,
-                                    lambda owner: self.search)
+                                    lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
 
     def pull(self, slug, branch, issues=()):
         # The pull request of the branch, or else 1 that closes an issue of the group, kept in self.pulls under "closes #<number>" (issue 121).
@@ -138,8 +156,11 @@ class StartCase(Case):
         self.issues["orrerium-studios/StudioPolicy"] = [issue(6, "in progress", "found")]
         self.ready["orrerium-studios/Beam"] = [(7, "Work")]
         self.ready["orrerium-studios/StudioPolicy"] = [(8, "Work")]
+        # The sessions that hold them run in processes of the session program that Artemis did not start (issue 163).
+        self.names = ["Beam: #5 Work", "StudioPolicy: #6 Work"]
         done = self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/StudioPolicy", [8])])
+        self.assertEqual(self.adopted, [])
         self.assertIn({"repo": "orrerium-studios/Beam", "did": "passed over", "why": "group #5 is in progress in another session (C27)"}, done)
 
     def test_a_handed_off_issue_starts_unless_a_session_started_it_in_the_grace_period(self):
@@ -535,6 +556,157 @@ class BlockedCase(Case):
         self.assertEqual((self.running.resumed, self.running.why), (["p"], "orrerium-studios/studio-issues#7, which blocked it, is closed"))
 
 
+def grouped(number, milestone=9, title="Work"):
+    # An issue in progress under the group milestone Group #3, as open_steps.py claim marks a group of more than 1 issue (C28).
+    return {**issue(number, "in progress", "do", title=title), "milestone": {"number": milestone, "title": "Group #3"}}
+
+
+BEAM = "orrerium-studios/Beam"
+
+
+class AdoptCase(Case):
+    # Issue 163: a group in progress was left with no session able to work it.
+    def split(self):
+        # Group #3 of Artemis on 2026-12-10: 5 issues in progress as 1 group, and 3 sessions Artemis started for 1 issue each, each blocked.
+        coordinator.write_ledger({"limit": {"value": 4}, "started": [
+            {"session_id": "s74", "repo": BEAM, "issues": [74], "title": "Beam: #74 Work", "folder": "C:/w74", "branch": "group-74", "sdk": True, "state": "blocked", "blocked": "orrerium-studios/Beam#162", "blocked_on": [[BEAM, 162]]},
+            {"session_id": "s76", "repo": BEAM, "issues": [76], "title": "Beam: #76 Work", "folder": "C:/w76", "branch": "group-76", "sdk": True, "state": "blocked", "blocked": "orrerium-studios/Beam#164", "blocked_on": [[BEAM, 164]]},
+            {"session_id": "s77", "repo": BEAM, "issues": [77], "title": "Beam: #77 Work", "folder": "C:/w77", "branch": "group-77", "sdk": True, "state": "blocked", "blocked": "orrerium-studios/Beam#162", "blocked_on": [[BEAM, 162]]},
+        ]})
+        self.issues[BEAM] = [grouped(n) for n in (74, 76, 77, 92, 93)] + [issue(n, "in progress", "found", "do") for n in (162, 164)]
+        self.names = ["Beam: #162 Work", "Beam: #164 Work"]
+        self.transcripts = {"s74", "s76", "s77"}
+
+    def states(self):
+        return {entry["session_id"]: entry.get("state") for entry in coordinator.read_ledger()["started"]}
+
+    def test_known_bad_a_session_whose_claim_the_group_refuses_is_not_resumed_when_its_blocker_closes(self):
+        # Known bad: #146 closed and follow-through resumed the session for #77 alone, whose `open_steps.py claim` printed
+        # "Not claimed: #74, #76, #77, #92, #93 is already in progress." and exited 1; 3 sessions went back to 1 group at once (C27).
+        # While its sessions wait on their blockers, the group is held, and no second session starts for it.
+        self.split()
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+        # The blocker of #76 closes: its session is not resumed on #76 alone; it takes the whole group as its 1 session (issue 162), and no other starts.
+        self.issues[BEAM] = [one for one in self.issues[BEAM] if one["number"] != 164]
+        self.names = ["Beam: #162 Work"]
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), (["s76"], []))
+        self.assertEqual(self.states(), {"s74": "archived", "s76": "running", "s77": "archived"})
+        self.assertEqual(coordinator.read_ledger()["started"][1]["title"], "Beam: Milestone 9 Group #3")
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), (["s76"], []))
+
+    def test_a_session_on_part_of_a_group_another_session_holds_is_set_aside(self):
+        # A session's only issue has since joined a group that another session claimed and works: it is archived, never resumed.
+        coordinator.write_ledger({"started": [{"session_id": "s77", "repo": BEAM, "issues": [77], "title": "Beam: #77 Work", "folder": "C:/w77", "sdk": True, "state": "running"}]})
+        self.issues[BEAM] = [grouped(n) for n in (74, 77)]
+        self.names = ["Beam: Milestone 9 Group #3"]
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+        self.assertEqual(self.states()["s77"], "archived")
+        self.assertIn("archived", [one["did"] for one in done if one.get("session") == "s77"])
+
+    def test_known_bad_a_group_in_progress_with_no_session_gets_exactly_1(self):
+        # Known bad: #92 and #93 were in progress in Group #3 with no session, and Artemis passed the repository over on every pass as held by another.
+        self.issues[BEAM] = [grouped(92), grouped(93)]
+        self.ready[BEAM] = [(5, "Next")]
+        done = self.supervise()
+        self.assertEqual(self.adopted, [(BEAM, [92, 93], "Beam: Milestone 9 Group #3")])
+        self.assertEqual(self.started, [])
+        self.assertIn("adopted", [one["did"] for one in done])
+        self.supervise()
+        self.assertEqual(len(self.adopted), 1)
+
+    def test_a_group_a_live_process_runs_under_its_milestone_title_gets_none(self):
+        self.issues[BEAM] = [grouped(92), grouped(93)]
+        self.names = ["Beam: Milestone 9 Group #3"]
+        done = self.supervise()
+        self.assertEqual(self.adopted, [])
+        self.assertIn({"repo": BEAM, "did": "passed over", "why": "group #92, #93 is in progress in another session (C27)"}, done)
+
+    def test_known_bad_a_session_the_ledger_lost_is_resumed_from_its_conversation(self):
+        # Known bad: a pass wrote back the ledger it read before bf721f9e for #173 was recorded, so the service restarted without it and
+        # `artemis start #173` was refused as already in progress.
+        producer.journal([{"at": producer.stamp(), "kind": "start", "session_id": "bf72", "repo": BEAM, "issues": [173], "title": "Beam: #173 Work", "folder": "C:/w173", "branch": "group-173", "sdk": True, "state": "running"}])
+        self.issues[BEAM] = [issue(173, "in progress", "found", "do")]
+        self.transcripts = {"bf72"}
+        done = self.supervise()
+        self.assertEqual(self.running.resumed, ["bf72"])
+        self.assertIn("do not run open_steps.py claim", self.running.why)
+        self.assertEqual(self.states(), {"bf72": "running"})
+        self.assertEqual([one["did"] for one in done if one.get("session") == "bf72"], ["adopted"])
+        self.assertEqual(self.adopted, [])
+
+    def test_a_session_whose_conversation_is_gone_is_started_again_under_the_claim(self):
+        producer.journal([{"at": producer.stamp(), "kind": "start", "session_id": "bf72", "repo": BEAM, "issues": [173], "title": "Beam: #173 Work", "folder": "C:/w173", "sdk": True}])
+        self.issues[BEAM] = [issue(173, "in progress", "found", "do", title="Socket")]
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.assertEqual(self.adopted, [(BEAM, [173], "Beam: #173 Socket")])
+
+    def test_a_session_blocked_on_jps_word_is_resumed_once_and_then_left_for_him(self):
+        coordinator.write_ledger({"limit": {"value": 4}, "started": [{"session_id": "e2ca", "repo": BEAM.lower(), "issues": [144], "title": "Beam: #144 Work", "folder": "C:/w144", "branch": "group-144", "sdk": True, "state": "blocked", "attempts": 4, "blocked": "3 attempts made no progress"}]})
+        self.issues[BEAM] = [issue(144, "in progress", "found", "do")]
+        self.transcripts = {"e2ca"}
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["e2ca"])
+        entry = coordinator.read_ledger()["started"][0]
+        self.assertEqual((entry["state"], entry["attempts"], entry["adopted"], "blocked" in entry), ("running", 0, True, False))
+        # It blocks on JP's word again: it is his, and no pass resumes or starts it again.
+        self.running.live["e2ca"].state = "stopped"
+        sessions.mark("e2ca", state="blocked", blocked="3 attempts made no progress")
+        self.running.live.pop("e2ca")
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["e2ca"])
+        self.assertEqual(self.adopted, [])
+
+    def test_a_group_waits_for_a_place_under_the_limit(self):
+        coordinator.write_ledger({"limit": {"value": 1}})
+        self.running.live["x"] = Live("working")
+        self.issues[BEAM] = [grouped(92), grouped(93)]
+        done = self.supervise()
+        self.assertEqual(self.adopted, [])
+        self.assertIn({"repo": BEAM, "did": "waiting", "issues": [92, 93], "why": "1 sessions run and the limit is 1"}, done)
+
+    def test_known_bad_a_session_stopped_on_jps_word_is_held_and_not_adopted(self):
+        # Known bad: on 2026-12-10 the master stopped 20 sessions with `artemis session stop` to bring the PC down from 97% of its processors;
+        # a group whose session was stopped on JP's word is held, not left with no session.
+        coordinator.write_ledger({"limit": {"value": 4}, "started": [{"session_id": "st", "repo": BEAM, "issues": [92, 93], "title": "Beam: Milestone 9 Group #3", "folder": "C:/w92", "sdk": True, "state": "stopped"}]})
+        self.issues[BEAM] = [grouped(92), grouped(93)] + [issue(173, "in progress", "found", "do")]
+        # The ledger lost the session of #173, and the journal says it was stopped on JP's word: it goes back into the ledger, stopped.
+        producer.journal([{"at": producer.stamp(), "kind": "start", "session_id": "bf72", "repo": BEAM, "issues": [173], "title": "Beam: #173 Work", "folder": "C:/w173", "sdk": True, "state": "running"},
+                          {"at": producer.stamp(), "kind": "session stopped", "session": "bf72", "title": "Beam: #173 Work", "held": True}])
+        self.transcripts = {"st", "bf72"}
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+        self.assertEqual(self.states(), {"st": "stopped", "bf72": "stopped"})
+        self.assertIn({"repo": BEAM, "session": "bf72", "did": "held", "issues": [173], "why": "it was stopped on JP's word, so it stays stopped and holds its group"}, done)
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+
+    def test_groups_are_given_sessions_1_per_pass_and_none_while_the_processors_are_busy(self):
+        self.issues[BEAM] = [grouped(92), grouped(93), issue(144, "in progress", "found", "do"), issue(173, "in progress", "found", "do")]
+        self.cpu = 97
+        done = self.supervise()
+        self.assertEqual(self.adopted, [])
+        self.assertIn({"repo": BEAM, "did": "held", "issues": [92, 93], "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.cpu = 40
+        self.supervise()
+        self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93]])
+        self.supervise()
+        self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93], [144]])
+
+
+class LedgerCase(Case):
+    def test_known_bad_a_pass_keeps_a_session_recorded_after_it_read_the_ledger(self):
+        # Known bad: 7 sessions started on 2026-12-10 are missing from coordinator.json, #173's bf721f9e among them: a start on JP's word wrote
+        # its entry while a pass ran, and the pass wrote back the ledger it had read before.
+        held = coordinator.read_ledger()
+        coordinator.record_and_launch(BEAM, [(173, "Work")], "Beam: #173 Work", "C:/w", "group-173", "go", opener=lambda *args: None)
+        held["limit"] = {"value": 2}
+        coordinator.write_ledger(held)
+        self.assertEqual([entry["issues"] for entry in coordinator.read_ledger()["started"]], [[173]])
 OPS = "orrerium-studios/StudioOperations"
 
 
