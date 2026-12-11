@@ -399,6 +399,8 @@ TITLE = CONFIG["name"]
 # The question the agent is answering now, for the page to show; empty when it is idle.
 WORKING = {}
 LOCK = threading.Lock()
+# Held while a conversation is read and written again, so a turn and a line of the screen written at once both stay (issue 153).
+CHAT_LOCK = threading.Lock()
 
 
 UI = os.path.join(HERE, "producer_ui")
@@ -521,14 +523,31 @@ def chat(question, runner=None, heard=None, project=""):
     if answer is None:
         answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
     text = held_to_standard((answer.get("text") or "").strip(), "chat")
-    talk = {"session": answer.get("session") or talk.get("session"), "turns": (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]}
-    save(chat_key(project), talk)
+    with CHAT_LOCK:
+        # The conversation is read again, so a line the screen wrote while the model ran is kept (issue 153).
+        talk = {**load(chat_key(project), {}), "session": answer.get("session") or talk.get("session")}
+        talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]
+        save(chat_key(project), talk)
     journal([{"at": stamp(), "kind": "ask", "project": project, "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     return text
 
 
+def say(heading, text, project=""):
+    # Writes 1 turn of Artemis's own into JP's conversation, with no run of the model: a heading and its line, such as an answer Artemis gave a session (issue 153).
+    with CHAT_LOCK:
+        talk = load(chat_key(project), {})
+        talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": heading, "a": text}])[-CONFIG["chat_turns"]:]
+        save(chat_key(project), talk)
+
+
 def start_chat(question, runner=None, project=""):
     # Starts 1 turn on a thread of its own, so the page stays live while the agent reads and shows the answer as it is written; returns False while an earlier turn is still running.
+    # JP's words that overturn an answer Artemis gave a session go to that session at once, with no run of the model (issue 153).
+    from artemis import screen
+    reply = screen.overturn(question)
+    if reply is not None:
+        say(question, reply, project)
+        return True
     with LOCK:
         if WORKING:
             return False
@@ -562,7 +581,8 @@ def take_answer(one, words, skip=False):
 
 def ask_jp(session, title, question, choices, wait=True, poll=2.0):
     # Puts a working session's question to JP in this window, ahead of Artemis's own, and with wait returns his words once he answers there, or None when he skipped it (issue 51). A session runs it in the background, so it keeps working and is told when the command ends.
-    one = producer_store.ask_for_session(store(), session, title, question, choices, stamp())
+    # The question waits for the service's screen, which answers it from a ruling or a standard that decides it, or opens it to JP (issue 153).
+    one = producer_store.ask_for_session(store(), session, title, question, choices, stamp(), status=producer_store.SCREENING)
     journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
     if not wait:
         return one, None
@@ -574,6 +594,11 @@ class Withdrawn(Exception):
     pass
 
 
+class Settled(Exception):
+    # A question Artemis answered from a ruling or a standard before it reached JP, with that answer and its source: not his words (issue 153).
+    pass
+
+
 def wait_jp(one, poll=2.0):
     # Waits for JP's answer to a question already in the broker, such as one StudioPolicy's guard put there for a session, and returns his words, or None when he skipped it (issue 55). A question the broker does not hold raises KeyError.
     while True:
@@ -582,10 +607,12 @@ def wait_jp(one, poll=2.0):
             raise KeyError(one)
         # Each look marks that something still waits on the question; with no look for the settings' seconds it is withdrawn (issue 84).
         store().put(f"waiting.{one}", stamp())
-        if found["status"] != "open":
+        if found["status"] not in producer_store.PENDING:
             journal([{"at": stamp(), "kind": "session answer", "id": one, "key": found["fact_key"], "status": found["status"]}])
             if found["status"] == "withdrawn":
                 raise Withdrawn(found["answer"])
+            if found["status"] == "answered" and producer_store.by_artemis(found):
+                raise Settled(found["answer"])
             return found["answer"] if found["status"] == "answered" else None
         time.sleep(poll)
 
@@ -872,6 +899,10 @@ def service(runner=None, rounds=None, pause=None):
     # Every session the coordinator starts runs inside this program, through the Agent SDK, in the window (issue 69).
     from artemis import coordinator, sessions
     before, coordinator.OPENER = coordinator.OPENER, sessions.running().open
+    # Every question a session puts with `ask-jp` is checked against the rulings and the standards before JP sees it (issue 153).
+    from artemis import screen
+    screening = threading.Event()
+    screen.watch(screening)
     print(f"Associate producer service: page at http://127.0.0.1:{server.server_address[1]}/", flush=True)
     done, looked = 0, None
     try:
@@ -890,6 +921,7 @@ def service(runner=None, rounds=None, pause=None):
             done += 1
             time.sleep(CONFIG["poll_seconds"] if pause is None else pause)
     finally:
+        screening.set()
         coordinator.OPENER = before
         if sessions.RUNNING:
             sessions.RUNNING.close()
@@ -941,6 +973,8 @@ def told(one):
     # Waits for 1 question and returns the line its session reads, which for a withdrawn question says JP did not answer it (issue 104).
     try:
         return said(one, wait_jp(one))
+    except Settled as answer:
+        return f"Artemis answered question {one}, which never reached JP: {answer}"
     except Withdrawn as gone:
         return f"Question {one} was withdrawn before JP answered it ({gone}), so it is not his answer: ask it again if you still need it."
 

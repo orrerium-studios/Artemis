@@ -102,8 +102,13 @@ class PageCase(unittest.TestCase):
         self.addCleanup(producer.WORKING.clear)
         self.agent = Agent()
         producer.write_atomic(producer.file("report.md"), REPORT)
+        # The screen (issue 153) runs no model here: nothing decides these questions, so each opens to JP once the screen takes it.
+        from artemis import screen
+        self.addCleanup(setattr, screen, "settle", screen.settle)
+        screen.settle = lambda question, choices, repos=None, run=None: screen.unsettled("JP's own choice, which no standard makes")
         for session, title, question, choices in ASKED:
             producer.ask_jp(session, title, question, choices, wait=False)
+        screen.sweep()
         producer.run("plan", "You plan ahead.", self.agent)
         server = producer.serve(self.agent, port=0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
