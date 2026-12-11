@@ -693,9 +693,11 @@ class ManageCase(Base):
         self.assertIn("service is not running", str(down.exception))
 
 
-class ResumeOnWordCase(ManageCase):
+class ResumeOnWordCase(Base):
     # Issue 193: on 2026-12-11 20 sessions stopped on JP's word could never run again: there was no resume, and a message to 1 of them answered
     # Internal Server Error, as the send went to its closed program.
+    ledgered, entry = ManageCase.ledgered, ManageCase.entry
+
     def setUp(self):
         super().setUp()
         from artemis import supervisor
@@ -797,6 +799,27 @@ class ResumeOnWordCase(ManageCase):
         self.assertEqual(self.supervisor.resume_now("s-7", "Carry on.", running), (200, "Resumed."))
         self.assertEqual(self.resumed_well(running), ["Carry on."])
         self.assertEqual(sessions.stopped_views({"s-7"}), [])
+
+    def test_known_bad_a_stopped_session_the_ledger_lost_is_found_in_the_journal_and_resumed(self):
+        # Known bad: 5 of the 20 sessions stopped on 2026-12-10 at 23:00, ProjectTemplate #115, #118, #119, #121 and #124, were in no ledger, as a
+        # ledger write lost them (issue 163), so a resume by id answered that Artemis started no session by that id.
+        from artemis import coordinator
+        self.stopped()
+        start = {**self.entry(), "state": "running"}
+        producer.write_atomic(coordinator.ledger_path(), json.dumps({"started": []}))
+        producer.journal([{"at": producer.stamp(), "kind": "start", **start}])
+        def factory(session):
+            self.clients.append(Client(session, []))
+            return self.clients[-1]
+        running = sessions.Sessions(client_factory=factory)
+        self.addCleanup(running.close)
+        self.assertEqual(self.supervisor.resume_now("s-7", "Carry on.", running), (200, "Resumed."))
+        self.assertEqual(self.resumed_well(running), ["Carry on."])
+        self.assertEqual(len(coordinator.read_ledger()["started"]), 1)
+        # One whose journal says it was archived stays archived, and one never started is unknown.
+        producer.journal([{"at": producer.stamp(), "kind": "start", **start, "session_id": "s-9"}, {"at": producer.stamp(), "kind": "session archived", "session": "s-9"}])
+        self.assertEqual(self.supervisor.resume_now("s-9", None, running), (409, "It is not resumed: it is archived."))
+        self.assertEqual(self.supervisor.resume_now("s-10", None, running), (404, "Artemis started no session by that id."))
 
     def test_a_resume_held_for_load_or_for_the_pace_is_queued_and_runs_on_a_later_pass(self):
         from artemis import coordinator

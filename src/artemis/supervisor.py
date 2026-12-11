@@ -613,6 +613,22 @@ def pace(cpu=None, measured=None):
     return None, measured
 
 
+def found_again(session_id, held):
+    # The session's ledger entry, or, for 1 a ledger write lost (issue 163: 5 sessions of ProjectTemplate stopped on 2026-12-10 23:00 were in no
+    # ledger), the journal's record of its start, put back into held: archived when its journal's last word archived it, else stopped. None
+    # when Artemis never started it.
+    entry = next((one for one in held["started"] if one.get("session_id") == session_id), None)
+    if entry is not None:
+        return entry
+    start = next((one for one in producer.journal_of("start", 5000) if one.get("session_id") == session_id and one.get("sdk")), None)
+    if start is None:
+        return None
+    last = producer.store().journal_last(session_id, ("session stopped", "session resumed", "session started", "session archived"))
+    entry = {**{key: value for key, value in start.items() if key != "kind"}, "state": "archived" if last and last.get("kind") == "session archived" else "stopped"}
+    held["started"].append(entry)
+    return entry
+
+
 def refused(entry, running):
     # Why the session may not be resumed on JP's word, or None: Artemis never started it, it is archived or done, or it runs.
     if entry is None or not entry.get("sdk"):
@@ -644,7 +660,7 @@ def resume_asked(held, running, lister=None, cpu=None):
     with QUEUE:
         left = []
         for one in producer.load(ASKED, []):
-            entry = next((found for found in held["started"] if found.get("session_id") == one["id"]), None)
+            entry = found_again(one["id"], held)
             why = refused(entry, running)
             if why:
                 done.append({"repo": (entry or {}).get("repo"), "session": one["id"], "did": "not resumed", "why": why})
@@ -672,7 +688,7 @@ def resume_now(session_id, words=None, running=None, lister=None, cpu=None):
     # HTTP status and the answer: 200 resumed, 202 queued for a later pass, 404 for a session Artemis never started, 409 with the reason it is not resumed.
     from artemis import sessions as session_module
     running = running or session_module.running()
-    entry = next((one for one in coordinator.read_ledger()["started"] if one.get("session_id") == session_id), None)
+    entry = found_again(session_id, coordinator.read_ledger())
     why = refused(entry, running)
     if why:
         return (404, f"{UNKNOWN}.") if why == UNKNOWN else (409, f"It is not resumed: {why}.")
