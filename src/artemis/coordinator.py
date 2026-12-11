@@ -150,7 +150,7 @@ def worktree(repo, branch, root=None):
     # when it holds no commits of its own and kept as it is when it does.
     from studio_jobs import jobs
     # The worktree made or used again, each leftover worktree removed, or the reason it could not be made, is journaled before the start goes on (issue 29).
-    folder = os.path.join(root or jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
+    folder = os.path.join(root or jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", producer.project_of(repo) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
     base = f"origin/{SPEC['base']}"
     try:
         jobs.git_ok(repo, "fetch", "--quiet", "origin", SPEC["base"])
