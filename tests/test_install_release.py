@@ -102,6 +102,8 @@ def main():
         case("the wheel is installed into the configured Python at the package's version", lines[:1] == [version] and str(work / "venv").lower() in found.stdout.lower(), said(found))
         skill = profile / ".helper" / "skills" / "associate-producer" / "SKILL.md"
         case("the skill associate-producer is written into the named user's profile", skill.is_file() and skill.read_text(encoding="utf-8") == (ROOT / "skills" / "associate-producer" / "SKILL.md").read_text(encoding="utf-8"))
+        role = profile / ".helper" / "agents" / "associate-producer.md"
+        case("the role file associate-producer is written into the named user's profile, as this repository holds it (issue 76)", role.is_file() and role.read_bytes() == (ROOT / "agents" / "associate-producer.md").read_bytes())
         case("with -NoTasks the script says it left the scheduled task alone", "left as it is" in done.stdout, said(done))
         apps = local_app_data / "Programs" / "Artemis"
         entry = profile / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Artemis.lnk"
@@ -122,6 +124,11 @@ def main():
         smoke_run = [python, package / "install" / "smoke.py", "--no-tasks"]
         smoke = run(smoke_run, env=smoke_env, cwd=work)
         case("smoke.py --no-tasks passes on an install made with -NoTasks", smoke.returncode == 0 and "smoke: passed" in smoke.stdout, said(smoke))
+        kept_role = role.read_bytes()
+        role.write_bytes(kept_role + b"\nA line edited in place.\n")
+        edited = run(smoke_run, env=smoke_env, cwd=work)
+        role.write_bytes(kept_role)
+        case("smoke.py fails when the installed role file differs from the repository's (issue 76)", edited.returncode == 1 and "differs from the role file of this release" in edited.stdout, said(edited))
         os.rename(entry, str(entry) + ".away")
         no_entry = run(smoke_run, env=smoke_env, cwd=work)
         os.rename(str(entry) + ".away", entry)

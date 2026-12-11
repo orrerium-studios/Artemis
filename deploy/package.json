@@ -2,6 +2,7 @@
  "name": "Artemis",
  "record": "install_record.json",
  "files": [
+  "agents/associate-producer.md",
   "install/install_release.ps1",
   "install/smoke.py",
   "skills/associate-producer/SKILL.md"
