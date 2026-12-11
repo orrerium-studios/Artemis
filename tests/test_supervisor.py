@@ -84,7 +84,7 @@ class Case(unittest.TestCase):
         self.patch(supervisor, "item_state", lambda slug, number: None if self.issues.get(slug) is None else "open" if number in {one["number"] for one in self.issues[slug]} or number in self.open_pulls.get(slug, ()) else "closed")
         # The titles of the session program's live processes, the groups given a session under their claim, and the names StudioPolicy's settings
         # give a project and a group milestone (issue 163).
-        self.names, self.adopted = [], []
+        self.names, self.adopted, self.cpu = [], [], 10
         self.patch(coordinator, "project_name", lambda slug: slug.split("/")[-1])
         self.patch(coordinator, "group_pattern", lambda: re.compile(r"Group #\d+"))
         self.patch(sessions, "transcript", lambda folder, session_id: session_id in self.transcripts)
@@ -115,7 +115,7 @@ class Case(unittest.TestCase):
         return entry
 
     def supervise(self):
-        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull, self.adopt, lambda: self.names)
+        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull, self.adopt, lambda: self.names, lambda: self.cpu)
 
     def pull(self, slug, branch, issues=()):
         # The pull request of the branch, or else 1 that closes an issue of the group, kept in self.pulls under "closes #<number>" (issue 121).
@@ -601,6 +601,34 @@ class AdoptCase(Case):
         done = self.supervise()
         self.assertEqual(self.adopted, [])
         self.assertIn({"repo": BEAM, "did": "waiting", "issues": [92, 93], "why": "1 sessions run and the limit is 1"}, done)
+
+    def test_known_bad_a_session_stopped_on_jps_word_is_held_and_not_adopted(self):
+        # Known bad: on 2026-12-10 the master stopped 20 sessions with `artemis session stop` to bring the PC down from 97% of its processors;
+        # a group whose session was stopped on JP's word is held, not left with no session.
+        coordinator.write_ledger({"limit": {"value": 4}, "started": [{"session_id": "st", "repo": BEAM, "issues": [92, 93], "title": "Beam: Milestone 9 Group #3", "folder": "C:/w92", "sdk": True, "state": "stopped"}]})
+        self.issues[BEAM] = [grouped(92), grouped(93)] + [issue(173, "in progress", "found", "do")]
+        # The ledger lost the session of #173, and the journal says it was stopped on JP's word: it goes back into the ledger, stopped.
+        producer.journal([{"at": producer.stamp(), "kind": "start", "session_id": "bf72", "repo": BEAM, "issues": [173], "title": "Beam: #173 Work", "folder": "C:/w173", "sdk": True, "state": "running"},
+                          {"at": producer.stamp(), "kind": "session stopped", "session": "bf72", "title": "Beam: #173 Work", "held": True}])
+        self.transcripts = {"st", "bf72"}
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+        self.assertEqual(self.states(), {"st": "stopped", "bf72": "stopped"})
+        self.assertIn({"repo": BEAM, "session": "bf72", "did": "held", "issues": [173], "why": "it was stopped on JP's word, so it stays stopped and holds its group"}, done)
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+
+    def test_groups_are_given_sessions_1_per_pass_and_none_while_the_processors_are_busy(self):
+        self.issues[BEAM] = [grouped(92), grouped(93), issue(144, "in progress", "found", "do"), issue(173, "in progress", "found", "do")]
+        self.cpu = 97
+        done = self.supervise()
+        self.assertEqual(self.adopted, [])
+        self.assertIn({"repo": BEAM, "did": "held", "issues": [92, 93], "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.cpu = 40
+        self.supervise()
+        self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93]])
+        self.supervise()
+        self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93], [144]])
 
 
 class LedgerCase(Case):

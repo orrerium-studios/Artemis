@@ -98,6 +98,27 @@ def memory_load():
         return 0
 
 
+def cpu_load(seconds=1.0):
+    # The share of the processors in use over 1 second, in percent, from 2 readings of Windows' system times (GetSystemTimes, whose kernel time
+    # holds the idle time); 0 when it cannot be read (issue 163).
+    import time
+    from ctypes import wintypes
+
+    def times():
+        idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+        if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+            raise OSError("GetSystemTimes failed")
+        return [one.dwHighDateTime << 32 | one.dwLowDateTime for one in (idle, kernel, user)]
+    try:
+        first = times()
+        time.sleep(seconds)
+        idle, kernel, user = [later - earlier for later, earlier in zip(times(), first)]
+    except (AttributeError, OSError):
+        return 0
+    total = kernel + user
+    return round(100 * (total - idle) / total) if total > 0 else 0
+
+
 # Whether the last pass held the PC awake, so the journal records each change and not each pass (issue 29); None before the first pass.
 AWAKE = None
 
@@ -428,9 +449,11 @@ def runs(entry, running):
 
 
 def holds(entry, running):
-    # Whether a session Artemis started holds its issues: it runs, waits for a resume, is blocked on an issue, or was archived on JP's word.
-    # One adopted once and blocked on JP's word is left for him, so no group is started again on every pass.
+    # Whether a session Artemis started holds its issues: it runs, waits for a resume, is blocked on an issue, or was stopped or archived on JP's
+    # word. One adopted once and blocked on JP's word is left for him, so no group is started again on every pass.
     state = entry.get("state", "running")
+    if state == "stopped":
+        return True
     if state == "blocked":
         return bool(entry.get("blocked_on") or entry.get("adopted"))
     if state == "archived":
@@ -510,9 +533,14 @@ def adopt(repo, slug, marked, group, held, running, starter=None):
     named = ", ".join("#" + str(n) for n in numbers)
     why = f"its group {named} of {slug} is in progress and no session worked it any more; the claim stands, so do not run open_steps.py claim for it again (C28)"
     entry = recorded(slug, numbers, held)
+    if entry and entry not in held["started"]:
+        # A session the ledger lost goes back into it; one JP stopped, as its journal's last stop on his word says, stays stopped and holds its group.
+        held["started"].append(entry)
+        last = producer.store().journal_last(entry["session_id"], ("session stopped", "session resumed", "session started"))
+        if last and last.get("kind") == "session stopped" and last.get("held"):
+            entry["state"] = "stopped"
+            return {"repo": slug, "session": entry["session_id"], "did": "held", "issues": numbers, "why": "it was stopped on JP's word, so it stays stopped and holds its group"}
     if entry and session_module.transcript(entry.get("folder"), entry["session_id"]):
-        if entry not in held["started"]:
-            held["started"].append(entry)
         entry.update(state="running", attempts=0, adopted=True)
         entry.pop("blocked", None), entry.pop("blocked_on", None)
         one = resumed(entry, running, why)
@@ -522,7 +550,7 @@ def adopt(repo, slug, marked, group, held, running, starter=None):
     return {"repo": slug, "did": "adopted", "issues": numbers, "session": entry["session_id"], "title": entry["title"], "why": f"its group {named} is in progress and no session worked it, so a new session works it under its claim (C28)"}
 
 
-def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, adopter=None, names=None):
+def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, adopter=None, names=None, cpu=None):
     # 1 pass. Returns what it did, 1 entry per repository it acted on or passed over, and journals each.
     from artemis import sessions as session_module
     from studio_jobs import jobs
@@ -596,7 +624,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     waited = False
     # Each group in progress that no session holds gets exactly 1 session under its claim, before any new group starts (issue 163). Its group is
     # in progress already, so the 1 group per repository of C27 does not hold it back; the limit on sessions and a held start do.
-    titles = None
+    titles, adopted, busy_cpu = None, 0, None
     for repo in repos:
         slug = slugs[repo]
         issues = look(slug) if slug else None
@@ -619,6 +647,14 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
                 waited = True
                 done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{busy} sessions run and the limit is {limit.get('value')}"})
                 continue
+            # They start at a pace the PC allows: at most adoptions_per_pass in 1 pass, and none while its processors are busy (issue 163).
+            if adopted >= SPEC["adoptions_per_pass"]:
+                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{adopted} group in progress was given a session in this pass, the most 1 pass gives"})
+                continue
+            busy_cpu = (cpu or cpu_load)() if busy_cpu is None else busy_cpu
+            if busy_cpu >= SPEC["cpu_load_max"]:
+                done.append({"repo": slug, "did": "held", "issues": numbers, "why": f"the PC's processors are {busy_cpu}% in use, at or over {SPEC['cpu_load_max']}%"})
+                continue
             coordinator.write_ledger(held)
             try:
                 one = adopt(repo, slug, marked, group, held, running, adopter)
@@ -627,7 +663,8 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
                 continue
             coordinator.write_ledger(held)
             held = coordinator.read_ledger()
-            busy += 1
+            if one["did"] in ("adopted", "resumed"):
+                busy, adopted = busy + 1, adopted + 1
             done.append(one)
     for repo in repos:
         slug = slugs[repo]
