@@ -1,4 +1,5 @@
 import ctypes
+import ctypes.wintypes
 import json
 import os
 import socket
@@ -111,7 +112,8 @@ class AppCase(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def launch(self, *extra):
-        env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/"}
+        # The program's window opens off the screen, out of the taskbar and the tray, so no test shows a window on JP's screen.
+        env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", "ARTEMIS_TEST_WINDOW": "offscreen"}
         proc = subprocess.Popen([EXE, f"--remote-debugging-port={self.debug}", f"--user-data-dir={self.profile}", *extra], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.procs.append(proc)
         return proc
@@ -161,6 +163,10 @@ class AppCase(unittest.TestCase):
         # The conversation opens with the short summary of the report (issue 127).
         self.assertIn("Beam: 1 merged", page.inner_text("#opening"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
+        # The test's window is off the screen, so JP never sees it.
+        rect = ctypes.wintypes.RECT()
+        user.GetWindowRect(ctypes.c_void_p(window_of(pid)), ctypes.byref(rect))
+        self.assertLess(rect.right, 0, "the test's window is on the screen")
         page.fill("#q", "Where is Aimia?")
         # With no desktop, as on the check's runner, a key press sent to the window is at times lost, so Enter is pressed until the page takes the message.
         for _ in range(10):

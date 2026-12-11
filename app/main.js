@@ -21,6 +21,9 @@ function atSignIn() {
   return { path: fs.existsSync(stable) ? stable : process.execPath, args: ["--hidden"] };
 }
 
+// A test's run of the real program puts its window off the screen, out of the taskbar and the tray, never takes the focus and raises no
+// notification, so the tests the studio's sessions run never show a window on JP's screen; Windows still counts the window as shown.
+const OFFSCREEN = process.env.ARTEMIS_TEST_WINDOW === "offscreen";
 // How often the app looks for a newer installed version of itself, in milliseconds (issue 131).
 const UPDATE = Number(process.env.ARTEMIS_UPDATE_MS) || 5000;
 
@@ -74,6 +77,7 @@ if (!app.requestSingleInstanceLock()) {
 function show() {
   if (!window) return;
   if (window.isMinimized()) window.restore();
+  if (OFFSCREEN) { window.showInactive(); return; }
   window.show();
   window.focus();
 }
@@ -103,7 +107,7 @@ async function look() {
     const asked = reply.ok ? await reply.json() : null;
     if (!asked || asked.id === told) return;
     told = asked.id;
-    if (window && window.isVisible() && window.isFocused()) return;
+    if (OFFSCREEN || (window && window.isVisible() && window.isFocused())) return;
     if (Notification.isSupported()) {
       const note = new Notification({ title: `${app.getName()}: a question for you`, body: `${asked.why ? asked.why + ": " : ""}${asked.question}`.slice(0, 250), icon: ICON });
       note.on("click", show);
@@ -162,9 +166,11 @@ async function start() {
   session.defaultSession.setPermissionRequestHandler((contents, permission, done) => done(false));
   const hidden = process.argv.includes("--hidden");
   window = new BrowserWindow({
-    width: 1100, height: 860, minWidth: 520, minHeight: 480, show: !hidden, backgroundColor: "#16181c", icon: ICON, title: app.getName(), autoHideMenuBar: true,
+    width: 1100, height: 860, minWidth: 520, minHeight: 480, show: !hidden && !OFFSCREEN, backgroundColor: "#16181c", icon: ICON, title: app.getName(), autoHideMenuBar: true,
+    ...(OFFSCREEN ? { x: -32000, y: -32000, skipTaskbar: true } : {}),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, "preload.js") },
   });
+  if (OFFSCREEN && !hidden) window.showInactive();
   window.setMenu(null);
   // The window shows the service's page and its own offline page and nothing else: a link elsewhere opens in the browser, and no page opens a window.
   // The shell loads the offline page itself, so no navigation goes to a file: address; a file dropped where the page does not take it would replace the chat page, and is refused (issue 113).
@@ -188,15 +194,17 @@ async function start() {
     }
   });
 
-  tray = new Tray(ICON);
-  tray.setToolTip(app.getName());
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "Open", click: show },
-    { label: "Start at sign-in", type: "checkbox", checked: app.getLoginItemSettings(atSignIn()).openAtLogin, click: item => app.setLoginItemSettings({ openAtLogin: item.checked, ...atSignIn() }) },
-    { type: "separator" },
-    { label: "Quit", click: () => { quitting = true; app.quit(); } },
-  ]));
-  tray.on("click", show);
+  if (!OFFSCREEN) {
+    tray = new Tray(ICON);
+    tray.setToolTip(app.getName());
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open", click: show },
+      { label: "Start at sign-in", type: "checkbox", checked: app.getLoginItemSettings(atSignIn()).openAtLogin, click: item => app.setLoginItemSettings({ openAtLogin: item.checked, ...atSignIn() }) },
+      { type: "separator" },
+      { label: "Quit", click: () => { quitting = true; app.quit(); } },
+    ]));
+    tray.on("click", show);
+  }
 
   ipcMain.handle("start-service", () => { startService(); load(); });
   if (restartIfNewer()) return;
