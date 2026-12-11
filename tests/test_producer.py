@@ -650,7 +650,8 @@ class ProducerCase(unittest.TestCase):
         # A question that reaches JP states the standards checked and why none decides it (issue 153).
         self.assertIn("Standards checked: ITIL 4. None decides it: JP's own choice, which no standard makes.", first["why"])
         key = first["fact_key"]
-        self.assertTrue(key.startswith("session.abc_123."))
+        # The key starts with the domain of the session's project, StudioPolicy in studio policy (issue 74).
+        self.assertTrue(key.startswith("studio_policy.session.abc_123."))
         self.assertEqual([entry["kind"] for entry in producer.journal_tail(5)].count("session question"), 1)
 
     def test_known_bad_a_terminal_sessions_question_nothing_waits_on_is_withdrawn(self):

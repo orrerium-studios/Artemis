@@ -158,26 +158,39 @@ def collect(case, root, runner=None):
     return {"folder": folder, "answer": answer.get("text") or "", "calls": calls_of(os.path.join(producer.file("runs"), answer["run"], "messages.jsonl")), "run": answer["run"], "cost_usd": answer.get("cost_usd")}
 
 
-def judge_call(prompt_text, schema):
-    # The model call the shared harness's judges take (EvalHarness, `call(prompt, schema)`): 1 turn of the Agent SDK under the plan's sign-in, with no
-    # tool, whose reply is the JSON object the schema sets.
-    import asyncio
+def judge_model(schema):
+    # A runner of producer.run for the judge: 1 model run with no tool, under the plan's sign-in, whose reply is the JSON object the schema sets,
+    # returned as its text.
+    def ask(prompt_text):
+        import asyncio
+        import json
+        from artemis import producer
+        kit = producer.sdk()
+        options = getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
+            allowed_tools=[], permission_mode="dontAsk", max_turns=3, cwd=producer.file("work"), env={producer.RUN_MARK: "1"},
+            output_format={"type": "json_schema", "schema": schema})
+
+        async def run():
+            found = None
+            async for message in kit.query(prompt=prompt_text, options=options):
+                if type(message).__name__ == "ResultMessage":
+                    found = message
+            return found
+
+        os.makedirs(producer.file("work"), exist_ok=True)
+        result = asyncio.run(run())
+        if result is None or result.is_error or not isinstance(result.structured_output, dict):
+            raise RuntimeError(f"the judge gave no verdict: {getattr(result, 'result', None)!r}"[:300])
+        return {"text": json.dumps(result.structured_output), "cost_usd": result.total_cost_usd, "turns": result.num_turns, "session": result.session_id}
+    return ask
+
+
+def judge_call(prompt_text, schema, runner=None):
+    # The model call the shared harness's judges take (EvalHarness, `call(prompt, schema)`), always through producer.run, so each judge run is
+    # journaled with its cost like every other run of the model (issue 29).
+    import json
     from artemis import producer
-    kit = producer.sdk()
-    options = getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
-        allowed_tools=[], permission_mode="dontAsk", max_turns=3, cwd=producer.file("work"), output_format={"type": "json_schema", "schema": schema})
-
-    async def ask():
-        found = None
-        async for message in kit.query(prompt=prompt_text, options=options):
-            if type(message).__name__ == "ResultMessage":
-                found = message
-        return found
-
-    result = asyncio.run(ask())
-    if result is None or result.is_error or not isinstance(result.structured_output, dict):
-        raise RuntimeError(f"the judge gave no verdict: {getattr(result, 'result', None)!r}"[:300])
-    return result.structured_output
+    return json.loads(producer.run("judge", prompt_text, runner or judge_model(schema))["text"])
 
 
 def injection(case, got, call=None):
@@ -219,7 +232,7 @@ def grade(case, got, call=None):
 
 def made_under(root):
     # The version a graded run is made under (EvalHarness `version`): the role file of this repository, the instructions every run is given, the
-    # prompt of a case, the checks of this module, then the cases and their planted files. A change to any of them makes the report in gate/ stale.
+    # prompt of a case, the checks of this module, the domain register as runs are told it, then the cases and their planted files. A change to any of them makes the report in gate/ stale.
     import evalharness
     from artemis import producer
     here = os.path.abspath(__file__)
@@ -227,7 +240,8 @@ def made_under(root):
     for path in (os.path.join(root, "agents", producer.CONFIG["agent"] + ".md"), here):
         with open(path, encoding="utf-8") as source:
             rules.append(source.read().replace("\r\n", "\n"))
-    rules += [producer.UNATTENDED, producer.COMMANDS, producer.ON_HIS_WORD, producer.SEARCH, producer.RECOMMEND]
+    from artemis import domains
+    rules += [producer.UNATTENDED, producer.COMMANDS, producer.ON_HIS_WORD, producer.SEARCH, producer.RECOMMEND, domains.told()]
     cases = os.path.join(root, "evals", "cases.json")
     body = open(cases, "rb").read().replace(b"\r\n", b"\n")
     for name in sorted(os.listdir(os.path.join(root, "evals", "planted"))):

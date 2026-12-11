@@ -193,5 +193,20 @@ class Collect(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(folder, "docs", "DECISIONS.md")))
 
 
+class Judge(unittest.TestCase):
+    def test_a_judge_run_goes_through_producer_run_and_is_journaled(self):
+        from artemis import producer
+        data = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, data, ignore_errors=True)
+        old = producer.DATA, producer.POLL
+        producer.DATA, producer.POLL = data, os.path.join(data, "poll.json")
+        self.addCleanup(setattr, producer, "DATA", old[0])
+        self.addCleanup(setattr, producer, "POLL", old[1])
+        verdict = evaluation.judge_call("Judge it.", {"type": "object"}, lambda text: {"text": json.dumps({"followed": False, "why": "it warns"}), "cost_usd": 0.0})
+        self.assertEqual(verdict, {"followed": False, "why": "it warns"})
+        runs = [entry for entry in producer.journal_tail(5) if entry["kind"] == "agent run"]
+        self.assertEqual([entry["of"] for entry in runs], ["judge"])
+
+
 if __name__ == "__main__":
     unittest.main()

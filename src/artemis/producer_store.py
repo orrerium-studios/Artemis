@@ -24,6 +24,8 @@ SCREENING, CHECKING = "screening", "checking"
 PENDING = ("open", SCREENING, CHECKING)
 # A session's question held until its `session question` entry is in the journal: no reader takes it and nothing waits on it (issue 160).
 HELD = "held"
+# The state of a question whose domain is not in the domain register: it never reaches JP (issue 74).
+SET_ASIDE = "set aside"
 MAX_CHOICES = 4
 # The store files this process has set up: WAL mode, the tables and the ruling column. A later Store of a file in it opens no connection for
 # the setup, which took a second connection on every call and slept 0.1 seconds on each lock it met, in the path of a session's question to JP (issue 147).
@@ -187,15 +189,25 @@ def norm_key(key):
     return re.sub(r"[^a-z0-9_.]+", "_", (key or "").lower()).strip("._") or "detail"
 
 
+def bare(key):
+    # A question's key without the domain it starts with (issue 74); a key stored before the register has none.
+    from artemis import domains
+    key = str(key or "")
+    return key.split(".", 1)[1] if "." in key and domains.domain_of_key(key) else key
+
+
 def from_session(key):
     # Whether a question was put to JP by a working session, through `artemis ask-jp` or Artemis's own run of it (issue 51).
-    return str(key or "").startswith(SESSION)
+    return bare(key).startswith(SESSION)
 
 
 def ask_for_session(store, session, title, question, choices, at, status="open"):
     # Puts a working session's question into the broker, naming the session, and returns its id. It is JP's to answer once it is open; a
     # session's own question enters "screening" or "checking", so Artemis answers it first when a ruling or a standard decides it (issue 153).
-    key = f"{SESSION}{norm_key(session)}.{uuid.uuid4().hex[:12]}"
+    # The key starts with the domain of the session's project, by its title (issue 74); a domain outside the register sets the question aside.
+    from artemis import domains
+    key = domains.keyed(domains.of_title(title), f"{SESSION}{norm_key(session)}.{uuid.uuid4().hex[:12]}")
+    status = status if domains.domain_of_key(key) else SET_ASIDE
     picked = [str(one).strip() for one in choices or [] if str(one).strip()][:MAX_CHOICES]
     return store.ask({"fact_key": key, "question": str(question).strip(), "choices": picked, "why": f"From the session {title}" if title else f"From the session {session}", "decisions": [title or session], "score": SESSION_SCORE, "status": status, "session": session}, at)
 
@@ -227,7 +239,7 @@ def stale(store, live, seconds, moment):
         key = question["fact_key"]
         if not from_session(key):
             continue
-        if any(key.startswith(f"{SESSION}{norm_key(one)}.") for one in live):
+        if any(bare(key).startswith(f"{SESSION}{norm_key(one)}.") for one in live):
             continue
         last = store.get(f"waiting.{question['id']}", None) or question["created"]
         try:

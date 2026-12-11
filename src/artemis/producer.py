@@ -223,8 +223,8 @@ def rule_path(folder):
     return "/" + folder.rstrip("/") if folder.startswith("/") else "//" + folder
 
 
-def agent_options(approving=False):
-    # The settings of 1 agent run: the role on top of the assistant's own tool instructions, a fixed list of allowed tools and folders, and a permission mode that refuses what the list does not allow; in JP's conversation (approving) a call outside the list goes to the permission callback, which puts it to him (issue 3).
+def agent_options(approving=False, domain=None):
+    # The settings of 1 agent run: the role on top of the assistant's own tool instructions, the domain register, the allowed tools and folders of the run's domain, or of every domain (issue 74), and a permission mode that refuses what the list does not allow; in JP's conversation (approving) a call outside the list goes to the permission callback, which puts it to him (issue 3).
     work = file("work")
     os.makedirs(work, exist_ok=True)
     # A ruling worktree goes to the folder new worktrees go to, which the setting STUDIO_WORKTREES may put outside the studio roots (issue 186):
@@ -232,13 +232,14 @@ def agent_options(approving=False):
     # the ruling worktrees in the studio roots' Worktrees folder.
     from artemis import coordinator
     trees = coordinator.worktrees_folder()
-    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD.replace("<worktrees folder>", trees), SEARCH, RECOMMEND)
-    allowed = list(CONFIG["allowed_tools"])
+    from artemis import domains
+    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD.replace("<worktrees folder>", trees), SEARCH, RECOMMEND, domains.told())
+    allowed = domains.tools(domain)
     log = "/*Ruling*/docs/DECISIONS.md)"
     covered = {spec if spec.startswith("//") else rule_path(os.path.expanduser(spec)) for spec in (one[len("Edit("):-len(log)] for one in allowed if one.startswith("Edit(") and one.endswith(log))}
     if rule_path(trees) not in covered:
         allowed.append(f"Edit({rule_path(trees)}{log}")
-    folders = [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]]
+    folders = [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in domains.folders(domain)]
     if not any(os.path.normcase(trees).startswith(os.path.normcase(os.path.join(folder, ""))) or os.path.normcase(trees) == os.path.normcase(folder) for folder in folders):
         folders.append(trees)
     options = {
@@ -314,10 +315,11 @@ def run_agent(prompt, resume=None):
     kit = sdk()
     heard = STREAM.get()
     approving = APPROVE.get()
+    domain = DOMAIN.get()
     # Every tool call passes the tool guard first, which refuses a command the allowed tools' text patterns would let through and the instructions forbid (issue 44); in JP's conversation it puts that call to JP instead, through the permission callback (issue 3).
     guard = {"PreToolUse": [kit.HookMatcher(matcher=None, hooks=[tool_guard.ask_hook if approving else tool_guard.hook])]}
     more = {"can_use_tool": approve} if approving else {}
-    options = getattr(kit, assistant().capitalize() + "AgentOptions")(**agent_options(approving), hooks=guard, **more, **({"resume": resume} if resume else {}), **({"include_partial_messages": True} if heard else {}))
+    options = getattr(kit, assistant().capitalize() + "AgentOptions")(**agent_options(approving, domain), hooks=guard, **more, **({"resume": resume} if resume else {}), **({"include_partial_messages": True} if heard else {}))
 
     async def run():
         result = None
@@ -351,6 +353,8 @@ def run_agent(prompt, resume=None):
 # The kinds of run JP starts himself, in which a call outside the allowed list waits for his approval (issue 3); every other run is unattended and refuses it.
 APPROVING = ("chat", "ask")
 APPROVE = contextvars.ContextVar("producer_approve", default=False)
+# The domain of the register a run is scoped to, which gives it that domain's tools and folders alone; None gives the union of every domain (issue 74).
+DOMAIN = contextvars.ContextVar("producer_domain", default=None)
 # Who asks, as the broker names a question of Artemis's own conversation, and the seconds between 2 looks for JP's answer.
 ASKER = "artemis-conversation"
 APPROVAL_LOOK = 0.5
@@ -385,7 +389,7 @@ async def approve(tool, data, context):
     return kit.PermissionResultDeny(message=f"JP denied this in the window: {words}" if words is not None else "JP did not allow this in the window; do not run it.")
 
 
-def run(kind, prompt, runner=None, resume=None, heard=None):
+def run(kind, prompt, runner=None, resume=None, heard=None, domain=None):
     # 1 run of the agent in a folder of its own (the run folders of ProtoZoa): the prompt, every message of the SDK, the answer, and a record with the seconds, the cost in US dollars and the token counts. A run that fails keeps its folder and its error.
     runner = runner or run_agent
     started = now()
@@ -393,8 +397,8 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     folder = os.path.join(file("runs"), run_id)
     os.makedirs(folder)
     write_atomic(os.path.join(folder, "prompt.md"), prompt)
-    record = {"id": run_id, "at": stamp(started), "kind": kind, "resumed": resume}
-    marks = TRACE.set(os.path.join(folder, "messages.jsonl")), STREAM.set(heard), APPROVE.set(kind in APPROVING)
+    record = {"id": run_id, "at": stamp(started), "kind": kind, "resumed": resume, "domain": domain}
+    marks = TRACE.set(os.path.join(folder, "messages.jsonl")), STREAM.set(heard), APPROVE.set(kind in APPROVING), DOMAIN.set(domain)
     # Each run of the model, whatever its kind, is journaled with its record's id, and so is a run that fails (issue 29); every tool call in it is journaled by the tool guard.
     try:
         answer = runner(prompt, resume=resume) if resume else runner(prompt)
@@ -408,6 +412,7 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
         TRACE.reset(marks[0])
         STREAM.reset(marks[1])
         APPROVE.reset(marks[2])
+        DOMAIN.reset(marks[3])
     record.update(seconds=round((now() - started).total_seconds(), 1), cost_usd=answer.get("cost_usd"), turns=answer.get("turns"), usage=answer.get("usage"), session=answer.get("session"))
     write_atomic(os.path.join(folder, "answer.md"), answer.get("text") or "")
     write_atomic(os.path.join(folder, "run.json"), json.dumps(record, indent=1, default=str))
@@ -590,14 +595,17 @@ def chat(question, runner=None, heard=None, project="", done=None):
     # done, when given, runs under CHAT_LOCK in the same step that keeps the turn, so the question in flight ends as its answer is kept (issue 145).
     talk = load(chat_key(project), {})
     about = f" This conversation is about the project {project} alone: keep to its records, its sessions and its issues." if project else ""
+    # A project's conversation is scoped to that project's domain of the register, with its tools and folders alone (issue 74).
+    from artemis import domains
+    scope = domains.of_repository(project) if project else None
     answer = None
     if talk.get("session"):
         try:
-            answer = run("chat", f"JP says: {question}{retrieved(question)}", runner, resume=talk["session"], heard=heard)
+            answer = run("chat", f"JP says: {question}{retrieved(question)}", runner, resume=talk["session"], heard=heard, domain=scope)
         except Exception as error:  # A conversation the SDK can no longer resume starts again below.
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
-        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
+        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard, domain=scope)
     text = held_to_standard((answer.get("text") or "").strip(), "chat")
     with CHAT_LOCK:
         # The conversation is read again, so a line the screen wrote while the model ran is kept (issue 153).

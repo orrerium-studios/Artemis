@@ -110,7 +110,9 @@ def ask_not_started(slug, number, title, why):
     # issue was passed over with no error and no question). Returns the question's id, or None when it was already asked.
     from artemis import producer_store
     store = producer.store()
-    key = f"supervisor.not_started.{producer_store.norm_key(slug)}.{number}"
+    # The key starts with the domain of the issue's repository (issue 74).
+    from artemis import domains
+    key = domains.keyed(domains.of_repository(slug), f"supervisor.not_started.{producer_store.norm_key(slug)}.{number}")
     if store.rows("select id from questions where fact_key = ?", (key,)):
         return None
     question = f"Artemis cannot start {slug}#{number} {title}, which a session handed off to it: {why}"
