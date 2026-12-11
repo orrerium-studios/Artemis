@@ -3,6 +3,7 @@
 # last, beside 1 pane that holds the conversation or session picked. Everything is read from its record when asked: the projects from the routine
 # (projects.catalog), the conversations from the store, the sessions from the ledger coordinator.json, the sessions Artemis runs now and each
 # session's own record sessions/<id>.jsonl, so nothing is copied (C78).
+import functools
 import json
 import os
 import threading
@@ -202,6 +203,13 @@ def pull_of(slug, branch, moment=None, reader=None, starter=None):
 PULLING = set()
 
 
+@functools.lru_cache(maxsize=4096)
+def rendered(text):
+    # What a session wrote, rendered as the master chat renders Artemis's answers (bold, code, lists, tables), each line escaped first; kept by its
+    # text, as a session's pane is read again on every update.
+    return producer.to_html(text)
+
+
 def session(session_id, reader=None, starter=None):
     # 1 session's pane: its title, project, issues, branch, pull request, state mark and steps, from the ledger, its live state and its record; None when the ledger holds no session by that id.
     from artemis import sessions
@@ -219,5 +227,5 @@ def session(session_id, reader=None, starter=None):
         "pull_read": (entry.get("repo"), entry.get("branch")) in PULLS,
         "mark": mark(entry.get("state", "running"), (live or {}).get("state"), key in asking()), "state": (live or {}).get("state") or entry.get("state", "running"),
         "blocked": entry.get("blocked"), "live": bool(live), "working": bool(live) and live.get("state") in ("working", "starting"),
-        "steps": [{"at": step.get("at"), "kind": step.get("kind"), "text": step.get("text", "")} for step in steps],
+        "steps": [{"at": step.get("at"), "kind": step.get("kind"), "text": step.get("text", ""), **({"html": rendered(step.get("text", ""))} if step.get("kind") == "text" else {})} for step in steps],
     }

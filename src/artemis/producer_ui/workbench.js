@@ -278,7 +278,8 @@ class Conv {
     for (const step of s.steps) {
       if (TOOL_STEPS.includes(step.kind)) { tools.push(step); continue; }
       flush();
-      if (step.kind === "text") parts.push('<div class="a">' + plain(step.text) + "</div>");
+      // What the session wrote, as the service rendered it, made safe there (workspace.rendered); plain text when the service sent none.
+      if (step.kind === "text") parts.push('<div class="a">' + (step.html != null ? step.html : plain(step.text)) + "</div>");
       else if (step.kind === "message") parts.push('<div class="q">' + plain(step.text) + "</div>");
       else if (step.kind === "question") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>Asked you: " + plain(step.text) + "</p>");
       else if (step.kind === "answer") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>Your answer reached it.</p>");

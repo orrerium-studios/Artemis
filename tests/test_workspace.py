@@ -65,7 +65,7 @@ class WorkspaceCase(Case):
     def test_a_sessions_pane_reads_its_record_when_it_no_longer_runs(self):
         os.makedirs(producer.file("sessions"), exist_ok=True)
         with open(os.path.join(producer.file("sessions"), "s-2.jsonl"), "w", encoding="utf-8") as f:
-            for kind, text in (("started", "Go."), ("text", "I read the bake."), ("tool", "Read: src/bake.py"), ("message", "Why twice?"), ("text", "2 passes call it.")):
+            for kind, text in (("started", "Go."), ("text", "I read the bake."), ("tool", "Read: src/bake.py"), ("message", "Why twice?"), ("text", "**2 passes** call <it>.")):
                 f.write(json.dumps({"at": producer.stamp(), "kind": kind, "text": text}) + "\n")
         # No pane waits on GitHub (docs/DECISIONS.md:51): the pull request is read in the background, and the pane says it is not read yet.
         workspace.PULLS.clear()
@@ -78,6 +78,10 @@ class WorkspaceCase(Case):
         pane = workspace.session("s-2", reader=reader, starter=later.append)
         self.assertEqual((pane["pull"]["number"], pane["pull_read"], len(later)), (30, True, 1))
         self.assertEqual([step["kind"] for step in pane["steps"]], ["started", "text", "tool", "message", "text"])
+        # Known bad: until this change a session's words showed their markdown as typed, **asterisks** and all, beside the master chat's rendered
+        # answers. What the session wrote is rendered, its own markup escaped; JP's message and the tool steps stay plain.
+        self.assertIn("<strong>2 passes</strong> call &lt;it&gt;.", pane["steps"][4]["html"])
+        self.assertNotIn("html", pane["steps"][3])
         self.assertIsNone(workspace.session("no-such-id"))
 
 
