@@ -48,6 +48,8 @@ class Client:
     def __init__(self, session, requests):
         self.session, self.requests, self.queries, self.results, self.stopped = session, list(requests), [], [], False
         self.turns = asyncio.Queue()
+        # When each request went to the permission callback, the start of issue 69's measure "from the request to the window's question".
+        self.requested = []
 
     async def connect(self):
         pass
@@ -61,6 +63,7 @@ class Client:
             await self.turns.get()
             while self.requests:
                 tool, data, title = self.requests.pop(0)
+                self.requested.append(time.monotonic())
                 self.results.append(await self.session.permission(tool, data, types.SimpleNamespace(title=title)))
             yield ResultMessage("Done.", 0.25)
 
@@ -77,6 +80,8 @@ class Base(unittest.TestCase):
         self.root = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(setattr, producer, "DATA", producer.DATA)
         producer.DATA = self.root
+        # The store exists before a session starts, as the running service's does; making a new file is not in the time from a request to JP's window (issue 147).
+        producer.store()
         kit = types.SimpleNamespace(PermissionResultAllow=Allow, PermissionResultDeny=Deny, HookMatcher=HookMatcher, ToolAgentOptions=Options)
         for name, stand_in in (("assistant", lambda: "tool"), ("sdk", lambda: kit)):
             self.addCleanup(setattr, producer, name, getattr(producer, name))
@@ -97,13 +102,15 @@ class Base(unittest.TestCase):
         one = running.open(self.root, "Artemis: #7 A session", prompt=prompt)
         return running, one
 
-    def open_question(self, limit=1.0):
-        # The first open question in the broker and the seconds it took to arrive.
+    def open_question(self, limit=5.0):
+        # The first open question in the broker and the seconds from the session's first request to it, which issue 69 measures; the
+        # session's start is not in it (issue 147). The limit is only how long the test waits, as in settled.
         begun = time.monotonic()
         while time.monotonic() - begun < limit:
             found = producer_store.next_question(producer.store())
             if found:
-                return found, time.monotonic() - begun
+                arrived = time.monotonic()
+                return found, arrived - min(moment for client in self.clients for moment in client.requested)
             time.sleep(0.01)
         self.fail(f"no question reached the broker within {limit} seconds")
 
