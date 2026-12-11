@@ -347,6 +347,22 @@ class StartExistingCase(StartCase):
         self.assertEqual(str(refused.exception), "Not started: a group of x is in progress.")
 
 
+class ClaimedCase(Case):
+    # Issue 163: a group already in progress that no session holds gets a session that keeps its claim and carries on its earlier work.
+    def test_the_session_of_a_group_in_progress_claims_nothing_and_is_titled_with_its_milestone(self):
+        self.patch(coordinator, "project_name", lambda slug: "StudioOperations")
+        self.patch(coordinator, "worktree", lambda repo, branch: f"{repo}-{branch}")
+        self.patch(coordinator, "work_left", lambda slug, numbers: ["group-76 (pull request #165)"])
+        opened = []
+        entry = coordinator.start_claimed("C:/s/Artemis", "orrerium-studios/Artemis", [(74, "Register"), (76, "Evaluation"), (92, "Marketing")], (9, "Group #3"), opener=lambda folder, name, session_id, prompt: opened.append((name, prompt)))
+        self.assertEqual((entry["title"], entry["branch"], entry["adopted"]), ("StudioOperations: Milestone 9 Group #3", "group-74", True))
+        name, prompt = opened[0]
+        self.assertIn("do not run `open_steps.py claim`", prompt)
+        self.assertNotIn("open_steps.py\" claim", prompt)
+        self.assertIn("group-76 (pull request #165)", prompt)
+        self.assertEqual([one["session_id"] for one in coordinator.read_ledger()["started"]], [entry["session_id"]])
+
+
 class JournalCase(Case):
     # Issue 29 (JP's ruling of 2026-12-05, docs/DECISIONS.md:14): each action of the coordinator writes its journal
     # entry before it reports done, and a failed one writes its `_failed` entry before it raises, with stand-ins for git, GitHub and the terminal.

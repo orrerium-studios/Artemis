@@ -123,6 +123,10 @@ def journal_tail(count):
     return store().journal_tail(count)
 
 
+def journal_of(kind, count):
+    return store().journal_of(kind, count)
+
+
 # How a call outside the forms below ends: refused in a run no one watches, and put to JP for his Allow or Deny in his conversation (issue 3).
 UNATTENDED = "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. "
 APPROVED = (
