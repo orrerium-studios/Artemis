@@ -127,9 +127,20 @@ class AppCase(unittest.TestCase):
 
     def launch(self, *extra):
         env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", **TEST_WINDOW}
-        proc = subprocess.Popen([EXE, f"--remote-debugging-port={self.debug}", f"--user-data-dir={self.profile}", *extra], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # The program's own output goes to a file in its profile, so a test that fails to reach it can say what the program reported.
+        with open(os.path.join(self.profile, f"output-{len(self.procs)}.txt"), "wb") as output:
+            proc = subprocess.Popen([EXE, f"--remote-debugging-port={self.debug}", f"--user-data-dir={self.profile}", *extra], env=env, stdout=output, stderr=output)
         self.procs.append(proc)
         return proc
+
+    def said(self):
+        # Each started program's exit code (None while it runs) and the last lines it wrote, for a failure message.
+        told = []
+        for number, proc in enumerate(self.procs):
+            with open(os.path.join(self.profile, f"output-{number}.txt"), "rb") as output:
+                lines = [line for line in output.read().decode("utf-8", "replace").splitlines() if line.strip()]
+            told.append(f"program {number}: exit {proc.poll()}, output: {' | '.join(lines[-5:])}")
+        return "; ".join(told)
 
     def page(self):
         # The real window's page, reached through the app's debugging port.
@@ -138,7 +149,9 @@ class AppCase(unittest.TestCase):
                 return bool(json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.debug}/json", timeout=2).read()))
             except OSError:
                 return False
-        self.assertTrue(wait_for(ready), "the app did not open its debugging port")
+        started = time.monotonic()
+        opened = wait_for(ready)
+        self.assertTrue(opened, f"the app did not open its debugging port {self.debug} in {time.monotonic() - started:.1f} s; {self.said()}")
         found = []
 
         def listed():
