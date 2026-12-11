@@ -87,6 +87,40 @@ def store():
     return producer_store.Store(file("artemis.db"))
 
 
+# The store kept open for each data file while an event stream reads it, with the count of streams that hold it (issue 216).
+KEPT, KEPT_LOCK = {}, threading.Lock()
+
+
+def hold_kept():
+    # Holds the kept store of the data folder for 1 event stream, opening it for the first, and returns its path for release_kept.
+    path = file("artemis.db")
+    with KEPT_LOCK:
+        held = KEPT.get(path) or [producer_store.Kept(path), 0]
+        held[1] += 1
+        KEPT[path] = held
+    return path
+
+
+def release_kept(path):
+    # Lets go of 1 stream's hold on the kept store, and closes it when no stream holds it, so its folder can be deleted. It is closed before it
+    # leaves KEPT, so a store no longer listed is closed; a read that took it just before reads the file per call.
+    with KEPT_LOCK:
+        held = KEPT.get(path)
+        if not held:
+            return
+        held[1] -= 1
+        if held[1] > 0:
+            return
+        held[0].close()
+        del KEPT[path]
+
+
+def reader():
+    # The store the event stream and the window app's fetch of the next question read: the kept store while a stream holds it, else the store opened per call (issue 216).
+    held = KEPT.get(file("artemis.db"))
+    return held[0] if held else store()
+
+
 def load(key, default):
     return store().get(key, default)
 
@@ -485,9 +519,9 @@ def to_html(markdown):
     return "\n".join(out)
 
 
-def spend_today():
-    # Adds up what today's runs cost, every kind of run in the runs table (issue 46).
-    runs = store().runs_of_day(now().date().isoformat())
+def spend_today(db=None):
+    # Adds up what today's runs cost, every kind of run in the runs table (issue 46); db is the store to read, the one opened per call when not given.
+    runs = (db or store()).runs_of_day(now().date().isoformat())
     return len(runs), round(sum(run["cost_usd"] or 0 for run in runs), 2)
 
 
@@ -719,9 +753,9 @@ SESSION_COST_SECONDS = 60
 
 
 
-def cost_today():
+def cost_today(db=None):
     # Today's whole cost, Artemis's own runs and the sessions' turns, for the status bar of every place (docs/WINDOW.md, Status bar).
-    return round(spend_today()[1] + session_cost_today(), 2)
+    return round(spend_today(db)[1] + session_cost_today(), 2)
 
 
 def session_cost_today():
@@ -763,7 +797,9 @@ def session_marks():
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
     # It carries the version of the service, so a page loaded from an earlier version reloads itself once a new one installs (issue 131).
-    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": load(CHATS_CHANGED, 0), "questions": len(store().questions("open")), "sessions": session_marks(), "version": RUNNING_VERSION, "places": load("places read at", None), "cost": cost_today()}
+    # It reads the store kept open while a stream holds it, as every quarter second's open of the file risked a stall of seconds (issue 216).
+    db = reader()
+    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": db.get(CHATS_CHANGED, 0), "questions": len(db.questions("open")), "sessions": session_marks(), "version": RUNNING_VERSION, "places": db.get("places read at", None), "cost": cost_today(db)}
 
 
 def version(running=None, found=None):
@@ -1083,7 +1119,8 @@ def wait_jp(one, poll=2.0):
 
 def next_asked():
     # The question the broker hands JP next, as the window app reads it to tell him a new one arrived: its id, its words and where it came from, or None (issue 55).
-    asked = producer_store.next_question(store())
+    # Read from the store the app's event stream keeps open, so the fetch the stream's beat starts opens no file (issue 216).
+    asked = producer_store.next_question(reader())
     return {"id": asked["id"], "question": asked["question"], "why": asked["why"]} if asked else None
 
 
@@ -1380,16 +1417,21 @@ def site(runner=None, port=None):
     async def events(request):
         async def stream():
             last, quiet = None, 0
-            while not await request.is_disconnected():
-                now_ = json.dumps(await run_in_threadpool(pulse))
-                if now_ != last:
-                    last, quiet = now_, 0
-                    yield f"data: {now_}\n\n"
-                else:
-                    quiet += 1
-                    if quiet % 60 == 0:
-                        yield ": still here\n\n"
-                await asyncio.sleep(0.25)
+            # The stream holds the store kept open while it runs, and lets go of it however it ends (issue 216).
+            kept = await run_in_threadpool(hold_kept)
+            try:
+                while not await request.is_disconnected():
+                    now_ = json.dumps(await run_in_threadpool(pulse))
+                    if now_ != last:
+                        last, quiet = now_, 0
+                        yield f"data: {now_}\n\n"
+                    else:
+                        quiet += 1
+                        if quiet % 60 == 0:
+                            yield ": still here\n\n"
+                    await asyncio.sleep(0.25)
+            finally:
+                release_kept(kept)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={**fresh, "X-Accel-Buffering": "no"})
 
     async def new(request):
