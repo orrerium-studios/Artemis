@@ -298,7 +298,9 @@ h2 .count { color: var(--fg3); font-weight: 400; margin-left: 4px; }
 .pcard header { display: flex; align-items: baseline; gap: 8px; width: 100%; }
 .pcard h3 { margin: 0; font-size: 16px; line-height: 22px; color: var(--fg1); }
 .pcard .kind { margin-left: auto; color: var(--fg3); font-size: 12px; padding: 0 8px; border: 1px solid var(--stroke2); border-radius: 10px; }
-.pcard .line { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); font-size: 13px; display: flex; align-items: center; gap: 6px; max-width: 100%; }
+/* A card's line is a block, not a flex box, so a line too long for the card ends in an ellipsis rather than mid-word. */
+.pcard .line { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); font-size: 13px; display: block; max-width: 100%; }
+.pcard .line .dot { margin-right: 6px; vertical-align: 1px; }
 .pcard .line.warn { color: var(--warn); }
 /* A parked project's card is marked by its border, not faded, so its words keep the contrast of WCAG 2.2, 1.4.3. */
 .pcard.parked { box-shadow: none; border-style: dashed; }

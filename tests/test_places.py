@@ -123,6 +123,17 @@ class PlacesCase(Case):
         places.merge_again(self.beam)
         self.assertEqual(places.last_merge(self.beam)["title"], "Bake once (#20)")
 
+    def test_known_bad_a_merge_shows_its_pull_requests_title_and_number(self):
+        # Known bad: on JP's records the last merge read "Merge pull request #234 from orrerium-studios/group-229", git's subject of GitHub's merge.
+        who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        git(self.beam, "checkout", "-q", "-b", "group-229")
+        git(self.beam, *who, "commit", "-q", "--allow-empty", "-m", "Bake once")
+        git(self.beam, "checkout", "-q", report.BASE)
+        git(self.beam, *who, "merge", "-q", "--no-ff", "group-229", "-m", "Merge pull request #234 from orrerium-studios/group-229", "-m", "Bake each light once")
+        self.assertEqual(places.read_merge(self.beam)["title"], "Bake each light once (#234)")
+        # The control: a commit that is not GitHub's merge keeps its own subject.
+        self.assertEqual(places.read_merge(self.artemis)["title"], "Window draft 4 (#134)")
+
     def test_the_warm_up_reads_each_checkout_so_the_first_view_does_not_wait_on_git(self):
         places.warm()
         self.assertEqual(sorted(places.MERGES), sorted([self.beam, self.artemis]))

@@ -6,6 +6,7 @@
 # SPEC["refresh_minutes"]. The view shows when the snapshot was read. Nothing is copied by hand (C78): the snapshot is a cache of GitHub's record.
 import concurrent.futures
 import os
+import re
 import subprocess
 import threading
 import time
@@ -77,14 +78,22 @@ def read_merge(folder):
         return None
     for ref in (f"origin/{report.BASE}", report.BASE):
         try:
-            done = subprocess.run(["git", "-C", folder, "log", "-1", "--first-parent", "--format=%cI%x1f%s", ref, "--"], capture_output=True, text=True,
+            done = subprocess.run(["git", "-C", folder, "log", "-1", "--first-parent", "--format=%cI%x1f%s%x1f%b", ref, "--"], capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=SPEC["git_seconds"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired):
             return None
         if done.returncode == 0 and SEPARATOR in done.stdout:
-            at, title = done.stdout.strip().split(SEPARATOR, 1)
-            return {"at": at, "title": title}
+            at, subject, body = (done.stdout.strip().split(SEPARATOR, 2) + [""])[:3]
+            return {"at": at, "title": merge_title(subject, body)}
     return None
+
+
+def merge_title(subject, body):
+    # A merge commit GitHub makes says "Merge pull request #N from <branch>", and the pull request's title is the first line of its body: the
+    # title, with its number, is what JP knows the merge by.
+    found = re.match(r"Merge pull request #(\d+) from \S+$", subject.strip())
+    title = next((line.strip() for line in body.splitlines() if line.strip()), "")
+    return f"{title} (#{found.group(1)})" if found and title else subject
 
 
 # The unit separator git puts between a commit's date and its subject, as --format's %x1f asks.
