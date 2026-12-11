@@ -145,11 +145,17 @@ function drawTurn(t) {
   return '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>";
 }
 
+// A question's why: its first line names who asks; the lines after it, which the screen adds (issue 153), say why no ruling or standard
+// answered it, so it reached JP.
+const firstLine = why => (why || "").split("\n")[0];
+const screened = why => (why || "").split("\n").slice(1).join(" ").trim();
+
 function sourceOf(question, inSession) {
   // Who asks, as the question card names it: "ProtoZoa #198 asks", or "This session asks you" in the session that asks.
   if (inSession) return "This session asks you";
-  const title = (question.why || "").replace(/^From the session /, "");
-  if (!question.why || title === question.why) return NAME + " asks";
+  const first = firstLine(question.why);
+  const title = first.replace(/^From the session /, "");
+  if (!first || title === first) return NAME + " asks";
   const found = title.match(/^(.*?):\s*(#\d+)/);
   return (found ? found[1] + " " + found[2] : title) + " asks";
 }
@@ -303,7 +309,8 @@ class Conv {
   questions() {
     // The questions this conversation pins: every one in the master chat, a session's own in that session, none in another chat (docs/WINDOW.md).
     if (this.isMaster) return known.questions;
-    if (this.item.kind === "session" && this.session) return known.questions.filter(one => (one.why || "").endsWith(this.session.title));
+    // A session's question is known by its session's id; one asked before the store kept it (issue 153), by the session named on its first line.
+    if (this.item.kind === "session" && this.session) return known.questions.filter(one => one.session ? one.session === this.item.id : firstLine(one.why).endsWith(this.session.title));
     return [];
   }
 
@@ -327,7 +334,7 @@ class Conv {
       ? '<p class="mine">You replied: ' + plain(q.replied) + '</p><p class="note">The session has your reply; its response comes here when it asks again.</p><p><button type="button" class="subtle settle">It is answered</button></p>'
       : '<div class="choices"></div><form class="own"><label class="grow"><span class="hide">Your answer or reply in your own words</span><textarea class="words" rows="1" placeholder="Or answer in your own words"></textarea></label><button>Answer</button><button type="button" class="subtle reply">Reply</button><button type="button" class="subtle skip">Skip</button></form>';
     const moves = list.length > 1 ? '<span class="moves note"><button type="button" class="subtle icon-button previous" aria-label="Previous question">&lsaquo;</button>' + (at + 1) + " of " + list.length + '<button type="button" class="subtle icon-button next" aria-label="Next question">&rsaquo;</button></span>' : "";
-    box.innerHTML = '<div class="card-head"><h2 class="source">' + plain(sourceOf(q, this.item.kind === "session")) + "</h2>" + moves + "</div>" + thread + '<p class="asks">' + plain(q.question) + "</p>" + own;
+    box.innerHTML = '<div class="card-head"><h2 class="source">' + plain(sourceOf(q, this.item.kind === "session")) + "</h2>" + moves + "</div>" + thread + '<p class="asks">' + plain(q.question) + "</p>" + (screened(q.why) ? '<p class="note screened">' + plain(screened(q.why)) + "</p>" : "") + own;
     const field = box.querySelector(".words");
     if (typing && field) { field.value = typing; if (hadFocus) field.focus(); }
     // Every answer goes into the master chat, with the question it answers (#137); an answer given in 1 place clears the question in both.

@@ -83,13 +83,36 @@ def save(key, value):
     store().put(key, value)
 
 
+# How long a write retries a swap that Windows refuses while a reader holds the file open without delete sharing, as open() holds it, and the
+# wait between tries, in seconds: pip's own retry of os.replace for that sharing violation (pip, src/pip/_internal/utils/filesystem.py,
+# `retry(stop_after_delay(1), wait_fixed(0.25))`; issue 149).
+SWAP_RETRY = (1.0, 0.25)
+
+
 def write_atomic(path, text):
-    # Writes a file whole or not at all, so a reader never meets half of it.
+    # Writes a file whole or not at all, so a reader never meets half of it. A swap a reader refuses is retried for SWAP_RETRY's bounded time;
+    # a write that still fails raises and leaves the file as it was, with no part file behind.
     os.makedirs(os.path.dirname(path), exist_ok=True)
     part = f"{path}.{uuid.uuid4().hex}.part"
     with open(part, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    os.replace(part, path)
+    limit, wait = SWAP_RETRY
+    deadline = time.monotonic() + limit
+    try:
+        while True:
+            try:
+                os.replace(part, path)
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(wait)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
 
 
 def journal(entries):
@@ -605,7 +628,7 @@ def view(project="", tab=None):
         flight = dict(WORKING)
     here = bool(flight) and flight.get("project", "") == project and flight.get("tab") == shown["id"]
     return {
-        "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"], "thread": one["thread"], "replied": one["answer"] if one["status"] == producer_store.REPLIED else None} for one in listed],
+        "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"], "session": one.get("session"), "thread": one["thread"], "replied": one["answer"] if one["status"] == producer_store.REPLIED else None} for one in listed],
         "meta": f"Today: {runs} runs, {cost} US dollars.",
         "cost": cost_today(),
         "master": master_tab(),
@@ -766,9 +789,21 @@ class Stopped(Exception):
     pass
 
 
+def say(heading, text, project="", tab=None):
+    # Writes 1 turn of Artemis's own into JP's conversation, with no run of the model: a heading and its line, such as an answer Artemis gave a
+    # session (issue 153); into the chat named, else the studio's master chat or the project's open chat (docs/WINDOW.md, Conversations).
+    add_to_conversation(project, {"q": heading, "a": text}, tab or (master_tab() if not project else None))
+
+
 def start_chat(question, runner=None, project="", tab=None):
     # Starts 1 turn on a thread of its own, so the page stays live while the agent reads and shows the answer as it is written; returns False while an earlier turn is still running.
+    # JP's words that overturn an answer Artemis gave a session go to that session at once, with no run of the model (issue 153).
     talk = conversation(project, tab) or conversation(project)
+    from artemis import screen
+    reply = screen.overturn(question)
+    if reply is not None:
+        say(question, reply, project, talk["id"])
+        return True
     stop = threading.Event()
     with LOCK:
         if WORKING:
@@ -892,7 +927,8 @@ def ask_jp(session, title, question, choices, wait=True, poll=2.0):
     # Puts a working session's question to JP in this window, ahead of Artemis's own, and with wait returns his words once he answers there, or None when he skipped it (issue 51). A session runs it in the background, so it keeps working and is told when the command ends.
     # A question asked right after JP's message to the session is its response to him, shown under that message (issues 135 and 137).
     post_response(session, question)
-    one = producer_store.ask_for_session(store(), session, title, question, choices, stamp())
+    # The question waits for the service's screen, which answers it from a ruling or a standard that decides it, or opens it to JP (issue 153).
+    one = producer_store.ask_for_session(store(), session, title, question, choices, stamp(), status=producer_store.SCREENING)
     journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
     if not wait:
         return one, None
@@ -909,6 +945,11 @@ class Replied(Exception):
     pass
 
 
+class Settled(Exception):
+    # A question Artemis answered from a ruling or a standard before it reached JP, with that answer and its source: not his words (issue 153).
+    pass
+
+
 def wait_jp(one, poll=2.0):
     # Waits for JP's answer to a question already in the broker, such as one StudioPolicy's guard put there for a session, and returns his words, or None when he skipped it (issue 55). A question the broker does not hold raises KeyError.
     while True:
@@ -917,12 +958,14 @@ def wait_jp(one, poll=2.0):
             raise KeyError(one)
         # Each look marks that something still waits on the question; with no look for the settings' seconds it is withdrawn (issue 84).
         store().put(f"waiting.{one}", stamp())
-        if found["status"] != "open":
+        if found["status"] not in producer_store.PENDING:
             journal([{"at": stamp(), "kind": "session answer", "id": one, "key": found["fact_key"], "status": found["status"]}])
             if found["status"] == "withdrawn":
                 raise Withdrawn(found["answer"])
             if found["status"] in (producer_store.REPLIED, "superseded"):
                 raise Replied(found["answer"])
+            if found["status"] == "answered" and producer_store.by_artemis(found):
+                raise Settled(found["answer"])
             return found["answer"] if found["status"] == "answered" else None
         time.sleep(poll)
 
@@ -1282,6 +1325,10 @@ def service(runner=None, rounds=None, pause=None):
     # Every session the coordinator starts runs inside this program, through the Agent SDK, in the window (issue 69).
     from artemis import coordinator, sessions
     before, coordinator.OPENER = coordinator.OPENER, sessions.running().open
+    # Every question a session puts with `ask-jp` is checked against the rulings and the standards before JP sees it (issue 153).
+    from artemis import screen
+    screening = threading.Event()
+    screen.watch(screening)
     print(f"Associate producer service: page at http://127.0.0.1:{server.server_address[1]}/", flush=True)
     # What the Portfolio and Studio places read from this PC is read once in the background now, so the first place JP opens does not wait on it
     # (docs/DECISIONS.md:51).
@@ -1319,6 +1366,7 @@ def service(runner=None, rounds=None, pause=None):
             done += 1
             time.sleep(CONFIG["poll_seconds"] if pause is None else pause)
     finally:
+        screening.set()
         coordinator.OPENER = before
         warming.join(places.SPEC["warm_seconds"])
         if sessions.RUNNING:
@@ -1371,6 +1419,8 @@ def told(one):
     # Waits for 1 question and returns the line its session reads, which for a withdrawn question says JP did not answer it (issue 104).
     try:
         return said(one, wait_jp(one))
+    except Settled as answer:
+        return f"Artemis answered question {one}, which never reached JP: {answer}"
     except Withdrawn as gone:
         return f"Question {one} was withdrawn before JP answered it ({gone}), so it is not his answer: ask it again if you still need it."
     except Replied as words:

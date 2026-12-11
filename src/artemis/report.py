@@ -199,8 +199,9 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
     # What is blocked and on whom: the ledger's blocked items, and the issues assigned to JP.
     for entry in mine:
         if entry.get("state") == "blocked":
-            on = entry.get("blocked_on")
-            whom = f"on {on[0]}#{on[1]}" if on else "on JP"
+            # Every issue the entry waits on: a list of pairs since issue 107, 1 pair in a ledger written before it (issue 123).
+            on = supervisor.blocked_on(entry)
+            whom = "on " + ", ".join(f"{repo}#{number}" for repo, number in on) if on else "on JP"
             lines.append(f"- **Blocked:** session \"{entry['title']}\" ({entry['session_id']}) {whom}: {entry.get('blocked') or 'no reason recorded'} (ledger coordinator.json).")
     login = held.get("owner")
     waiting = [issue for issue in issues or [] if login and any((one.get("login") or "").lower() == login.lower() for one in issue.get("assignees") or [])]
@@ -275,10 +276,15 @@ def studio(moment, held, entries, per, hits):
         lines.append(f"- **Service:** its last pass at {producer.stamp(polled)} (poll.json).")
     # JP's answers to sessions in the report's span, and those no decision log row files yet (C121; issue 75).
     from artemis import knowledge
-    answered = [one for one in producer.store().questions("answered") if (parse(one.get("answered")) or moment) >= held["since"] and producer_store.from_session(one["fact_key"]) and one["choices"] != producer_store.PERMISSION]
+    span = [one for one in producer.store().questions("answered") if (parse(one.get("answered")) or moment) >= held["since"] and producer_store.from_session(one["fact_key"])]
+    answered = [one for one in span if one["choices"] != producer_store.PERMISSION and not producer_store.by_artemis(one)]
     left = [one for one in knowledge.unfiled() if one in answered]
+    # The questions and requests Artemis answered itself, each with the ruling or the standard it answered from (JP, 2026-12-10, docs/DECISIONS.md:20; issue 153).
+    settled = [one for one in span if producer_store.by_artemis(one)]
+    if settled:
+        lines.append(f"- **Answered by Artemis:** {len(settled)} of the sessions' questions and requests, none of which reached JP: " + "; ".join(f"question {one['id']} from {one['source']}" + (f", overturned by JP: {one['overturned']}" if one.get("overturned") else "") for one in settled) + " (questions table, source).")
     if answered:
-        named = "; ".join(f"question {one['id']} ({one['why']})" for one in left)
+        named = "; ".join(f"question {one['id']} ({one['why'].splitlines()[0]})" for one in left)
         lines.append(f"- **Rulings:** {len(answered) - len(left)} of JP's {len(answered)} answers to sessions are filed as decision log rows" + (f"; not yet filed: {named}" if left else "") + " (questions table, ruling; C121).")
     failed = [entry for entry in entries if entry.get("kind") == "coordinate_failed"]
     if failed:

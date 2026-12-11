@@ -190,6 +190,14 @@ class RecordsCase(Case):
         self.assertIn("the start of #40 failed: RuntimeError: claim refused (journal, supervise).", beam)
         self.assertIn('- **Blocked:** session "Beam: #41 Work" (s2) on orrerium-studios/projecttemplate#77: needs the template fix (ledger coordinator.json).', beam)
 
+    def test_a_session_blocked_on_several_issues_names_each_of_them(self):
+        # The ledger since issue 107 holds 1 pair per issue the BLOCKED: line names; the report printed the first 2 pairs as 1 garbled pair (issue 123).
+        said = "orrerium-studios/frappe-stack#1, orrerium-studios/studio-issues#1, orrerium-studios/studio-issues#8 and orrerium-studios/studio-issues#3"
+        on = [["orrerium-studios/frappe-stack", 1], ["orrerium-studios/studio-issues", 1], ["orrerium-studios/studio-issues", 8], ["orrerium-studios/studio-issues", 3]]
+        self.ledger({"session_id": "s4", "repo": slug("Beam"), "issues": [42], "title": "Beam: #42 Work", "branch": "group-42", "sdk": True, "state": "blocked", "blocked": said, "blocked_on": on})
+        beam = self.section(self.build(), "Beam")
+        self.assertIn(f'- **Blocked:** session "Beam: #42 Work" (s4) on {said.replace(" and ", ", ")}: {said} (ledger coordinator.json).', beam)
+
     def test_a_running_session_shows_its_last_step_and_its_merged_pull_request(self):
         self.ledger({"session_id": "s3", "repo": slug("Beam"), "issues": [50], "title": "Beam: #50 Work", "branch": "group-50", "sdk": True, "state": "running"})
         os.makedirs(producer.file("sessions"))
@@ -221,6 +229,21 @@ class RecordsCase(Case):
         self.assertIn(f"- **Rulings:** 0 of JP's 1 answers to sessions are filed as decision log rows; not yet filed: question {one} (From the session Beam: #5 Releases) (questions table, ruling; C121).", studio)
         store.set_ruling(one, "Beam docs/DECISIONS.md:6")
         self.assertIn("- **Rulings:** 1 of JP's 1 answers to sessions are filed as decision log rows (questions table, ruling; C121).", self.section(self.build(), "Studio"))
+
+    def test_each_answer_artemis_gave_a_session_is_listed_with_its_source_and_is_no_answer_of_jps(self):
+        # Issue 153 (JP, 2026-12-10, docs/DECISIONS.md:20): Artemis lists each answer it gave from a ruling or a standard, and JP overturning one.
+        from artemis import producer_store
+        store = producer.store()
+        at = producer.stamp(MORNING - datetime.timedelta(hours=2))
+        ruled = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", "Does a release wait for an approval?", ["Ship on green", "Wait"], at, status=producer_store.CHECKING)
+        store.settle(ruled, "Ship on green (answered by Artemis)", "Beam docs/DECISIONS.md:5", at)
+        standard = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", "Which version?", ["1.4.1", "1.5.0"], at, status=producer_store.CHECKING)
+        store.settle(standard, "1.4.1 (answered by Artemis)", "Semantic Versioning 2.0.0, item 6", at)
+        store.set_overturned(standard, "make it 1.5.0")
+        studio = self.section(self.build(), "Studio")
+        self.assertIn(f"- **Answered by Artemis:** 2 of the sessions' questions and requests, none of which reached JP: question {ruled} from Beam docs/DECISIONS.md:5; question {standard} from Semantic Versioning 2.0.0, item 6, overturned by JP: make it 1.5.0 (questions table, source).", studio)
+        # The control: Artemis's answers are not counted as JP's answers waiting for a decision log row.
+        self.assertNotIn("**Rulings:**", studio)
 
     def test_each_build_is_journaled(self):
         # T8: every action Artemis takes is in its journal.

@@ -124,8 +124,12 @@ class PageCase(unittest.TestCase):
             "o/artemis": {"issues": [], "pulls": [], "check": {"conclusion": "failure", "status": "completed", "workflowName": "CI"}, "release": {"tagName": "v1.3.0", "publishedAt": "2026-12-08T10:00:00Z"}}}})
         self.agent = Agent()
         producer.write_atomic(producer.file("report.md"), REPORT)
+        # The screen (issue 153) runs no model here: nothing decides these questions, so each opens to JP once the screen takes it.
+        from artemis import screen
+        self.patch(screen, "settle", lambda question, choices, repos=None, run=None: screen.unsettled("JP's own choice, which no standard makes"))
         for session, title, question, choices in ASKED:
             producer.ask_jp(session, title, question, choices, wait=False)
+        screen.sweep()
         producer.run("plan", "You plan ahead.", self.agent)
         server = producer.serve(self.agent, port=0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -520,6 +524,11 @@ class PageCase(unittest.TestCase):
         self.page.click(self.main(".rename button:has-text('Rename')"))
         self.page.wait_for_function("document.querySelector('#main .conv .rename-status').innerText.includes('C129')")
         self.assertEqual(running.live["s-3"].name, "Artemis: #3 A full assistant")
+        # Issue 157: renders the event stream starts while JP types keep his words in the title field and the reason the refusal showed.
+        self.page.evaluate("Promise.all([refreshAll(), convs.main.load(), convs.main.load()])")
+        self.assertEqual(self.page.input_value(self.main(".rename-to")), "A title of my own")
+        self.assertIn("C129", self.page.inner_text(self.main(".rename-status")))
+        self.assertEqual(self.page.input_value(self.main(".box")), "Half a message")
         self.page.fill(self.main(".rename-to"), "Artemis: #3 Manage sessions")
         self.page.click(self.main(".rename button:has-text('Rename')"))
         self.page.wait_for_function("document.querySelector('#main .conv .rename-start').innerText === '#3 Manage sessions'")
@@ -549,9 +558,13 @@ class PageCase(unittest.TestCase):
         # than going to each session, and he can still answer in the session. A session shows its own question alone (docs/WINDOW.md).
         self.running()
         producer.ask_jp("s-3", "Artemis: #3 A full assistant", "Which side holds the list?", ["left", "right"], wait=False)
+        from artemis import screen
+        screen.sweep()
         self.page.click("#list-body button.row[data-session='s-3']")
         self.page.wait_for_function("document.querySelector('#main .conv .asked') && document.querySelector('#main .conv .asked').innerText.includes('Which side holds the list?')")
         self.assertIn("This session asks you", self.page.inner_text(self.main(".asked")))
+        # Why it reached JP, as the screen found it (issue 153), is said under the question.
+        self.assertIn("JP's own choice, which no standard makes", self.page.inner_text(self.main(".asked .screened")))
         self.assertIsNone(self.page.query_selector(self.main(".asked .next")), "a session shows only its own question")
         self.assertIn("slim", self.page.get_attribute("#panel", "class"))
         self.page.click("#panel-tab")

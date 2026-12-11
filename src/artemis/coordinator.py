@@ -175,6 +175,36 @@ def worktree(repo, branch, root=None):
     return folder
 
 
+def rebuild(slug, branch, folder):
+    # Makes again, in its own folder, the worktree of a session whose folder is gone, from its branch on GitHub, so its resume opens in it (issue 156:
+    # a resume in a removed folder failed with WinError 267). Returns None once it is made, or the reason it cannot be, for the item to be blocked on.
+    # A local branch that GitHub's holds is moved up to it; one with commits GitHub lacks is kept as it is, so no commit is lost.
+    from studio_jobs import jobs
+    if not branch:
+        return f"its folder {folder} is gone and its ledger entry names no branch"
+    try:
+        repo = repository_of(slug)
+        code, _ = jobs.git(repo, "ls-remote", "--exit-code", "--heads", "origin", branch)
+        if code == 2:
+            return f"its folder {folder} is gone and its branch {branch} is not on GitHub"
+        if code:
+            raise RuntimeError(f"git ls-remote exited {code}")
+        remote = f"refs/remotes/origin/{branch}"
+        jobs.git_ok(repo, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{remote}")
+        jobs.git_ok(repo, "worktree", "prune")
+        if jobs.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[0] != 0:
+            jobs.git_ok(repo, "worktree", "add", "--track", "-b", branch, folder, remote)
+        elif jobs.git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", remote)[0] == 0:
+            jobs.git_ok(repo, "worktree", "add", "-B", branch, folder, remote)
+        else:
+            jobs.git_ok(repo, "worktree", "add", folder, branch)
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "worktree_add_failed", "repo": slug, "branch": branch, "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
+        return f"its folder {folder} is gone and could not be made again from {branch}: {type(error).__name__}: {error}"[:500]
+    producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": slug, "branch": branch, "folder": folder, "rebuilt": True}])
+    return None
+
+
 def listed_worktrees(repo):
     # The repository's worktrees as `git worktree list --porcelain` gives them: 1 dict per worktree, with its folder and its branch when it has one.
     from studio_jobs import jobs
@@ -343,23 +373,77 @@ def open_and_start(slug, issue_title, body, opener=None, steps=None):
     return record_and_launch(slug, issues, title(slug, issues), folder, branch, prompt, opener)
 
 
-def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
-    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82), and the session claims them at once from its worktree (C28), as the next group's session does.
+def group_pattern():
+    # The milestone title that marks a group, as StudioPolicy's installed open steps settings set it for `open_steps.py claim` (C28), with any number in it.
+    from studio_jobs import jobs
+    with open(os.path.join(os.path.dirname(jobs.HOOKS), *jobs.CONFIG["open_steps"]["config"].split("/")), encoding="utf-8") as held:
+        marked = json.load(held)["group_milestone"]
+    return re.compile(re.escape(marked).replace(re.escape("{number}"), r"\d+"))
+
+
+def group_milestone(held):
+    # The issue's milestone when it marks a group, or None.
+    milestone = held.get("milestone") or {}
+    return milestone if group_pattern().fullmatch(milestone.get("title") or "") else None
+
+
+def number_of(milestone):
+    # A milestone as the session titles name it: its number, then its title.
+    return f"{milestone['number']} {milestone['title']}"
+
+
+def labels_of(held):
+    # An issue's label names, in lower case.
+    return [label.get("name", "").lower() for label in held.get("labels", [])]
+
+
+def milestone_issues(slug, name):
+    # The open issues under the milestone of this title, with what start_existing reads of each; none when GitHub could not be read.
+    held = producer.gh_json("issue", "list", "--repo", slug, "--milestone", name, "--state", "open", "--limit", "100", "--json", "number,title,state,labels,milestone")
+    return held if isinstance(held, list) else []
+
+
+def start_existing(slug, numbers, opener=None, steps=None, viewer=None, lister=None):
+    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", none may be in progress already or held by a session Artemis started (C28; issue 146), a group milestone's issues start as 1 session for the whole group (C27, C129; issue 146), no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82), and the session claims them at once from its worktree (C28), as the next group's session does.
     from studio_jobs import jobs
     found = (steps or jobs.open_steps)(slug)
     cleaned(slug, found.get("next"))
     if found.get("error"):
         raise RuntimeError(f"Not started: {found['error']}.")
-    issues, all_found = [], True
-    for number in numbers:
-        held = (viewer or (lambda n: producer.gh_json("issue", "view", str(n), "--repo", slug, "--json", "number,title,state,labels")))(number)
+    listed = {}
+    for number in dict.fromkeys(numbers):
+        held = (viewer or (lambda n: producer.gh_json("issue", "view", str(n), "--repo", slug, "--json", "number,title,state,labels,milestone")))(number)
         if not isinstance(held, dict) or held.get("state") != "OPEN":
             raise RuntimeError(f"Not started: #{number} of {slug} is not an open issue.")
-        labels = [label.get("name", "").lower() for label in held.get("labels", [])]
+        listed[number] = held
+    # A group held under 1 milestone is started as 1 session for the whole group, never as 1 session per issue of it (C27, C129; issue 146).
+    marked = {(one["number"], one["title"]) for one in map(group_milestone, listed.values()) if one}
+    if len(marked) > 1:
+        raise RuntimeError(f"Not started: the issues named are under {len(marked)} group milestones ({', '.join(f'{number} {name}' for number, name in sorted(marked))}), and 1 session fixes 1 group (C27).")
+    members = []
+    if marked:
+        number, name = marked.pop()
+        members = (lister or milestone_issues)(slug, name)
+        if not members:
+            raise RuntimeError(f"Not started: the issues of milestone {number} {name} of {slug} could not be read.")
+        listed.update({one["number"]: one for one in members if one["number"] not in listed})
+    group = ", ".join(f"#{number}" for number in sorted(listed))
+    # An issue already in progress is a group that was claimed once, by the session that works it, so no second session starts for it (C28; issue 146).
+    for number in sorted(listed):
+        if "in progress" in labels_of(listed[number]):
+            holder = f"the group under milestone {number_of(group_milestone(listed[number]))}" if group_milestone(listed[number]) else f"the group #{number}"
+            raise RuntimeError(f"Not started: #{number} of {slug} is already in progress in {holder} ({group}), and a group is claimed once, by the session that works it (C28).")
+    for entry in read_ledger()["started"]:
+        shared = sorted(set(entry.get("issues", [])) & set(listed))
+        if entry.get("repo") == slug and entry.get("state", "running") in ("running", "blocked") and shared:
+            raise RuntimeError(f"Not started: #{shared[0]} of {slug} is held by the session {entry.get('title')} that Artemis started at {entry.get('at')}, and a group is claimed once, by the session that works it (C28).")
+    issues, all_found = [], True
+    for number in sorted(listed):
+        labels = labels_of(listed[number])
         if "do" not in labels:
             raise RuntimeError(f"Not started: #{number} of {slug} is not decided \"do\" (C130).")
         all_found = all_found and "found" in labels
-        issues.append((number, held["title"]))
+        issues.append((number, listed[number]["title"]))
     if found.get("progress") and not all_found:
         raise RuntimeError(f"Not started: a group of {slug} is in progress, and 1 group is in progress per repository unless every issue named carries the label found (C27, C28).")
     title(slug, issues)  # A repository with no name in the session titles list stops here, before anything changes (C129).

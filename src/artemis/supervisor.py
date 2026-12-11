@@ -181,6 +181,16 @@ def item_state(slug, number):
     return state if state in ("open", "closed") else None
 
 
+def group_open(entry, lister):
+    # True when 1 issue of the session's group is open; False when every one is closed or GitHub cannot be read, so no nudge is sent on a failed look.
+    # One missing from the open-issue list is closed only when GitHub says so, as the list stops at its limit (issue 121).
+    issues = lister(entry["repo"])
+    if issues is None:
+        return False
+    listed = {issue["number"] for issue in issues}
+    return any(number in listed or item_state(entry["repo"], number) == "open" for number in entry.get("issues") or [])
+
+
 def ended_blocked(session_id):
     # The BLOCKED: line of the session's last turn, from the journal, when no resume or start came after that turn; None otherwise.
     # A restart loses the live session and its steps, so this is how a restart tells a blocked session from one that was working (issue 107).
@@ -188,9 +198,16 @@ def ended_blocked(session_id):
     return (last or {}).get("blocked") if (last or {}).get("kind") == "session turn" else None
 
 
-def pull_of(slug, branch):
-    # The pull request of the session's branch, as its number, state, head and checks ("pass", "fail" or "pending", with the names that failed); None when it has none or GitHub cannot be read.
-    found = producer.gh_json("pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json", "number,state,headRefOid,statusCheckRollup")
+def pull_of(slug, branch, issues=()):
+    # The pull request of the session's branch, or else the open one that closes 1 of the group's issues (closingIssuesReferences), since a group's fix
+    # may land on another branch (issue 121), as its number, state, head and checks ("pass", "fail" or "pending", with the names that failed);
+    # None when it has none or GitHub cannot be read.
+    from artemis import report
+    fields = "number,state,headRefOid,statusCheckRollup"
+    found = producer.gh_json("pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json", fields) if branch else None
+    if (not isinstance(found, list) or not found) and issues:
+        listed = producer.gh_json("pr", "list", "--repo", slug, "--state", "open", "--limit", str(SPEC["issue_limit"]), "--json", fields + ",closingIssuesReferences")
+        found = [pull for pull in listed if report.closed_numbers(pull, slug) & set(issues)] if isinstance(listed, list) else None
     if not isinstance(found, list) or not found:
         return None
     pull = found[0]
@@ -245,6 +262,13 @@ def nudge(entry, running, text):
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "sent", "attempt": entry["attempts"], "text": text}
 
 
+def resumed(entry, running, why, **more):
+    # Resumes 1 session and reports what came of it: resumed, archived as its issues are closed, or blocked as its folder could not be made again (issue 156).
+    running.resume(entry, why)
+    did = entry.get("state") if entry.get("state") in ("archived", "blocked") else "resumed"
+    return {"repo": entry["repo"], "session": entry["session_id"], "did": did, "why": entry.get("blocked") if did == "blocked" else why, **more}
+
+
 def follow(held, running, lister, puller):
     # 1 pass of follow-through over Artemis's own sessions; returns what it did and the repositories whose issues block a session, to go first.
     done, expedite = [], []
@@ -271,8 +295,7 @@ def follow(held, running, lister, puller):
             if closed:
                 entry["state"], entry["attempts"] = "running", 0
                 entry.pop("blocked", None), entry.pop("blocked_on", None)
-                running.resume(entry, f"{closed}, which blocked it, is closed")
-                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"{closed} closed"})
+                done.append(resumed(entry, running, f"{closed}, which blocked it, is closed"))
             else:
                 expedite += still
             continue
@@ -290,8 +313,7 @@ def follow(held, running, lister, puller):
             if entry["attempts"] > SPEC["attempts"]:
                 done.append(block(entry, running, f"its session {state} {SPEC['attempts']} times"))
             else:
-                running.resume(entry, f"its session {state}")
-                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"its session {state}", "attempt": entry["attempts"]})
+                done.append(resumed(entry, running, f"its session {state}", attempt=entry["attempts"]))
             continue
         if state != "idle":
             continue
@@ -299,7 +321,10 @@ def follow(held, running, lister, puller):
         if said:
             done.append(block_named(entry, running, said.group(1).strip(), expedite))
             continue
-        pull = puller(entry["repo"], entry.get("branch") or "")
+        if not group_open(entry, lister):
+            # Every issue of the group is closed, or GitHub cannot say: a nudge would only open a second pull request (issue 121).
+            continue
+        pull = puller(entry["repo"], entry.get("branch") or "", entry.get("issues") or [])
         if pull and pull["state"] == "MERGED":
             continue
         mark = [pull["head"], pull["checks"]] if pull else None
@@ -368,8 +393,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             if reason:
                 done.append(block_named(entry, running, reason, []))
                 continue
-            running.resume(entry, "the PC or its service restarted")
-            done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "title": entry["title"]})
+            done.append(resumed(entry, running, "the PC or its service restarted", title=entry["title"]))
 
     followed, expedite = follow(held, running, lister, puller)
     done += followed
