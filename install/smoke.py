@@ -1,6 +1,6 @@
 # Usage: python install/smoke.py [--no-tasks], with STUDIO_DEPLOY_CONFIG naming the settings file of the release pull
 # The smoke test a release pull runs after install_release.ps1, and again on each pull that finds the version unchanged: the installed artemis is
-# the package's version and imports, the skill is in place, the window app's folder `current` leads to the installed version and its Start menu
+# the package's version and imports, the skill is in place, the role file is the package's, the window app's folder `current` leads to the installed version and its Start menu
 # entry to the program, the task \Orrerium\Associate producer runs `-m artemis service`, and the program on the page's port is Artemis's
 # (issue 45: the deployed state is verified, not assumed; Continuous Delivery, Humble and Farley, 2010). --no-tasks leaves out the task and the
 # port, for an install made with -NoTasks. Exits 1 with 1 line per problem.
@@ -117,6 +117,14 @@ def problems(settings, tasks=True):
     for skill in sorted(path.name for path in (ROOT / "skills").iterdir() if path.is_dir()):
         if not (skills / skill / "SKILL.md").is_file():
             found.append(f"{skills / skill / 'SKILL.md'} is missing")
+    # The role file must hold what the package carries, word for word, so a role edited in place or left from an earlier release fails (issue 76).
+    agents = pathlib.Path(settings["user_profile"]) / tool["user_dir"] / "agents"
+    for role in sorted((ROOT / "agents").glob("*.md")):
+        installed_role = agents / role.name
+        if not installed_role.is_file():
+            found.append(f"{installed_role} is missing")
+        elif installed_role.read_bytes() != role.read_bytes():
+            found.append(f"{installed_role} differs from the role file of this release")
     for packed in sorted((ROOT / "app").glob("*.zip")):
         name = packed.stem
         programs = pathlib.Path(settings["local_app_data"]) / "Programs" / name
