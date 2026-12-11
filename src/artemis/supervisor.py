@@ -302,12 +302,60 @@ def nudge(entry, running, text):
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "sent", "attempt": entry["attempts"], "text": text}
 
 
-def resumed(entry, running, why, **more):
+def group_of(entry, issues):
+    # The group milestone the session's open issues are under and every open issue under it, as (milestone, [(number, title)]), or (None, []).
+    mine = set(entry.get("issues") or [])
+    for one in issues:
+        marked = coordinator.group_milestone(one) if one["number"] in mine else None
+        if marked:
+            return marked, sorted((other["number"], other["title"]) for other in issues if (other.get("milestone") or {}).get("number") == marked["number"])
+    return None, []
+
+
+def retire(entry, running, why):
+    # Archives 1 session of Artemis's (C29): the live one through Sessions.archive, one no process runs in the ledger and the journal, as a resume archives one whose issues are closed.
+    entry["state"] = "archived"
+    entry.pop("blocked", None), entry.pop("blocked_on", None)
+    if not running.archive(entry["session_id"], why):
+        producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": entry["session_id"], "title": entry.get("title"), "repo": entry["repo"], "issues": entry.get("issues"), "why": why}])
+    return {"repo": entry["repo"], "session": entry["session_id"], "did": "archived", "why": why}
+
+
+def join(entry, held, running, lister):
+    # Issue 162: sessions a split start left on 1 issue each of 1 group milestone are joined before 1 of them resumes, so 1 session works the group (C27, C28).
+    # A session of the group that still runs keeps it, and this one is archived; else this one takes every open issue of the group, under the group's title,
+    # and the others are archived. Returns the result for this session when it is archived, else None, and it resumes, with the sessions archived for it.
+    issues = lister(entry["repo"]) if held else None
+    marked, group = group_of(entry, issues or [])
+    if not marked:
+        return None, []
+    numbers = {number for number, _ in group}
+    others = [one for one in held["started"] if one is not entry and one.get("sdk") and one.get("repo") == entry["repo"]
+              and one.get("state", "running") not in ("archived", "done") and numbers & set(one.get("issues") or [])]
+    live = [one for one in others if getattr(running.live.get(one["session_id"]), "state", None) in ACTIVE or running.held(one["session_id"])]
+    if live:
+        keeper = live[0]
+        keeper["issues"] = sorted(set(keeper.get("issues") or []) | set(entry.get("issues") or []))
+        return retire(entry, running, f"its group, milestone {coordinator.number_of(marked)}, is worked by the session {keeper.get('title') or keeper['session_id']} (C27)"), []
+    entry["issues"] = [number for number, _ in group]
+    entry["title"] = coordinator.title(entry["repo"], group, (marked["number"], marked["title"]))
+    return None, [retire(one, running, f"its group, milestone {coordinator.number_of(marked)}, is worked by the session {entry['title']} (C27)") for one in others]
+
+
+def resumed(entry, running, why, held=None, lister=None, **more):
     # Resumes 1 session and reports what came of it: resumed, archived as its issues are closed, or blocked as its folder could not be made again (issue 156).
     # A session a live process still runs is passed over and not resumed, so it never runs in 2 processes at once (issue 172).
     still = running.held(entry["session_id"])
     if still:
         return {"repo": entry["repo"], "session": entry["session_id"], "did": "passed over", "why": f"it is not resumed: {still}"}
+    before = list(entry.get("issues") or [])
+    joined, archived = join(entry, held, running, lister)
+    if joined:
+        return joined
+    if archived:
+        more["archived"] = archived
+    if entry.get("issues") != before:
+        why += f", and the sessions of its group are joined in this one, which works {', '.join('#' + str(n) for n in entry['issues'])} in 1 pull request (C27)"
     running.resume(entry, why)
     did = entry.get("state") if entry.get("state") in ("archived", "blocked") else "resumed"
     return {"repo": entry["repo"], "session": entry["session_id"], "did": did, "why": entry.get("blocked") if did == "blocked" else why, **more}
@@ -340,7 +388,7 @@ def follow(held, running, lister, puller):
             if closed and len(closed) == len(entry["blocked_on"]):
                 entry["state"], entry["attempts"] = "running", 0
                 entry.pop("blocked", None), entry.pop("blocked_on", None)
-                done.append(resumed(entry, running, f"{', '.join(closed)}, which blocked it, {'is' if len(closed) == 1 else 'are'} closed"))
+                done.append(resumed(entry, running, f"{', '.join(closed)}, which blocked it, {'is' if len(closed) == 1 else 'are'} closed", held, lister))
             else:
                 expedite += still
             continue
@@ -360,7 +408,7 @@ def follow(held, running, lister, puller):
                 entry["attempts"] = attempts
                 done.append(block(entry, running, f"its session {state} {SPEC['attempts']} times"))
                 continue
-            one = resumed(entry, running, f"its session {state}", attempt=attempts)
+            one = resumed(entry, running, f"its session {state}", held, lister, attempt=attempts)
             if one["did"] != "passed over":
                 entry["attempts"] = attempts
             done.append(one)
@@ -446,7 +494,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             if reason:
                 done.append(block_named(entry, running, reason, []))
                 continue
-            done.append(resumed(entry, running, "the PC or its service restarted", title=entry["title"]))
+            done.append(resumed(entry, running, "the PC or its service restarted", held, lister, title=entry["title"]))
 
     followed, expedite = follow(held, running, lister, puller)
     done += followed

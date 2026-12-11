@@ -56,6 +56,14 @@ class Running:
         self.why = why
         self.live[entry["session_id"]] = Live()
 
+    def archive(self, session_id, why):
+        # Archives a live session as Sessions.archive does; False when none runs by that id.
+        if session_id not in self.live:
+            return False
+        self.live[session_id].state = "archived"
+        self.live[session_id].held_as = "archived"
+        return True
+
 
 class Case(unittest.TestCase):
     def setUp(self):
@@ -525,6 +533,68 @@ class BlockedCase(Case):
         self.open_pulls["orrerium-studios/studio-issues"] = []
         self.supervise()
         self.assertEqual((self.running.resumed, self.running.why), (["p"], "orrerium-studios/studio-issues#7, which blocked it, is closed"))
+
+
+OPS = "orrerium-studios/StudioOperations"
+
+
+class SplitCase(Case):
+    # Issue 162: on 2026-12-10, before issue 146 was fixed, a split start left 3 sessions on 1 issue each of milestone 3 Group #74 (#74, #76, #77, #92, #93),
+    # each blocked on orrerium-studios/Artemis#146; when it closed, follow-through resumed all 3, and 3 sessions worked 1 group (C27).
+    def setUp(self):
+        super().setUp()
+        self.patch(coordinator, "group_pattern", lambda: coordinator.re.compile(r"Group #\d+"))
+        group = {"number": 3, "title": "Group #74"}
+        self.issues[OPS] = [{**issue(n, "in progress", "do", title=f"Issue {n}"), "milestone": group} for n in (74, 76, 77, 92, 93)] + [issue(99, "do")]
+        self.issues["orrerium-studios/Artemis"] = [issue(146, "do")]
+
+    def ledger(self, *entries):
+        coordinator.write_ledger({"limit": {"value": 3}, "started": [{"repo": OPS, "title": f"StudioOperations: #{number} Issue {number}", "folder": f"C:/{name}",
+                                                                      "branch": f"group-{number}", "sdk": True, "state": "running", "session_id": name, "issues": [number], **fields}
+                                                                     for name, number, fields in entries]})
+
+    def entries(self):
+        return {entry["session_id"]: entry for entry in coordinator.read_ledger()["started"]}
+
+    def test_known_bad_only_1_session_of_a_split_group_resumes_when_their_blocker_closes_and_it_takes_the_whole_group(self):
+        blocked = {"state": "blocked", "blocked": "orrerium-studios/Artemis#146", "blocked_on": [["orrerium-studios/Artemis", 146]]}
+        self.ledger(("a", 74, blocked), ("b", 76, blocked), ("c", 77, blocked))
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.issues["orrerium-studios/Artemis"] = []
+        done = self.supervise()
+        self.assertEqual(self.running.resumed, ["a"])
+        held = self.entries()
+        self.assertEqual((held["a"]["state"], held["a"]["issues"], held["a"]["title"]), ("running", [74, 76, 77, 92, 93], "StudioOperations: Milestone 3 Group #74"))
+        self.assertEqual((held["b"]["state"], held["c"]["state"]), ("archived", "archived"))
+        self.assertNotIn("blocked_on", held["b"])
+        self.assertIn("#74, #76, #77, #92, #93 in 1 pull request (C27)", self.running.why)
+        self.assertEqual([(one["session"], one["did"]) for one in next(one for one in done if one.get("session") == "a")["archived"]], [("b", "archived"), ("c", "archived")])
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["a"])
+
+    def test_a_restart_resumes_1_session_of_a_split_group(self):
+        self.ledger(("a", 74, {}), ("b", 76, {}))
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["a"])
+        self.assertEqual(self.entries()["b"]["state"], "archived")
+        archived = [one for one in producer.journal_tail(10) if one["kind"] == "session archived"]
+        self.assertEqual([(one["session"], one["issues"]) for one in archived], [("b", [76])])
+        self.assertIn("StudioOperations: Milestone 3 Group #74 (C27)", archived[0]["why"])
+
+    def test_a_failed_session_whose_group_another_session_works_is_archived_not_resumed(self):
+        self.ledger(("a", 74, {}), ("b", 76, {}))
+        self.running.live.update({"a": Live("working"), "b": Live("failed")})
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        held = self.entries()
+        self.assertEqual((held["a"]["state"], held["a"]["issues"], held["b"]["state"]), ("running", [74, 76], "archived"))
+
+    def test_a_session_with_no_other_of_its_group_resumes_with_its_own_issues(self):
+        self.ledger(("a", 99, {}), ("b", 76, {"state": "archived"}))
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["a"])
+        self.assertEqual(self.entries()["a"]["issues"], [99])
 
 
 class ItemStateCase(unittest.TestCase):
