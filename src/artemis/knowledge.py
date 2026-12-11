@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 
-from artemis import producer
+from artemis import domains as register, producer
 
 SPEC = producer.AUDIT["knowledge"]
 BUILDING = threading.Lock()
@@ -64,13 +64,8 @@ def vectors(texts, query=False):
 
 
 def domains(name, text):
-    # The domains an entry belongs to: its repository's, from the settings, and each domain whose words it holds.
-    found = {SPEC["repository_domains"].get(name.lower(), SPEC["default_domain"])}
-    low = text.lower()
-    for domain, words in SPEC["domain_words"].items():
-        if any(re.search(r"\b" + re.escape(word) + r"\b", low) for word in words):
-            found.add(domain)
-    return " ".join(sorted(found))
+    # The domains an entry belongs to: its repository's and each domain whose words it holds, as the domain register names them (issue 74).
+    return " ".join(register.of_text(name, text))
 
 
 def rules_name():

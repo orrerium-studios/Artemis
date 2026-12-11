@@ -130,7 +130,7 @@ class Session:
 
     def put(self, question, choices, status="open"):
         # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
-        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp(), status=status)
+        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp(), status=status, repo=self.slug)
         self.asked.append(one)
         producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
         return one

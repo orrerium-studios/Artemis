@@ -241,7 +241,7 @@ def block(entry, running, reason, on=None):
     if not on:
         # The reason put to JP is journaled as every question to him is (issue 29).
         question = f"{entry['title']} is blocked: {reason}"
-        one = producer_store.ask_for_session(producer.store(), entry["session_id"], entry["title"], question, ["Seen"], producer.stamp())
+        one = producer_store.ask_for_session(producer.store(), entry["session_id"], entry["title"], question, ["Seen"], producer.stamp(), repo=entry.get("repo"))
         producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": entry["session_id"], "title": entry["title"], "question": question, "choices": ["Seen"]}])
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "blocked", "why": reason}
 

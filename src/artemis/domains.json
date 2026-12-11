@@ -1,0 +1,111 @@
+{
+ "note": "The domain register (issue 74): the 5 domains Artemis works in, each with its record home, who rules in it, and what Artemis may read and do there as its own allowed tools and folders (ISO 15489-1:2016, records classification; NIST SP 800-53 AC-6, least privilege). This file is the 1 place each of these facts lives (C78): the agent's allowed tools and folders, the domains of the knowledge index and the domain sections of the morning report are all read from it. homes: where the domain's truth is kept, as a repository and a path, or a site. pending: a home the domain does not have yet, with the issue that gives it one; a domain with no home has at least 1 pending entry, and none is invented. rules: who rules in the domain, with the record of it. tools: the allowed tools of a run in the domain, written as the Agent SDK takes them. folders: the folders such a run may read, with {assistant} for the assistant's settings folder. repositories: the repositories whose records belong to the domain, by folder name in lower case; a repository named by no domain belongs to default. words: the words that put a record into the domain as well. runs: the domains each kind of agent run works in; a run is given the tools and folders of its domains and nothing more.",
+ "default": "projects",
+ "domains": [
+  {
+   "name": "studio policy",
+   "homes": [
+    {"repo": "orrerium-studios/StudioPolicy", "path": "docs/DECISIONS.md"},
+    {"repo": "orrerium-studios/StudioPolicy", "path": "docs/CONTROLS.md"}
+   ],
+   "pending": [],
+   "rules": "JP, each ruling filed in StudioPolicy docs/DECISIONS.md (C121)",
+   "tools": [
+    "Read", "Grep", "Glob",
+    "Bash(git -C * log:*)", "Bash(git -C * show:*)", "Bash(git -C * rev-list:*)", "Bash(git -C * merge-base:*)", "Bash(git -C * status:*)", "Bash(git -C * branch:*)", "Bash(git -C * worktree list:*)", "Bash(git -C * ls-tree:*)", "Bash(git -C * diff:*)", "Bash(git -C * fetch:*)",
+    "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)",
+    "Bash(git -C * worktree add -b ruling-*)", "Bash(git -C * commit -am *)", "Bash(git -C * push -u origin ruling-*)", "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Bash(gh pr create --repo * --base working --head ruling-*)",
+    "Bash(py -3.13 -m studio_jobs record:*)", "Bash(py -3.13 -m studio_jobs book:*)", "PowerShell(py -3.13 -m studio_jobs record:*)", "PowerShell(py -3.13 -m studio_jobs book:*)",
+    "Bash(py -3.13 -m artemis start:*)", "PowerShell(py -3.13 -m artemis start:*)", "Bash(py -3.13 -m artemis session:*)", "PowerShell(py -3.13 -m artemis session:*)"
+   ],
+   "folders": ["~/Orrery/Studio", "~/Orrery/Worktrees", "%LOCALAPPDATA%/OrreriumStudios", "~/.{assistant}/projects"],
+   "repositories": ["studiopolicy", "studiooperations", "projecttemplate", "studioissues", "artemis"],
+   "words": []
+  },
+  {
+   "name": "ai policy",
+   "homes": [
+    {"repo": "orrerium-studios/StudioPolicy", "path": "docs/AI_POLICY.md"},
+    {"site": "the published terms and model changes of the AI vendors and model licenses the studio uses, read through web search kept to them (Artemis docs/DECISIONS.md:29)"}
+   ],
+   "pending": [
+    {"what": "the evaluation set of Artemis's answers", "issue": "orrerium-studios/Artemis#76"}
+   ],
+   "rules": "JP, his reach of the domain at Artemis docs/DECISIONS.md:29 and his rulings in StudioPolicy docs/DECISIONS.md (C121)",
+   "tools": [
+    "Read", "Grep", "Glob",
+    "Bash(git -C * log:*)", "Bash(git -C * show:*)", "Bash(git -C * rev-list:*)", "Bash(git -C * merge-base:*)", "Bash(git -C * status:*)", "Bash(git -C * branch:*)", "Bash(git -C * worktree list:*)", "Bash(git -C * ls-tree:*)", "Bash(git -C * diff:*)", "Bash(git -C * fetch:*)",
+    "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)",
+    "Bash(git -C * worktree add -b ruling-*)", "Bash(git -C * commit -am *)", "Bash(git -C * push -u origin ruling-*)", "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Bash(gh pr create --repo * --base working --head ruling-*)",
+    "Bash(py -3.13 -m artemis start:*)", "PowerShell(py -3.13 -m artemis start:*)", "Bash(py -3.13 -m artemis session:*)", "PowerShell(py -3.13 -m artemis session:*)",
+    "WebSearch", "WebFetch"
+   ],
+   "folders": ["~/Orrery/Studio", "~/Orrery/Worktrees", "%LOCALAPPDATA%/OrreriumStudios", "~/.{assistant}/projects"],
+   "repositories": [],
+   "words": ["model", "effort", "evaluation", "agent sdk", "prompt"]
+  },
+  {
+   "name": "projects",
+   "homes": [
+    {"repo": "orrerium-studios/StudioOperations", "path": "src/studio_jobs/studio_audit.json"},
+    {"site": "each active project's own repository: its docs/DECISIONS.md, DEFINITION_OF_DONE.md and issues (Artemis docs/DECISIONS.md:17)"}
+   ],
+   "pending": [],
+   "rules": "JP, each project's rulings filed in its own docs/DECISIONS.md (C121)",
+   "tools": [
+    "Read", "Grep", "Glob",
+    "Bash(git -C * log:*)", "Bash(git -C * show:*)", "Bash(git -C * rev-list:*)", "Bash(git -C * merge-base:*)", "Bash(git -C * status:*)", "Bash(git -C * branch:*)", "Bash(git -C * worktree list:*)", "Bash(git -C * ls-tree:*)", "Bash(git -C * diff:*)", "Bash(git -C * fetch:*)",
+    "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)",
+    "Bash(git -C * worktree add -b ruling-*)", "Bash(git -C * commit -am *)", "Bash(git -C * push -u origin ruling-*)", "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Bash(gh pr create --repo * --base working --head ruling-*)",
+    "Bash(py -3.13 -m studio_jobs record:*)", "Bash(py -3.13 -m studio_jobs book:*)", "PowerShell(py -3.13 -m studio_jobs record:*)", "PowerShell(py -3.13 -m studio_jobs book:*)",
+    "Bash(py -3.13 -m artemis start:*)", "PowerShell(py -3.13 -m artemis start:*)", "Bash(py -3.13 -m artemis session:*)", "PowerShell(py -3.13 -m artemis session:*)",
+    "Bash(ffmpeg:*)", "Bash(ffprobe:*)",
+    "WebSearch", "WebFetch"
+   ],
+   "folders": ["~/Orrery", "%LOCALAPPDATA%/OrreriumStudios", "~/.{assistant}/projects"],
+   "repositories": [],
+   "words": []
+  },
+  {
+   "name": "finance",
+   "homes": [],
+   "pending": [
+    {"what": "the studio's company, chart of accounts, fiscal year and budgets in the ERPNext site of FrappeStack, with a read-only key for Artemis", "issue": "orrerium-studios/FrappeStack#9"}
+   ],
+   "rules": "JP sets each budget in ERPNext and Artemis only reads them (Artemis docs/DECISIONS.md:31)",
+   "tools": [
+    "Read", "Grep", "Glob",
+    "Bash(git -C * log:*)", "Bash(git -C * show:*)", "Bash(git -C * rev-list:*)", "Bash(git -C * merge-base:*)", "Bash(git -C * status:*)", "Bash(git -C * branch:*)", "Bash(git -C * worktree list:*)", "Bash(git -C * ls-tree:*)", "Bash(git -C * diff:*)", "Bash(git -C * fetch:*)",
+    "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)",
+    "Bash(git -C * worktree add -b ruling-*)", "Bash(git -C * commit -am *)", "Bash(git -C * push -u origin ruling-*)", "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Bash(gh pr create --repo * --base working --head ruling-*)"
+   ],
+   "folders": ["~/Orrery/Studio/FrappeStack", "~/Orrery/Worktrees", "%LOCALAPPDATA%/OrreriumStudios"],
+   "repositories": ["frappestack"],
+   "words": ["budget", "spend", "erpnext", "invoice", "cost"]
+  },
+  {
+   "name": "marketing and distribution",
+   "homes": [],
+   "pending": [
+    {"what": "a distribution plan with dates for each product", "issue": "orrerium-studios/Artemis#92"}
+   ],
+   "rules": "JP approves every public post, store change or send (Artemis docs/DECISIONS.md:32)",
+   "tools": [
+    "Read", "Grep", "Glob",
+    "Bash(git -C * log:*)", "Bash(git -C * show:*)", "Bash(git -C * rev-list:*)", "Bash(git -C * merge-base:*)", "Bash(git -C * status:*)", "Bash(git -C * branch:*)", "Bash(git -C * worktree list:*)", "Bash(git -C * ls-tree:*)", "Bash(git -C * diff:*)", "Bash(git -C * fetch:*)",
+    "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)",
+    "Bash(git -C * worktree add -b ruling-*)", "Bash(git -C * commit -am *)", "Bash(git -C * push -u origin ruling-*)", "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Bash(gh pr create --repo * --base working --head ruling-*)",
+    "Bash(ffmpeg:*)", "Bash(ffprobe:*)"
+   ],
+   "folders": ["~/Orrery", "%LOCALAPPDATA%/OrreriumStudios"],
+   "repositories": [],
+   "words": ["marketing", "store page", "launch", "distribution", "steam"]
+  }
+ ],
+ "runs": {
+  "chat": ["studio policy", "ai policy", "projects", "finance", "marketing and distribution"],
+  "ask": ["studio policy", "ai policy", "projects", "finance", "marketing and distribution"],
+  "project chat": ["projects"],
+  "plan": ["projects"]
+ }
+}

@@ -18,7 +18,7 @@ import urllib.request
 # Runs the associate producer program in a data folder of its own, with a stand-in for the agent run, so no test starts a model.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import producer, producer_store
+from artemis import domains, producer, producer_store
 
 ANSWER = "Aimia's master is locked (`approved/LEDGER.md:11`)."
 
@@ -409,7 +409,7 @@ class ProducerCase(unittest.TestCase):
 
     def test_the_agent_options_never_ask_and_allow_no_write_tool_but_a_decision_log_edit(self):
         self.engine()
-        options = producer.agent_options()
+        options = producer.agent_options(held=domains.run_domains("chat"))
         self.assertEqual(options["permission_mode"], "dontAsk")
         self.assertEqual({key: options["system_prompt"][key] for key in ("type", "preset")}, {"type": "preset", "preset": "tool_code"})
         # The role comes first, then the command forms that run with no one to approve them.
@@ -492,7 +492,7 @@ class ProducerCase(unittest.TestCase):
     def test_the_instructions_bound_web_search_and_send_work_through_a_session(self):
         # Issue 3: the web only for what a plan or development needs and the records cannot answer, on the studio and Beam (C29); work that edits, commits or opens a pull request goes through a session in its own worktree (C12, C84, C85); and the sessions are read and managed by command.
         self.engine()
-        options = producer.agent_options(approving=True)
+        options = producer.agent_options(approving=True, held=domains.run_domains("chat"))
         told = options["system_prompt"]["append"]
         for tool in ("WebSearch", "WebFetch", "Bash(py -3.13 -m artemis session:*)"):
             self.assertIn(tool, options["allowed_tools"])
@@ -625,7 +625,8 @@ class ProducerCase(unittest.TestCase):
         # A question that reaches JP states the standards checked and why none decides it (issue 153).
         self.assertIn("Standards checked: ITIL 4. None decides it: JP's own choice, which no standard makes.", first["why"])
         key = first["fact_key"]
-        self.assertTrue(key.startswith("session.abc_123."))
+        # The key starts with the domain of the project the title names (issue 74).
+        self.assertTrue(key.startswith("studio_policy.session.abc_123."), key)
         self.assertEqual([entry["kind"] for entry in producer.journal_tail(5)].count("session question"), 1)
 
     def test_known_bad_a_terminal_sessions_question_nothing_waits_on_is_withdrawn(self):
