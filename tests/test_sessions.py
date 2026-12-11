@@ -597,6 +597,16 @@ class JournalCase(Base):
     def entries(self, kind):
         return [entry for entry in producer.journal_tail(50) if entry["kind"] == kind]
 
+    def journaled(self, kind, limit=1.0):
+        # The entries of 1 kind once the first is in the journal, waiting as long as open_question does (issue 125).
+        begun = time.monotonic()
+        while time.monotonic() - begun < limit:
+            found = self.entries(kind)
+            if found:
+                return found
+            time.sleep(0.01)
+        self.fail(f"no {kind} entry reached the journal within {limit} seconds")
+
     def ledgered(self, running, session_id="s-9"):
         from artemis import coordinator
         entry = {"session_id": session_id, "repo": "o/r", "issues": [9], "title": "Artemis: #9 Work", "folder": self.root, "branch": "group-9", "sdk": True, "state": "running"}
@@ -659,7 +669,8 @@ class JournalCase(Base):
         # Known bad: a call Artemis let a session run in sign-off mode auto, and JP's Allow or Deny, left no entry that named the call.
         running, one = self.start([("Bash", {"command": "git push -u origin group-7"}, "run git push"), ("Bash", {"command": "rm x"}, None)])
         found, _ = self.open_question()
-        self.assertEqual(self.entries("session question")[0]["id"], found["id"])
+        # The session journals its question just after the question reaches the broker, so the test waits for the entry.
+        self.assertEqual(self.journaled("session question")[0]["id"], found["id"])
         producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
         begun = time.monotonic()
         while len(producer_store.ranked(producer.store())) == 0 and time.monotonic() - begun < 5:
