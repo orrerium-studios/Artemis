@@ -591,7 +591,9 @@ def view(project="", tab=None):
     listed = producer_store.in_front(store())
     held = talks(project)
     shown = conversation(project, tab) or conversation(project)
-    here = bool(WORKING) and WORKING.get("project", "") == project and WORKING.get("tab") == shown["id"]
+    # The answer in flight is read once, as Escape may clear it while this view is built (issue 136).
+    flight = dict(WORKING)
+    here = bool(flight) and flight.get("project", "") == project and flight.get("tab") == shown["id"]
     return {
         "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"], "thread": one["thread"], "replied": one["answer"] if one["status"] == producer_store.REPLIED else None} for one in listed],
         "meta": f"Today: {runs} runs, {cost} US dollars.",
@@ -601,9 +603,9 @@ def view(project="", tab=None):
         "tab": shown["id"],
         "turns": [shown_turn(turn) for turn in shown.get("turns", [])],
         "project": project,
-        "working": html.escape(WORKING["question"]) if here else None,
-        "partial": to_html(WORKING.get("text") or "") if here else "",
-        "busy": bool(WORKING),
+        "working": html.escape(flight["question"]) if here else None,
+        "partial": to_html(flight.get("text") or "") if here else "",
+        "busy": bool(flight),
     }
 
 

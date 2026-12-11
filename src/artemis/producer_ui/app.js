@@ -119,7 +119,8 @@ function drawTree(groups) {
   const item = (kind, attrs, label, extra, current) => '<li role="treeitem" aria-level="2"' + (current ? ' aria-current="true"' : "") + '><button type="button" class="item ' + kind + '" ' + attrs + ">" + label + "</button>" + (extra || "") + "</li>";
   const sessionItem = s => {
     const [sign, words] = MARKS[s.mark] || MARKS.running;
-    return item("session", 'data-session="' + plain(s.id) + '"', '<span class="mark ' + s.mark + '" aria-label="' + words + '">' + sign + "</span> " + '<span class="name">' + plain(s.title) + '</span><span class="at">' + (s.mark === "blocked" ? "blocked" : when(s.at)) + "</span>", "", open.kind === "session" && open.id === s.id);
+    // Under its project, a session is named by its issue and title, without the project's name its title starts with; the whole title shows on hover.
+    return item("session", 'data-session="' + plain(s.id) + '" title="' + plain(s.title) + '"', '<span class="mark ' + s.mark + '" aria-label="' + words + '">' + sign + "</span> " + '<span class="name">' + plain(s.title.replace(/^[^:#]+:\s*(?=#)/, "")) + '</span><span class="at">' + (s.mark === "blocked" ? "blocked" : when(s.at)) + "</span>", "", open.kind === "session" && open.id === s.id);
   };
   const active = groups.filter(g => g.active), parked = groups.filter(g => !g.active);
   const draw = g => {
@@ -387,18 +388,28 @@ async function loadCompany() {
   // The studio overview (issue 128): the studio and its organization, its projects by type with each one's state, what waits for JP, the sessions, today's usage and the service's health.
   const c = await (await fetch("/company")).json();
   const org = c.organization, w = c.waiting, h = c.health, u = c.usage, s = c.sessions;
-  const state = p => !p.read ? (p.slug ? "GitHub could not be read" : "no GitHub origin")
-    : (p.progress.length ? "group " + p.progress.map(n => "#" + n).join(", ") + " in progress" : "no group in progress") + "; " + p.open + " open issues, " + p.bugs + " labeled bug, " + p.ready + " Ready";
-  const types = c.types.map(t => "<h3>" + plain(t.type) + "</h3><ul>" + t.projects.map(p => "<li><b>" + plain(p.name) + "</b>" + (p.active ? "" : " (parked)") + ": " + plain(state(p)) + "</li>").join("") + "</ul>").join("");
+  // An executive dashboard: the figures first as tiles, then each type's projects as a table, then what waits for JP, then the service.
+  const projectsAll = c.types.flatMap(t => t.projects);
+  const tile = (figure, label, tone) => '<div class="tile' + (tone ? " " + tone : "") + '"><span class="figure">' + figure + '</span><span class="label">' + label + "</span></div>";
+  const asks = w.questions.length + (w.issues ? w.issues.length : 0);
+  const tiles = '<div class="tiles">' +
+    tile(projectsAll.filter(p => p.active).length, "active projects, " + projectsAll.filter(p => !p.active).length + " parked") +
+    tile(s.live.length, "sessions running in " + plain(document.title)) +
+    tile(asks, "waiting for you", asks ? "amber" : "") +
+    tile("$" + (u.runs_usd + u.session_usd).toFixed(2), "today: " + u.runs + " runs, " + u.session_turns + " session turns") +
+    tile(h.functioning ? "Working" : "Down", "the service" + (h.polled ? ", last pass " + when(h.polled) : ""), h.functioning ? "green" : "red") + "</div>";
+  const cell = p => !p.read ? '<td colspan="4" class="wait">' + (p.slug ? "GitHub could not be read" : "no GitHub origin") + "</td>"
+    : "<td>" + (p.progress.length ? p.progress.map(n => "#" + n).join(", ") : '<span class="wait">none</span>') + "</td><td>" + p.open + "</td><td>" + p.bugs + "</td><td>" + p.ready + "</td>";
+  const types = c.types.map(t => "<h3>" + plain(t.type) + '</h3><table class="grid"><thead><tr><th scope="col">Project</th><th scope="col">Group in progress</th><th scope="col">Open issues</th><th scope="col">Bugs</th><th scope="col">Ready</th></tr></thead><tbody>' +
+    t.projects.map(p => "<tr><th scope=\"row\">" + plain(p.name) + (p.active ? "" : ' <span class="wait">parked</span>') + "</th>" + cell(p) + "</tr>").join("") + "</tbody></table>").join("");
   const questions = w.questions.length ? "<ul>" + w.questions.map(q => "<li>" + plain(q.question) + ' <span class="wait">' + plain(q.why) + "</span></li>").join("") + "</ul>" : "<p>No question waits for you.</p>";
   const issues = w.issues == null ? "<p>GitHub could not be read for the issues assigned to you.</p>" : w.issues.length ? "<ul>" + w.issues.map(i => "<li>" + plain(i.repo) + " #" + i.number + " " + plain(i.title) + "</li>").join("") + "</ul>" : "<p>No open issue is assigned to " + plain(w.owner || "you") + ".</p>";
-  $("company-body").innerHTML = "<h1>" + plain(org.name) + "</h1><p class=\"wait\">GitHub organization " + plain(org.login) + "</p>" +
+  $("company-body").innerHTML = '<div class="org"><h1>' + plain(org.name) + '</h1><p class="wait">GitHub organization ' + plain(org.login) + "</p></div>" + tiles +
     "<h2>Projects by type</h2>" + types +
-    "<h2>Waiting for you</h2><h3>Questions</h3>" + questions + "<h3>Issues assigned to you</h3>" + issues +
+    '<div class="columns"><section aria-label="Questions"><h2>Questions waiting for you</h2>' + questions + '</section><section aria-label="Issues"><h2>Issues assigned to you</h2>' + issues + "</section></div>" +
     "<h2>Sessions</h2><p>" + s.live.length + " running in " + plain(document.title) + "; the ledger holds " + s.ledger_running + " as running.</p>" + (s.live.length ? "<ul>" + s.live.map(one => "<li>" + plain(one.name) + ": " + plain(one.state) + "</li>").join("") + "</ul>" : "") +
-    "<h2>Today's usage</h2><p>" + u.runs + " runs of " + plain(document.title) + ", " + u.runs_usd.toFixed(2) + " US dollars; " + u.session_turns + " session turns, " + u.session_usd.toFixed(2) + " US dollars, as the SDK counts them.</p>" +
     "<h2>Service</h2><p>" + (h.functioning ? "Working" : "Not functioning") + ": its last pass " + (h.polled ? "at " + plain(h.polled) : "is not recorded") + " (not functioning after " + h.stale_minutes + " minutes). Version " + plain(h.version || "not installed") +
-    "; the morning report was built " + (h.report_built ? "at " + plain(h.report_built) : "never") + ".</p>";
+    "; the morning report was built " + (h.report_built ? "at " + plain(h.report_built) : "never") + ". Today: " + u.runs + " runs of " + plain(document.title) + ", " + u.runs_usd.toFixed(2) + " US dollars; " + u.session_turns + " session turns, " + u.session_usd.toFixed(2) + " US dollars, as the SDK counts them.</p>";
 }
 
 async function loadActivity() {

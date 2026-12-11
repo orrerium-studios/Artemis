@@ -22,7 +22,7 @@ from artemis import producer, producer_store
 
 APP = os.path.join(HERE, "..", "app")
 EXE = os.path.join(APP, "dist", "win-unpacked", "Artemis.exe")
-REPORT = "# Morning report\n\n## Beam\n- Merged: Moth wings locked (`approved/LEDGER.md:30`)\n"
+REPORT = "# Morning report\nBuilt at 2026-12-10T08:00:00-08:00 from the records.\n\n# Beam\n- **Merged:** pull request #30 \"Moth wings locked\" (`approved/LEDGER.md:30`)\n"
 user = ctypes.windll.user32
 user.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
@@ -158,7 +158,8 @@ class AppCase(unittest.TestCase):
         page = self.page()
         present(page, "#opening h1")
         self.assertEqual(page.title(), "Artemis")
-        self.assertIn("Moth wings locked", page.inner_text("#opening"))
+        # The conversation opens with the short summary of the report (issue 127).
+        self.assertIn("Beam: 1 merged", page.inner_text("#opening"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         page.fill("#q", "Where is Aimia?")
         # With no desktop, as on the check's runner, a key press sent to the window is at times lost, so Enter is pressed until the page takes the message.
@@ -256,6 +257,48 @@ class AppCase(unittest.TestCase):
         self.serve()
         present(page, "#opening h1")
         self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"))
+
+    def junction(self, link, target):
+        # A junction, as install_release.ps1 makes `current`; removed after the test without touching what it names.
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", link, target], check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ["cmd.exe", "/c", "rmdir", link], capture_output=True)
+
+    def restarted(self):
+        # The window programs started again for version 9.9.9 from this test's profile, by their process ids.
+        found = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='Artemis.exe'\" | Where-Object { $_.CommandLine -like '*restarted-for=9.9.9*' -and $_.CommandLine -like '*" + self.profile.replace("'", "''") + "*' } | ForEach-Object { $_.ProcessId }"], capture_output=True, text=True)
+        return [int(one) for one in found.stdout.split()]
+
+    def test_known_bad_the_window_program_restarts_onto_a_newer_installed_version(self):
+        # Issue 131. Known bad: until issue 131 an open window kept its own version until JP quit it from the tray and started it again.
+        with open(os.path.join(APP, "package.json"), encoding="utf-8") as f:
+            own = json.load(f)["version"]
+        built, folders = os.path.dirname(os.path.abspath(EXE)), tempfile.mkdtemp()
+        self.junction(os.path.join(folders, own), built)
+        self.junction(os.path.join(folders, "same"), os.path.join(folders, own))
+        self.junction(os.path.join(folders, "9.9.9"), built)
+        self.junction(os.path.join(folders, "current"), os.path.join(folders, "9.9.9"))
+        self.serve()
+        for name, value in (("ARTEMIS_UPDATE_MS", "500"), ("ARTEMIS_CURRENT", os.path.join(folders, "same"))):
+            os.environ[name] = value
+            self.addCleanup(os.environ.pop, name, None)
+        # The control: while `current` names the program's own version, it stays as it is.
+        first = self.launch()
+        present(self.page(), "#opening h1")
+        time.sleep(3)
+        self.assertIsNone(first.poll(), "the program ended with no newer version installed")
+        subprocess.run(["taskkill", "/pid", str(first.pid), "/t", "/f"], capture_output=True)
+        first.wait(20)
+        # An install points `current` at a newer version: the open program starts again from it and ends.
+        os.environ["ARTEMIS_CURRENT"] = os.path.join(folders, "current")
+        second = self.launch()
+        self.assertEqual(second.wait(30), 0)
+        self.assertTrue(wait_for(lambda: self.restarted(), 30), "no program started again for 9.9.9")
+        for pid in self.restarted():
+            self.addCleanup(subprocess.run, ["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
+        present(self.page(), "#opening h1")
+        # It starts only once for that version: the program started again is still running after its own looks.
+        time.sleep(3)
+        self.assertEqual(len(self.restarted()), 1)
 
     def test_the_app_carries_the_name_jp_gave_and_pinned_versions(self):
         with open(os.path.join(APP, "package.json"), encoding="utf-8") as f:

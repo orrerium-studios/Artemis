@@ -93,11 +93,18 @@ def tree():
     # The Workspace's list: the studio, then each project of the routine, each with its conversations and its sessions, the done sessions apart.
     by_repo = sessions_by_repo()
     groups = [{"name": "", "title": "Studio", "active": True, "conversations": conversations(""), "sessions": [], "done": []}]
+    placed = set()
     for one in projects.catalog():
         slug = slug_of(one["folder"])
         held = by_repo.get((slug or "").lower(), [])
+        placed.add((slug or "").lower())
         groups.append({"name": one["name"], "title": one["name"], "active": one["active"], "slug": slug, "conversations": conversations(one["name"]),
                        "sessions": [s for s in held if s["mark"] != "done"], "done": [s for s in held if s["mark"] == "done"]})
+    # A session of a repository the routine does not cover, as one a hand-off started elsewhere, is listed under its repository, so none is hidden.
+    for slug, held in by_repo.items():
+        if slug and slug not in placed:
+            groups.insert(len([g for g in groups if g["active"]]), {"name": slug, "title": slug, "active": True, "slug": slug, "conversations": conversations(slug),
+                                                                    "sessions": [s for s in held if s["mark"] != "done"], "done": [s for s in held if s["mark"] == "done"]})
     return groups
 
 

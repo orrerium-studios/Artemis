@@ -124,14 +124,20 @@ class PageCase(unittest.TestCase):
 
     def test_the_window_opens_with_the_report_and_the_brokers_question(self):
         self.assertEqual(self.page.title(), "Artemis")
-        report = self.page.inner_text("#opening")
-        for part in ("Morning report", "change 59 of the day", "the rig waits on JP", "Next: the Moth"):
-            self.assertIn(part, report)
+        # The studio's conversation opens with a short summary and a link to the report, which has a page of its own (issue 127).
+        self.assertIn("What changed", self.page.inner_text("#opening"))
+        self.assertNotIn("change 59 of the day", self.page.inner_text("#opening"))
         asked = self.page.inner_text("#asked")
         self.assertIn("Which place holds the game?", asked)
-        self.assertIn("A question for you, 1 of 2", asked)
+        self.assertIn("2 questions wait for you", asked)
+        self.assertIn("1 of 2", asked)
         self.assertEqual(self.page.locator("#choices button").all_inner_texts(), ["lane-i", "lane-k", "game-build"])
         self.assertEqual(self.page.evaluate("document.activeElement.id"), "q")
+        self.page.click("#to-report")
+        self.page.wait_for_function("document.getElementById('report-body').innerText.includes('change 59 of the day')")
+        for part in ("Morning report", "the rig waits on JP", "Next: the Moth"):
+            self.assertIn(part, self.page.inner_text("#report-body"))
+        self.assertEqual(self.page.get_attribute("nav button:has-text('Report')", "aria-current"), "page")
         self.assertEqual(self.errors, [])
 
     def test_the_message_box_stays_inside_the_window_at_every_size_and_nothing_scrolls_sideways(self):
@@ -150,7 +156,7 @@ class PageCase(unittest.TestCase):
         self.page.wait_for_function("document.getElementById('writing') && document.getElementById('writing').innerText.includes('step 2')")
         self.assertEqual(self.page.inner_text("#log .q"), "Where is <Aimia>?")
         self.assertEqual(self.page.inner_html("#writing"), "<p>Aimia stands at <strong>step 2</strong></p>")
-        self.assertTrue(self.page.is_disabled("#send"))
+        self.assertEqual(self.page.inner_text("#send"), "Stop")
         self.assertEqual(self.page.input_value("#q"), "")
         self.agent.gate.set()
         self.page.wait_for_selector("#log .a table")
@@ -158,9 +164,13 @@ class PageCase(unittest.TestCase):
         self.assertIn("her master locked", self.page.inner_text("#log .a"))
         self.assertEqual(self.page.locator("#log .a td").all_inner_texts(), ["Aimia", "2"])
         self.assertFalse(self.page.is_disabled("#send"))
+        self.assertEqual(self.page.inner_text("#send"), "Send")
         self.assertTrue(self.page.evaluate("(() => { const b = document.getElementById('scroll'); return b.scrollHeight - b.scrollTop - b.clientHeight < 80; })()"))
-        self.page.click("#fresh")
+        self.page.click("#tree button[data-new='']")
         self.page.wait_for_function("document.getElementById('log').children.length === 0")
+        # The earlier conversation stays in the list and opens again with 1 click (issue 129).
+        self.page.click("#tree button.talk:has-text('Where is <Aimia>?')")
+        self.page.wait_for_selector("#log .a table")
         self.assertEqual(self.errors, [])
 
     def test_a_slow_earlier_read_of_the_state_never_puts_an_older_state_back(self):
@@ -176,7 +186,7 @@ class PageCase(unittest.TestCase):
                 return route.continue_()
             held.append((route, route.fetch()))
 
-        self.page.route("**/state", hold)
+        self.page.route("**/state?*", hold)
         self.page.evaluate("void load()")
         for _ in range(100):
             if held:
@@ -209,10 +219,10 @@ class PageCase(unittest.TestCase):
 
     def test_known_bad_every_open_question_is_reachable_and_counted(self):
         # Known bad: on 2026-12-10 the window showed 1 open question and hid the ones behind it (issue 84).
-        self.assertIn("1 of 2", self.page.inner_text("#asked h2"))
+        self.assertIn("1 of 2", self.page.inner_text("#asked .card-head"))
         self.page.click("#next")
         self.page.wait_for_function("document.getElementById('asked').innerText.includes('What have you played?')")
-        self.assertIn("2 of 2", self.page.inner_text("#asked h2"))
+        self.assertIn("2 of 2", self.page.inner_text("#asked .card-head"))
         self.page.click("#previous")
         self.page.wait_for_function("document.getElementById('asked').innerText.includes('Which place holds the game?')")
         self.page.click("#next")
@@ -226,7 +236,7 @@ class PageCase(unittest.TestCase):
         self.page.click("nav button:has-text('Activity')")
         self.assertTrue(self.page.is_hidden("#talk"))
         self.assertEqual(self.page.get_attribute("nav button:has-text('Activity')", "aria-current"), "page")
-        self.assertIsNone(self.page.get_attribute("nav button:has-text('Conversation')", "aria-current"))
+        self.assertIsNone(self.page.get_attribute("nav button:has-text('Workspace')", "aria-current"))
         self.page.wait_for_selector("#runs tbody tr")
         row = self.page.locator("#runs tbody tr", has=self.page.locator("td", has_text="plan")).first.locator("td").all_inner_texts()
         self.assertEqual((row[1], row[3], row[4], row[5]), ("plan", "4", "1.25", "done"))
@@ -234,6 +244,48 @@ class PageCase(unittest.TestCase):
         # Every run of the day counts toward its spend (issue 46).
         self.assertEqual(today[1:], ["1", "1.25"])
         self.assertEqual(self.page.locator("#days tbody tr").count(), 7)
+        self.assertEqual(self.errors, [])
+
+    def test_known_bad_an_open_page_reloads_itself_once_a_new_version_runs(self):
+        # Issue 131. Known bad: on 2026-12-10 JP's window ran from 2026-12-09 through the installs of 2.2.0 to 2.4.0 and showed none of them.
+        self.addCleanup(setattr, producer, "RUNNING_VERSION", producer.RUNNING_VERSION)
+        self.page.evaluate("window.loadedBefore = true")
+        # The control: while the service runs the version the page was loaded from, the page stays as it is.
+        producer.save(producer.CHATS_CHANGED, 41)
+        self.page.wait_for_timeout(1500)
+        self.assertTrue(self.page.evaluate("window.loadedBefore === true"))
+        # A service of another version, as after an install, and the page loads itself again with it.
+        producer.RUNNING_VERSION = "9.9.9"
+        self.page.wait_for_function("window.loadedBefore === undefined && document.querySelector('meta[name=\"artemis-version\"]').content === '9.9.9'", timeout=10000)
+        self.page.wait_for_selector("#opening h1")
+        self.assertEqual(self.errors, [])
+
+    def test_known_bad_escape_stops_the_answer_and_escape_again_takes_back_the_message(self):
+        # Issue 136. Known bad: until issue 136 the page handled no Escape, so an answer in flight could not be stopped nor a message taken back.
+        self.agent.gate = threading.Event()
+        self.addCleanup(self.agent.gate.set)
+        self.page.fill("#q", "Where is Aimia?")
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_function("document.getElementById('writing') && document.getElementById('writing').innerText.includes('step 2')")
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_function("!document.getElementById('writing') && document.getElementById('send').innerText === 'Send'")
+        self.assertIn("(JP stopped this answer.)", self.page.inner_text("#log"))
+        self.assertEqual(producer.WORKING, {})
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_function("document.getElementById('q').value === 'Where is Aimia?'")
+        self.page.wait_for_function("!document.getElementById('log').innerText.includes('Where is Aimia?')")
+        # The next turn tells the agent to disregard the message taken back.
+        self.agent.gate.set()
+        self.page.fill("#q", "Where is the Moth?")
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_selector("#log .a table")
+        self.assertIn("JP took back his message \"Where is Aimia?\"", self.agent.prompts[-1])
+        # The control: Escape with words in the box takes nothing back.
+        self.page.fill("#q", "Half typed")
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_timeout(500)
+        self.assertEqual(self.page.input_value("#q"), "Half typed")
+        self.assertIn("Where is the Moth?", self.page.inner_text("#log"))
         self.assertEqual(self.errors, [])
 
     def test_the_settings_view_keeps_what_jp_sets_and_refuses_what_is_out_of_bounds(self):
@@ -291,12 +343,12 @@ class PageCase(unittest.TestCase):
         producer.save(producer.chat_key("StudioPolicy"), {"turns": [{"q": "Policy question", "a": "Policy answer"}]})
         self.page.click("#talk-about")
         self.page.wait_for_function("document.querySelector('#log').innerText.includes('Policy question')")
-        self.assertEqual(self.page.inner_text("#about-text"), "The conversation about StudioPolicy")
+        self.assertIn("StudioPolicy - conversation with Artemis", self.page.inner_text("#pane-sub"))
         self.assertNotIn("Studio question", self.page.inner_text("#log"))
-        self.page.click("#studio-talk")
+        # The Workspace's list holds each project's conversations, and 1 click moves back to the studio's.
+        self.page.click("#tree button.talk:has-text('Studio question')")
         self.page.wait_for_function("document.querySelector('#log').innerText.includes('Studio question')")
-        self.assertEqual(self.page.inner_text("#about-text"), "The studio's conversation")
-        self.assertTrue(self.page.locator("#studio-talk").is_hidden())
+        self.assertIn("Studio - conversation with Artemis", self.page.inner_text("#pane-sub"))
         self.page.click("header nav button:has-text('Projects')")
         self.page.wait_for_selector("#project h1")
         for width, height in SIZES[:2]:
@@ -362,25 +414,77 @@ class PageCase(unittest.TestCase):
             time.sleep(0.01)
         return running
 
-    def test_jp_renames_and_archives_a_session_from_the_sessions_view(self):
-        # Issue 3: each session's card takes a new title, refused with its reason when C129 does not set it, and an archive.
+    def test_known_bad_a_session_opens_in_the_workspace_keeps_what_jp_types_and_hides_its_rare_actions_in_a_menu(self):
+        # Issues 139 and 140 (the Workspace picture JP approved). Known bad: until issue 139 the sessions were a separate view of cards in 1 long
+        # column, each with standing Stop, Archive and Rename buttons, and each step of any session drew every card again, erasing what JP typed.
         running = self.running()
-        self.page.click("nav button:has-text('Sessions')")
-        self.page.wait_for_selector("#sessions-body article .archive")
-        self.assertIn("idle", self.page.inner_text("#sessions-body article"))
-        self.page.fill("#r-s-3", "A title of my own")
-        self.page.click("#sessions-body .rename button")
-        self.page.wait_for_function("document.querySelector('#sessions-body .rename [role=status]').innerText.includes('C129')")
+        self.assertIsNone(self.page.query_selector("nav button:has-text('Sessions')"), "the Sessions view is gone into the Workspace")
+        self.page.wait_for_selector("#tree button.group:has-text('o/r')")
+        group = "#tree button.group:has-text('o/r')"
+        if self.page.get_attribute(group, "data-fold") is not None and not self.page.is_visible("#tree button.session"):
+            self.page.click(group)
+        self.page.click("#tree button.session:has-text('#3 A full assistant')")
+        self.page.wait_for_function("document.getElementById('rename-start').innerText === 'Artemis: #3 A full assistant'")
+        self.assertIn("branch group-3", self.page.inner_text("#pane-sub"))
+        self.assertIn("Go.", self.page.inner_text("#log"))
+        # No standing Stop, Archive or Rename: Send is the only button by the message box, and the rest are in the ... menu.
+        self.assertEqual(self.page.locator("#form button").all_inner_texts(), ["Send"])
+        self.assertIsNone(self.page.query_selector("#talk button:has-text('Archive')"))
+        # What JP types stays while the session takes steps and the list and the pane are drawn again.
+        self.page.fill("#q", "Half a message")
+        running.live["s-3"].step("text", "A new step")
+        self.page.evaluate("loadTree(); load()")
+        self.page.wait_for_function("document.getElementById('log').innerText.includes('A new step')")
+        self.assertEqual(self.page.input_value("#q"), "Half a message")
+        # Rename in place: a title C129 does not set is refused with its reason, and one it sets is taken.
+        self.page.click("#rename-start")
+        self.page.fill("#rename-to", "A title of my own")
+        self.page.click("#rename button:has-text('Rename')")
+        self.page.wait_for_function("document.getElementById('rename-status').innerText.includes('C129')")
         self.assertEqual(running.live["s-3"].name, "Artemis: #3 A full assistant")
-        self.page.fill("#r-s-3", "Artemis: #3 Manage sessions")
-        self.page.click("#sessions-body .rename button")
-        self.page.wait_for_function("document.querySelector('#sessions-body h2').innerText === 'Artemis: #3 Manage sessions'")
+        self.page.fill("#rename-to", "Artemis: #3 Manage sessions")
+        self.page.click("#rename button:has-text('Rename')")
+        self.page.wait_for_function("document.getElementById('rename-start').innerText === 'Artemis: #3 Manage sessions'")
+        self.page.wait_for_selector("#tree button.session:has-text('#3 Manage sessions')")
         for width, height in SIZES[:2]:
             self.page.set_viewport_size({"width": width, "height": height})
             self.assertEqual(self.violations(), [], width)
-        self.page.click("#sessions-body .archive")
-        self.page.wait_for_function("document.querySelector('#sessions-body article .wait').innerText.startsWith('archived')")
+        self.page.set_viewport_size({"width": 1100, "height": 860})
+        # Archive is in the ... menu, as on a right-click of the session in the list.
+        self.page.click("#tree button.session:has-text('#3 Manage sessions')", button="right")
+        self.page.wait_for_selector("#menu button:has-text('Archive')")
+        self.page.keyboard.press("Escape")
+        self.assertTrue(self.page.is_hidden("#menu"))
+        self.page.click("#menu-button")
+        self.page.click("#menu button:has-text('Archive')")
+        self.page.wait_for_function("document.querySelector('#tree').innerText.includes('Done (1)')")
         self.assertEqual(running.live["s-3"].held_as, "archived")
+        self.assertEqual(self.page.input_value("#q"), "Half a message")
+        self.assertEqual(self.errors, [])
+
+    def test_each_project_folds_on_its_own_and_the_window_remembers_it(self):
+        # JP, 2026-12-10, on the Workspace: "The tabs on the left should be collapsable and expandable, so that i can focus on one or more projects at a time."
+        self.running()
+        self.page.wait_for_selector("#tree button.group:has-text('o/r')")
+        group = "#tree button.group:has-text('o/r')"
+        opened = lambda: self.page.get_attribute(group + " >> xpath=..", "aria-expanded")
+        first = opened()
+        self.page.click(group)
+        self.page.wait_for_function(f"document.querySelector(\"#tree [data-fold='o/r']\").parentElement.getAttribute('aria-expanded') !== '{first}'")
+        changed = opened()
+        self.assertNotEqual(first, changed)
+        self.page.reload()
+        self.page.wait_for_selector(group)
+        self.assertEqual(opened(), changed, "the fold is remembered across a reload")
+        self.page.click("#fold-all")
+        self.assertEqual(self.page.get_attribute("#tree [data-fold='']" + " >> xpath=..", "aria-expanded"), "false")
+        self.page.click("#unfold-all")
+        self.assertEqual(opened(), "true")
+        # Find filters the list as JP types, and unfolds what it finds.
+        self.page.click("#fold-all")
+        self.page.fill("#find", "full assistant")
+        self.page.wait_for_selector("#tree button.session:has-text('#3 A full assistant')")
+        self.assertTrue(self.page.is_visible("#tree button.session:has-text('#3 A full assistant')"))
         self.assertEqual(self.errors, [])
 
     def test_every_view_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):
@@ -388,7 +492,7 @@ class PageCase(unittest.TestCase):
         self.page.fill("#q", "Where is Aimia?")
         self.page.keyboard.press("Enter")
         self.page.wait_for_selector("#log .a table")
-        for name in ("Conversation", "Activity", "Settings"):
+        for name in ("Workspace", "Company", "Report", "Activity", "Settings"):
             self.page.click(f"nav button:has-text('{name}')")
             self.page.wait_for_timeout(300)
             for width, height in SIZES[:2]:

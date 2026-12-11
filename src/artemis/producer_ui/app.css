@@ -116,3 +116,32 @@ details.steps ol { margin: .3rem 0; padding-left: 1.6rem; overflow-wrap: anywher
   body.side-open #side { display: flex; }
   .workspace { position: relative; }
 }
+/* Anything hidden stays hidden, whatever display its own rule gives it. */
+[hidden] { display: none !important; }
+/* The questions are pinned at the top of the pane, above what scrolls (Workspace picture, 9), and scroll on their own past half its height. */
+#asked { flex: none; margin: .6rem 1rem 0; max-height: 34vh; overflow-y: auto; }
+/* The Company view, a studio overview laid out as a dashboard (issue 128): figure tiles, a table per project type, 2 columns of what waits. */
+#company-body { max-width: 72rem; }
+.org h1 { font-size: 1.5rem; margin-bottom: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .7rem; margin: 1rem 0; }
+.tile { background: #1f2329; border: 1px solid #3a3d44; border-radius: .6rem; padding: .7rem .9rem; display: flex; flex-direction: column; gap: .2rem; }
+.tile .figure { font-size: 1.6rem; font-weight: 700; }
+.tile .label { color: #b4b4b4; font-size: .85rem; }
+.tile.amber .figure { color: #ffd479; }
+.tile.green .figure { color: #7ee2a8; }
+.tile.red .figure { color: #ff9b8f; }
+table.grid th[scope="row"] { font-weight: 600; }
+table.grid thead th { color: #b4b4b4; font-weight: 500; font-size: .85rem; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1.2rem; }
+.columns section { display: block; }
+table.grid { table-layout: fixed; }
+table.grid th:first-child { width: 30%; }
+/* In a narrow window the header keeps to 2 short lines: the name and today's cost, then the views on 1 line that scrolls sideways. */
+@media (max-width: 760px) {
+  header { padding: .3rem .6rem; gap: .2rem .6rem; }
+  header h1 { order: 1; }
+  header .meta { order: 2; font-size: .75rem; }
+  header nav { order: 3; flex-wrap: nowrap; overflow-x: auto; width: 100%; }
+  header nav button { padding: .15rem .55rem; white-space: nowrap; }
+  .pane-head { padding: .4rem .6rem; }
+}
