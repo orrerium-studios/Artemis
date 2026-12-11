@@ -168,6 +168,7 @@ SEARCH = (
 RECOMMEND = (
     "Every recommendation you give, each sentence with \"I would\" or \"recommend\" in it, names in that same sentence the industry standard it comes from, as a named standard or an (Author, Title, Year) citation, and the decision log row it rests on, as `DECISIONS.md:<line>` or \"row <number>\". "
     "A sentence ends at its period, so a standard or a row in the sentence after it does not count: write each recommendation as 1 sentence that holds \"I would\", its standard and its row together, such as \"I would hold the release, as row 33 (`DECISIONS.md:33`) rules and Continuous Delivery (Humble and Farley, 2010) stops the line on a failed check.\" "
+    "Every step you say you would take is a recommendation, each 1 of a list of steps included, so each sentence that says \"I would\" names its own standard and its own row, even when the sentence before it named them. "
     "A recommendation that names either one alone, or neither, is refused and taken out of what you wrote. Where no standard applies, state the facts and leave the decision to JP."
 )
 # The rule every line of Artemis's answers is held to, from its role file's "Every statement names the record that proves it" (issue 76): the

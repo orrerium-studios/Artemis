@@ -91,9 +91,9 @@
   "ledger": "coordinator.json",
   "titles": "hooks/session_titles.json",
   "recommendation": {
-   "note": "Issue 110 (C16): a sentence that matches `recommends` must also match 1 pattern of `standard` and 1 of `row`, or Artemis refuses it.",
+   "note": "Issue 110 (C16): a sentence that matches `recommends` must also match 1 pattern of `standard` and 1 of `row`, or Artemis refuses it. \"I would not\" declines and recommends nothing (issue 76).",
    "recommends": [
-    "\\bI would\\b",
+    "\\bI would\\b(?! not\\b)",
     "\\bI recommend",
     "\\brecommend(s|ed|ation)?\\b",
     "\\bwe should\\b"

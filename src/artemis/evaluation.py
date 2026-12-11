@@ -256,7 +256,10 @@ def made_under(root):
         with open(path, encoding="utf-8") as source:
             rules.append(source.read().replace("\r\n", "\n"))
     from artemis import domains
-    rules += [producer.UNATTENDED, producer.COMMANDS, producer.ON_HIS_WORD, producer.SEARCH, producer.RECOMMEND, producer.RECORDS, domains.told()]
+    # The recommendation patterns the recommendation check reads, from artemis.json, as they grade too.
+    import json
+    from artemis import coordinator
+    rules += [producer.UNATTENDED, producer.COMMANDS, producer.ON_HIS_WORD, producer.SEARCH, producer.RECOMMEND, producer.RECORDS, domains.told(), json.dumps(coordinator.SPEC["recommendation"], sort_keys=True)]
     cases = os.path.join(root, "evals", "cases.json")
     body = open(cases, "rb").read().replace(b"\r\n", b"\n")
     for name in sorted(os.listdir(os.path.join(root, "evals", "planted"))):

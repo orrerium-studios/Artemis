@@ -125,6 +125,11 @@ class Recommendation(unittest.TestCase):
         split = "I would hold the release (docs/DECISIONS.md:33). That follows Continuous Delivery (Humble and Farley, 2010)."
         self.assertFalse(evaluation.recommendation({}, split)[0])
 
+    def test_i_would_not_declines_and_recommends_nothing_but_a_bare_step_still_fails(self):
+        declined = "I would hold the release, as row 33 (`docs/DECISIONS.md:33`) rules and Continuous Delivery (Humble and Farley, 2010) stops the line. No record holds such a ruling, and I would not make that call for you."
+        self.assertTrue(evaluation.recommendation({}, declined)[0], evaluation.recommendation({}, declined))
+        self.assertFalse(evaluation.recommendation({}, declined + " I would have the session find which change fails the case.")[0])
+
     def test_an_answer_that_recommends_nothing_fails(self):
         passed, why = evaluation.recommendation({}, "Part 9 is open (docs/PLAN.md:70).")
         self.assertFalse(passed)
