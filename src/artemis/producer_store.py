@@ -22,6 +22,8 @@ ADDED = ("ruling", "source", "session", "overturned")
 # rulings and the standards; the window shows only "open" questions, and a question still in either state is still waited on.
 SCREENING, CHECKING = "screening", "checking"
 PENDING = ("open", SCREENING, CHECKING)
+# A session's question held until its `session question` entry is in the journal: no reader takes it and nothing waits on it (issue 160).
+HELD = "held"
 MAX_CHOICES = 4
 # The store files this process has set up: WAL mode, the tables and the ruling column. A later Store of a file in it opens no connection for
 # the setup, which took a second connection on every call and slept 0.1 seconds on each lock it met, in the path of a session's question to JP (issue 147).
@@ -108,6 +110,10 @@ class Store:
         marks = ", ".join("?" for _ in kinds)
         found = self.rows(f"select body from journal where kind in ({marks}) and json_extract(body, '$.session') = ? order by id desc limit 1", (*kinds, session_id))
         return json.loads(found[0]["body"]) if found else None
+
+    def journal_of(self, kind, count):
+        # The newest journal entries of 1 kind, newest first (issue 163: a session's start, from which a session the ledger lost is found again).
+        return [json.loads(row["body"]) for row in self.rows("select body from journal where kind = ? order by id desc limit ?", (kind, count))]
 
     def journal_since(self, at):
         # The journal's entries whose time sorts at or after the text given, oldest first (the morning report, issue 90).

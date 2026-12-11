@@ -21,6 +21,9 @@ LOOK = 0.1
 KEPT_STEPS = 200
 # The variable each session's programs see, which names the session Artemis runs, so StudioPolicy's guard leaves its questions to Artemis.
 MARK = "ARTEMIS_SESSION"
+# The bytes 1 message of a session's program may hold before the SDK's reader fails the session: 64 MiB, 64 times the SDK's own 1,048,576, which a
+# session's message passed twice on 2026-12-10 (issue 174). The reader holds a message this size only while it reads one.
+BUFFER = 64 * 1024 * 1024
 # The folder where the session program keeps 1 record per process it runs: the process id, the time Windows created the process, the session id it
 # runs and its status, "busy" or "idle". None means the sessions folder in the user's settings folder; a test names a folder of its own (issue 172).
 RECORDS = None
@@ -62,15 +65,14 @@ def alive(pid, created=None):
         kernel.CloseHandle(handle)
 
 
-def processes(folder=None):
-    # Every live process of the session program, from its records, by the session it runs: {session id: [{"pid": .., "status": ..}, ..]}. A record
-    # whose process has ended, or that cannot be read, is left out (issue 172).
-    found = {}
+def live_records(folder=None):
+    # The session program's records whose process still runs; a record whose process has ended, or that cannot be read, is left out (issue 172).
     folder = folder or records_folder()
     try:
         names = os.listdir(folder)
     except OSError:
-        return found
+        return []
+    found = []
     for name in names:
         if not name.endswith(".json"):
             continue
@@ -82,8 +84,29 @@ def processes(folder=None):
         if not isinstance(record, dict) or not record.get("sessionId") or not isinstance(record.get("pid"), int):
             continue
         if alive(record["pid"], record.get("procStart")):
-            found.setdefault(record["sessionId"], []).append({"pid": record["pid"], "status": record.get("status")})
+            found.append(record)
     return found
+
+
+def processes(folder=None):
+    # Every live process of the session program, from its records, by the session it runs: {session id: [{"pid": .., "status": ..}, ..]} (issue 172).
+    found = {}
+    for record in live_records(folder):
+        found.setdefault(record["sessionId"], []).append({"pid": record["pid"], "status": record.get("status")})
+    return found
+
+
+def live_names(folder=None):
+    # The title of each session a live process of the session program runs, Artemis's or any other, so a group whose session runs anywhere is
+    # never given a second one (issue 163).
+    return [record["name"] for record in live_records(folder) if isinstance(record.get("name"), str)]
+
+
+def transcript(folder, session_id):
+    # Whether the session program holds the conversation of this session, started in this folder, so a resume can carry it on (issue 163).
+    # The program keeps it under its projects folder, in a folder named for the session's folder with every character but a letter or a digit as "-".
+    held = os.path.join(os.path.dirname(records_folder()), "projects", re.sub(r"[^A-Za-z0-9]", "-", folder or ""), f"{session_id}.jsonl")
+    return os.path.isfile(held)
 
 
 def detail(tool, data):
@@ -129,10 +152,9 @@ class Session:
             await asyncio.sleep(LOOK)
 
     def put(self, question, choices, status="open"):
-        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
-        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp(), status=status)
+        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id; its entry is journaled first (issue 160).
+        one = producer.put_question(self.id, self.name, question, choices, status)
         self.asked.append(one)
-        producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
         return one
 
     def decided(self, tool, data, allowed, by, words=None):
@@ -246,7 +268,7 @@ class Session:
         told = {"type": "preset", "preset": producer.assistant() + "_code", "append": producer.SEARCH}
         return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
             cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],
-            env={MARK: self.id}, extra_args=named, system_prompt=told, **more,
+            env={MARK: self.id}, extra_args=named, system_prompt=told, max_buffer_size=BUFFER, **more,
         )
 
     async def keep_open(self, data, tool_use_id, context):
@@ -334,7 +356,7 @@ class Sessions:
         hit, self.limited = self.limited, None
         return (True, hit["reset"]) if hit else (False, None)
 
-    def resume(self, entry, why="the PC or its service restarted"):
+    def resume(self, entry, why="the PC or its service restarted", words=None):
         # Resumes 1 session the ledger records, under its own id, in its own folder, saying why: a restart that ended its program (T2), a stop or
         # failure, or the close of an issue that blocked it (issue 107: every resume said "restarted", which hid the real cause).
         # A session whose issues are all closed is archived, never resumed, and one whose folder is gone resumes in the worktree made again from its
@@ -350,11 +372,15 @@ class Sessions:
             return None
         if not os.path.isdir(entry["folder"]):
             from artemis import coordinator, supervisor
-            reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
+            made, reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
             if reason:
                 supervisor.block(entry, self, reason)
                 return None
-        prompt = (
+            # The worktree is made again in the worktrees folder (issue 186), so the ledger records the folder the session now runs in.
+            entry["folder"] = made
+            mark(entry["session_id"], folder=made)
+        # JP's words, when a resume on his word carries them, are the session's next turn as he wrote them (issue 193).
+        prompt = words or (
             f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
             f"{named} of {entry['repo']} until its pull request merges or it is blocked."
         )
@@ -392,8 +418,10 @@ class Sessions:
 
     def send(self, session_id, text, timeout=30):
         # Sends a message to 1 session; False when Artemis runs no session by that id. The message sent, from JP, follow-through or the turn check, is journaled, and so is a send that fails (issue 29).
+        # A session no process runs any more, stopped, failed or archived, is not sent to either: its closed program raised, and the window
+        # answered 500 (issue 193). The caller resumes it.
         session = self.live.get(session_id)
-        if not session or session.client is None:
+        if not session or session.client is None or session.state in ("stopped", "failed", "archived") or self.tasks[session_id].done():
             return False
         try:
             asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
@@ -488,15 +516,25 @@ class Sessions:
         return done
 
 
+def stopped_views(live):
+    # The sessions the ledger holds stopped that no process of Artemis's runs, as the window shows a session, so one stopped before a restart of
+    # the service still has its Resume (issue 193).
+    from artemis import coordinator
+    return [{"id": entry["session_id"], "name": entry.get("title") or entry["session_id"], "slug": entry.get("repo"), "issues": entry.get("issues") or [], "folder": entry.get("folder") or "",
+             "state": "stopped", "processes": [], "steps": []}
+            for entry in coordinator.read_ledger()["started"] if entry.get("sdk") and entry.get("state") == "stopped" and entry.get("session_id") not in live]
+
+
 def mark(session_id, **fields):
     # Writes fields of 1 session's ledger entry, such as the state JP's word set or its new title; follow-through writes them again from the live session, so a pass that held an older ledger loses none of them.
     from artemis import coordinator
-    held = coordinator.read_ledger()
-    found = [entry for entry in held["started"] if entry.get("session_id") == session_id]
-    for entry in found:
-        entry.update(fields)
-    if found:
-        coordinator.write_ledger(held)
+    with coordinator.LEDGER:
+        held = coordinator.read_ledger()
+        found = [entry for entry in held["started"] if entry.get("session_id") == session_id]
+        for entry in found:
+            entry.update(fields)
+        if found:
+            coordinator.write_ledger(held)
     return bool(found)
 
 

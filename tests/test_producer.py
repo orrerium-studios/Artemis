@@ -238,6 +238,59 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.post(base + "/new").status, 200)
         self.assertEqual(self.state(base)["turns"], [])
 
+    def in_the_gap(self, look):
+        # Runs look in the turn's own thread just after the turn keeps its answer and leaves CHAT_LOCK, where it journals the ask: the moment the
+        # old code still held the question in flight (issue 145).
+        journal = producer.journal
+
+        def looked(entries):
+            if any(entry.get("kind") == "ask" for entry in entries):
+                look()
+            journal(entries)
+        self.addCleanup(setattr, producer, "journal", journal)
+        producer.journal = looked
+        self.addCleanup(producer.WORKING.clear)
+
+    def test_known_bad_no_read_of_the_state_shows_an_answer_both_kept_and_in_flight(self):
+        # Known bad (issue 145): a turn kept its answer and only then ended its question in flight, so a read of the state between the two showed
+        # the answer twice, as a kept turn and as the answer being written, and tests/test_producer_ui.py failed now and then. Each read here falls in that gap.
+        seen = []
+        self.in_the_gap(lambda: seen.append((producer.view(), producer.pulse())))
+        self.assertTrue(producer.start_chat("Where is Aimia?", Runner()))
+        for _ in range(200):
+            if seen and not producer.WORKING:
+                break
+            time.sleep(0.05)
+        (state, beat), = seen
+        self.assertEqual(([turn["q"] for turn in state["turns"]], state["working"], state["partial"]), (["Where is Aimia?"], None, ""))
+        self.assertEqual((beat["turns"], beat["working"]), (1, None))
+
+    def test_a_turn_that_starts_as_the_last_one_ends_keeps_its_question_in_flight(self):
+        # The turn that ended its question in the step that kept its answer never clears the question of a turn JP sent right after it (issue 145).
+        gate, started = threading.Event(), []
+        self.addCleanup(gate.set)
+
+        class Held(Runner):
+            def __call__(self, prompt, resume=None):
+                gate.wait(10)
+                return super().__call__(prompt, resume)
+        self.in_the_gap(lambda: started.append(producer.start_chat("And the Moth?", Held())) if not started else None)
+        self.assertTrue(producer.start_chat("Where is Aimia?", Runner()))
+        for _ in range(200):
+            if started and [turn["q"] for turn in producer.load("chat", {}).get("turns", [])] == ["Where is Aimia?"]:
+                break
+            time.sleep(0.05)
+        # The first turn's thread runs on past its journal; a clear it made would land within this wait.
+        time.sleep(0.3)
+        self.assertEqual(started, [True])
+        self.assertEqual(producer.WORKING.get("question"), "And the Moth?")
+        gate.set()
+        for _ in range(200):
+            if not producer.WORKING:
+                break
+            time.sleep(0.05)
+        self.assertEqual([turn["q"] for turn in producer.load("chat", {})["turns"]], ["Where is Aimia?", "And the Moth?"])
+
     def test_new_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
         # Issue 36: a server that answers with request data unread makes Windows reset the connection, so /new must read the body before its 409. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
         gate = threading.Event()
@@ -289,7 +342,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 23)
+        self.assertEqual(tried, 7 * 24)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
@@ -354,8 +407,33 @@ class ProducerCase(unittest.TestCase):
             setattr(producer, name, stand_in)
         return kit
 
+    def setting(self, folder):
+        # The setting STUDIO_WORKTREES as the machine holds it: set to folder, or not set when folder is None (issue 186).
+        held = os.environ.get("STUDIO_WORKTREES")
+        self.addCleanup(lambda: os.environ.pop("STUDIO_WORKTREES", None) if held is None else os.environ.__setitem__("STUDIO_WORKTREES", held))
+        os.environ.pop("STUDIO_WORKTREES", None)
+        if folder:
+            os.environ["STUDIO_WORKTREES"] = folder
+
+    def test_with_the_setting_set_a_run_files_a_ruling_in_the_folder_it_names(self):
+        # Issue 186: the instructions name the folder new worktrees go to, a rule allows the edit of a decision log there, and the run reaches it;
+        # the rule of the studio root's Worktrees folder stays, so a ruling worktree there finishes where it is.
+        self.engine()
+        self.setting("D:\\DevDrive\\Worktrees")
+        options = producer.agent_options()
+        self.assertIn('"D:\\DevDrive\\Worktrees\\<checkout folder name>Ruling<yyyymmdd><Word>"', options["system_prompt"]["append"])
+        self.assertNotIn("<worktrees folder>", options["system_prompt"]["append"])
+        self.assertEqual([tool for tool in options["allowed_tools"] if tool.startswith("Edit(")], ["Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Edit(//d/DevDrive/Worktrees/*Ruling*/docs/DECISIONS.md)"])
+        self.assertIn("D:\\DevDrive\\Worktrees", options["add_dirs"])
+
+    def test_a_folder_is_written_as_an_absolute_path_of_a_permission_rule(self):
+        self.assertEqual(producer.rule_path("D:\\DevDrive\\Worktrees"), "//d/DevDrive/Worktrees")
+        self.assertEqual(producer.rule_path("C:/Users/jp/Orrery/Worktrees/"), "//c/Users/jp/Orrery/Worktrees")
+
     def test_the_agent_options_never_ask_and_allow_no_write_tool_but_a_decision_log_edit(self):
         self.engine()
+        # With STUDIO_WORKTREES not set, ruling worktrees go to the studio root's Worktrees folder, which the rule of `artemis.json` covers (issue 186).
+        self.setting(None)
         options = producer.agent_options()
         self.assertEqual(options["permission_mode"], "dontAsk")
         self.assertEqual({key: options["system_prompt"][key] for key in ("type", "preset")}, {"type": "preset", "preset": "tool_code"})

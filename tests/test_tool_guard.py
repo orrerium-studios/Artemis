@@ -19,6 +19,9 @@ MAIN = ROOT + "/Studio/Artemis"
 RULING = ROOT + "/Worktrees/ArtemisRuling20261209Scope"
 BRANCH = "ruling-2026-12-09-scope"
 PR = "gh pr " + "create"
+# New ruling worktrees go to the folder the setting STUDIO_WORKTREES names (issue 186); these tests name the studio root's own Worktrees folder.
+os.environ["STUDIO_WORKTREES"] = ROOT + "/Worktrees"
+DEV = "D:/DevDrive/Worktrees"
 
 with open(os.path.join(HERE, "..", "src", "artemis", "artemis.json"), encoding="utf-8") as source:
     RULES = json.load(source)["producer"]["allowed_tools"]
@@ -217,6 +220,36 @@ class ToolGuardTest(unittest.TestCase):
         for tool in ("WebSearch", "WebFetch"):
             self.assertIn(tool, RULES)
         self.assertEqual([rule for rule in RULES if "(" not in rule], ["Read", "Grep", "Glob", "WebSearch", "WebFetch"])
+
+    # Issue 186: a new ruling worktree goes to the folder STUDIO_WORKTREES names, and one in a studio root's Worktrees folder finishes there.
+    def setting(self, folder):
+        self.addCleanup(os.environ.__setitem__, "STUDIO_WORKTREES", os.environ["STUDIO_WORKTREES"])
+        os.environ.pop("STUDIO_WORKTREES")
+        if folder:
+            os.environ["STUDIO_WORKTREES"] = folder
+
+    def test_with_the_setting_set_a_ruling_worktree_is_added_only_in_the_folder_it_names(self):
+        self.setting(DEV)
+        add = f'git -C "{MAIN}" worktree add -b {BRANCH} "{{}}" origin/working'
+        self.assertIsNone(tool_guard.refusal("Bash", {"command": add.format(DEV + "/ArtemisRuling20261209Scope")}, HOME, NAMES))
+        self.assertIsNotNone(tool_guard.refusal("Bash", {"command": add.format(RULING)}, HOME, NAMES))
+        self.assertIsNotNone(tool_guard.refusal("Bash", {"command": add.format("D:/DevDrive/ArtemisRuling20261209Scope")}, HOME, NAMES))
+
+    def test_with_the_setting_set_ruling_worktrees_in_both_folders_are_filed(self):
+        self.setting(DEV)
+        for folder in (DEV + "/ArtemisRuling20261209Scope", RULING):
+            with self.subTest(folder=folder):
+                self.assertIsNone(tool_guard.refusal("Edit", {"file_path": folder + "/docs/DECISIONS.md"}, HOME, NAMES))
+                self.assertIsNone(tool_guard.refusal("Bash", {"command": f'git -C "{folder}" commit -am "Record the ruling"'}, HOME, NAMES))
+                self.assertIsNone(tool_guard.refusal("Bash", {"command": f'git -C "{folder}" push -u origin {BRANCH}'}, HOME, NAMES))
+        self.assertIsNotNone(tool_guard.refusal("Edit", {"file_path": "D:/DevDrive/ArtemisRuling20261209Scope/docs/DECISIONS.md"}, HOME, NAMES))
+
+    def test_with_the_setting_unset_a_ruling_worktree_goes_to_the_first_company_roots_worktrees_folder(self):
+        from studio_jobs import jobs
+        self.setting(None)
+        expected = tool_guard.path(os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", "ArtemisRuling20261209Scope"))
+        self.assertEqual(tool_guard.ruling_folder(MAIN, BRANCH), expected)
+        self.assertNotIn(tool_guard.path(DEV), tool_guard.worktrees_folders(HOME, NAMES))
 
     def test_the_hook_reads_the_roots_from_the_settings(self):
         home = os.path.expanduser("~")
