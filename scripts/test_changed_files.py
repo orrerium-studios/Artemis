@@ -104,7 +104,7 @@ class Decision(unittest.TestCase):
         self.assertIn("3000", lines[0])
 
     def test_control_every_other_event_runs_the_checks(self):
-        # A push to working or main is always checked: its skipped check would stand beside a release pull request's check on the same commit.
+        # A push to working is always checked: scripts/ship.py releases the merge on its checks, where a skipped check would count as passed.
         for name in ("push", "workflow_dispatch", "schedule", "pull_request_target", "merge_group"):
             with self.subTest(name=name):
                 hub = Hub(["docs/DECISIONS.md"])
@@ -143,10 +143,11 @@ class Decision(unittest.TestCase):
 
 
 class Lines:
-    # A recorded GitHub for the tree check: the tree of each commit, the newest commits of working and main, and the runs of build on each.
+    # A recorded GitHub for the tree check: the tree of each commit, the newest commits of each branch, and the runs of build on each. A branch it does not hold is refused as GitHub refuses a deleted branch, and each branch asked for is kept.
 
     def __init__(self, trees, lines, builds, refuse=False):
         self.trees, self.lines, self.builds, self.refuse = trees, lines, builds, refuse
+        self.asked = []
         self.files = Hub(["Source/Game/Beam.cpp"])
 
     def one(self, path):
@@ -156,6 +157,9 @@ class Lines:
             return {"tree": {"sha": self.trees[path.rsplit("/", 1)[1]]}}
         if path.startswith(f"repos/{REPO}/commits?sha="):
             branch = path.split("sha=", 1)[1].split("&", 1)[0]
+            self.asked.append(branch)
+            if branch not in self.lines:
+                raise RuntimeError(f"gh api failed: No commit found for SHA: {branch} (HTTP 422)")
             return [{"sha": sha, "commit": {"tree": {"sha": self.trees[sha]}}} for sha in self.lines.get(branch, [])]
         if "/check-runs?check_name=build" in path:
             return {"check_runs": [{"name": "build", "conclusion": c} for c in self.builds.get(path.split("/commits/", 1)[1].split("/", 1)[0], [])]}
@@ -166,7 +170,7 @@ class Lines:
 
 
 class Reuse(unittest.TestCase):
-    # Issue 79: a commit whose tree already passed build on working or main is not built again.
+    # Issue 79: a commit whose tree already passed build on working is not built again. Issue 103: working is the only branch read.
     PASSED, MERGE = "p" * 40, "m" * 40
 
     def test_a_merge_commit_with_the_tree_of_a_passed_commit_skips_the_build(self):
@@ -177,17 +181,30 @@ class Reuse(unittest.TestCase):
                 self.assertFalse(run, lines)
                 self.assertEqual(lines, [f"SKIP | the tree of {self.MERGE[:10]} already passed build on {self.PASSED[:10]}"])
 
+    def test_known_bad_with_main_deleted_working_alone_is_read_and_no_refusal_is_reported(self):
+        # Before issue 103 the check went on to read main, which GitHub refuses once it is deleted, and reported the earlier runs as unreadable.
+        hub = Lines({self.MERGE: "t2", "o" * 40: "t0"}, {"working": ["o" * 40]}, {})
+        run, lines = hub.decide("push", {}, self.MERGE)
+        self.assertTrue(run, lines)
+        self.assertEqual((lines[0], hub.asked), ("no commit on working with this tree passed build", ["working"]))
+
+    def test_control_a_passed_tree_held_on_another_branch_alone_runs_the_build(self):
+        hub = Lines({self.MERGE: "t1", self.PASSED: "t1", "o" * 40: "t0"}, {"working": ["o" * 40], "main": [self.PASSED]}, {self.PASSED: ["success"]})
+        run, lines = hub.decide("push", {}, self.MERGE)
+        self.assertTrue(run, lines)
+        self.assertEqual((lines[0], hub.asked), ("no commit on working with this tree passed build", ["working"]))
+
     def test_control_one_byte_changed_runs_the_build(self):
-        hub = Lines({self.MERGE: "t2", self.PASSED: "t1"}, {"working": [self.PASSED], "main": [self.PASSED]}, {self.PASSED: ["success"]})
+        hub = Lines({self.MERGE: "t2", self.PASSED: "t1"}, {"working": [self.PASSED]}, {self.PASSED: ["success"]})
         run, lines = hub.decide(commit=self.MERGE)
         self.assertTrue(run, lines)
-        self.assertEqual(lines[0], "no commit on working or main with this tree passed build")
+        self.assertEqual(lines[0], "no commit on working with this tree passed build")
         self.assertEqual(lines[-1], "RUN | 1 changed, 1 not a record")
 
     def test_control_a_tree_whose_build_was_skipped_or_failed_runs_the_build(self):
         for conclusions in (["skipped"], ["failure"], []):
             with self.subTest(conclusions=conclusions):
-                hub = Lines({self.MERGE: "t1", self.PASSED: "t1"}, {"main": [self.PASSED]}, {self.PASSED: conclusions})
+                hub = Lines({self.MERGE: "t1", self.PASSED: "t1"}, {"working": [self.PASSED]}, {self.PASSED: conclusions})
                 self.assertTrue(hub.decide("push", {}, self.MERGE)[0])
 
     def test_control_earlier_runs_that_cannot_be_read_fall_through_to_the_changed_files(self):
@@ -245,9 +262,9 @@ class Program(unittest.TestCase):
         with open(os.path.join(HERE, "changed_files.json"), encoding="utf-8") as handle:
             records = json.load(handle)["records"]
         patterns = [changed_files.pattern(glob) for glob in records]
-        for path in ("docs/DECISIONS.md", "approved/LEDGER.md", "CHANGELOG.md"):
+        for path in ("docs/DECISIONS.md", "approved/LEDGER.md", "CHANGELOG.md", "changelog.d/100.changed.md", "changelog.d/+adopt.added.md"):
             self.assertTrue(changed_files.is_record(path, patterns), path)
-        for path in ("scripts/run_tests.py", ".github/workflows/ci.yml", "template.json", ".copier-answers.yml", "scripts/changed_files.json"):
+        for path in ("scripts/run_tests.py", ".github/workflows/ci.yml", "template.json", ".copier-answers.yml", "scripts/changed_files.json", "towncrier.toml"):
             self.assertFalse(changed_files.is_record(path, patterns), path)
 
 

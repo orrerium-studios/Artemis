@@ -81,7 +81,11 @@ class Command(unittest.TestCase):
         self.assertEqual(str(ended.exception), "FAILED: gh pr view: HTTP 403: Resource not accessible by integration")
 
 
+<<<<<<< before updating
 class Command(unittest.TestCase):
+=======
+class Arguments(unittest.TestCase):
+>>>>>>> after updating
     def test_the_command_needs_its_pull_request(self):
         with mock.patch.object(sys, "argv", ["release_issues.py"]), mock.patch.object(sys, "stderr", io.StringIO()):
             with self.assertRaises(SystemExit) as ended:

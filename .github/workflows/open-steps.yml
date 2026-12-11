@@ -1,7 +1,7 @@
 name: open-steps
 on:
   issues:
-    types: [assigned, closed]
+    types: [assigned, labeled, closed]
 permissions: {}
 concurrency:
   group: open-steps
@@ -14,7 +14,11 @@ jobs:
       contents: read
       issues: write
     steps:
+<<<<<<< before updating
       # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, docs/DECISIONS.md). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+=======
+      # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, orrerium-studios/Artemis docs/DECISIONS.md; ProjectTemplate issue 86). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+>>>>>>> after updating
       - name: Git bash on the job's PATH
         shell: cmd  # zizmor: ignore[misfeature]
         run: |

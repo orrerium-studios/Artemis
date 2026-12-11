@@ -1,6 +1,10 @@
 {
  "name": "ProjectTemplate",
+<<<<<<< before updating
  "version": "3.8.0",
+=======
+ "version": "5.1.0",
+>>>>>>> after updating
  "required": [
   "README.md",
   "CHANGELOG.md",
@@ -22,6 +26,14 @@
   "scripts/verify_structure.py",
   "scripts/release_issues.py",
   "scripts/test_release_issues.py",
+<<<<<<< before updating
+=======
+  "scripts/ship.py",
+  "scripts/test_ship.py",
+  "scripts/stamp_version.py",
+  "scripts/stamp_version.json",
+  "scripts/test_stamp_version.py",
+>>>>>>> after updating
   ".github/workflows/ship.yml",
   "scripts/open_steps.py",
   "scripts/open_steps.json",
