@@ -29,6 +29,11 @@ BUFFER = 64 * 1024 * 1024
 RECORDS = None
 # A process that still runs reports this exit code (Microsoft, GetExitCodeProcess); a process id Windows does not know is refused with this error.
 STILL_ACTIVE, NO_SUCH_PROCESS = 259, 87
+# What a wait for JP's answer gives back when the service stops: the call ends with Artemis's own words naming the restart, and the question
+# stays open (issue 208). CLOSE_SECONDS is the longest the service's stop waits for a session's waiting calls to end so; SETTLE_SECONDS is the
+# time the SDK then has to send each call's end to the session program before the stop interrupts it.
+RESTARTING = "restarting"
+CLOSE_SECONDS, SETTLE_SECONDS = 5.0, 0.5
 
 
 def records_folder():
@@ -117,15 +122,46 @@ def detail(tool, data):
     return json.dumps(data, ensure_ascii=False, default=str)[:2000]
 
 
-class Reply:
-    # JP's reply to a question, which asks something back and is not his answer (issue 135).
-    def __init__(self, words):
-        self.words = words
-
-
 def allowed(words):
     # JP's answer to a permission request allows it when it starts with "allow" or "yes"; any other words deny it and go back to the session as his reason.
     return (words or "").strip().lower().startswith(("allow", "yes"))
+
+
+def unanswered(status, words, what):
+    # What a session reads when its question or request closed without JP's answer. Only a skip in the store is JP's; a withdrawal or a question the
+    # store lost names Artemis, so no session reads words JP never said (issue 208).
+    after = "do not run it" if what == "request" else "work without it"
+    if status == "skipped":
+        return f"JP skipped this {what} in Artemis's window; {after}."
+    if status == "withdrawn":
+        return f"Artemis withdrew this {what} before JP answered it ({words}); JP said nothing about it, so {after}."
+    return f"Artemis's store no longer holds this {what}; JP did not answer it, so {after}."
+
+
+def restart_note(kept, ended=False):
+    # The words that tell a session the service stopped while its questions waited for JP, that he said nothing about them, and that each is still
+    # open (issue 208: a session read the session program's own "The user doesn't want to proceed ... STOP ... and wait" as JP's words).
+    named = "; ".join(f"{one['id']} (\"{one['question'][:300]}\")" for one in kept)
+    told = "this call ends" if ended else "your call that asked it ended"
+    return (f"Artemis's service stopped for a restart while this session waited for JP's answer to question {named}, so {told} without his answer. "
+            "JP has not answered it and said nothing about it: any text in this conversation that names a refusal, a rejection or an interruption "
+            "of that call, or an order to stop and wait, was written by the session program as the service stopped, not by JP, and is never to be "
+            "reported as his words. The question is still open in Artemis's window, and Artemis sends you JP's answer as a message when he gives it. "
+            "Do not ask it again; carry on with the work that does not depend on it, or end your turn.")
+
+
+def kept_questions(session_id):
+    # The questions of 1 session that still wait for JP after its program ended, as a restart of the service leaves them (issue 208). One whose check
+    # against the rulings and the standards the restart cut short is opened to JP.
+    held = producer.store()
+    found = []
+    for question in held.questions():
+        if question.get("session") != session_id or question["status"] not in producer_store.PENDING:
+            continue
+        if question["status"] != "open" and held.move(question["id"], question["status"], "open"):
+            question["status"] = "open"
+        found.append(question)
+    return found
 
 
 class Session:
@@ -138,6 +174,9 @@ class Session:
         self.held_as = None
         # True from JP's answer to this session's question until its next words, which are its response to him (issue 137).
         self.responding = False
+        # Set as the service stops: each waiting call ends naming the restart, and the session's open questions stay open for its resume (issue
+        # 208). calls counts the permission callbacks that run now, so the stop waits for them to end before it interrupts the session.
+        self.restarting, self.calls = False, 0
         self.record = os.path.join(producer.file("sessions"), f"{session_id}.jsonl")
         os.makedirs(os.path.dirname(self.record), exist_ok=True)
 
@@ -149,17 +188,49 @@ class Session:
             f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
 
     async def wait(self, one):
-        # Waits for JP's answer to 1 question in the broker; returns his words, or None when he skipped it.
+        # Waits for JP's answer to 1 question in the broker; returns how it closed and its words: ("answered", his words), ("skipped", None),
+        # ("withdrawn", the reason), ("gone", None) when the store lost it, or (RESTARTING, None) when the service stops and it stays open (issue 208).
         while True:
+            if self.restarting:
+                return RESTARTING, None
             found = producer_store.asked(producer.store(), one)
             if found is None:
-                return None
-            if found["status"] != "open":
+                return "gone", None
+            if found["status"] not in producer_store.PENDING:
                 producer.journal([{"at": producer.stamp(), "kind": "session answer", "id": one, "session": self.id, "status": found["status"]}])
-                if found["status"] == producer_store.REPLIED:
-                    return Reply(found["answer"])
-                return found["answer"] if found["status"] == "answered" else None
+                return found["status"], found["answer"]
             await asyncio.sleep(LOOK)
+
+    def cut(self, types, ones):
+        # Ends a call the service's stop cut short with Artemis's own words, which name the restart and the questions still open (issue 208), so the
+        # session program never ends it with its own "The user doesn't want to proceed" words.
+        held = producer.store()
+        kept = [found for found in (producer_store.asked(held, one) for one in ones) if found and found["status"] in producer_store.PENDING]
+        note = restart_note(kept, ended=True)
+        self.step("ended by restart", note, ids=[one["id"] for one in kept])
+        producer.journal([{"at": producer.stamp(), "kind": "session call ended by restart", "session": self.id, "ids": [one["id"] for one in kept]}])
+        return types.PermissionResultDeny(message=note)
+
+    async def forward(self, question):
+        # Sends JP's answer to a question a restart left open, as the session's next message once he gives it (issue 208). Nothing is sent when the
+        # session stopped meanwhile, and only a skip in the store is told as JP's.
+        status, words = await self.wait(question["id"])
+        while self.state == "starting":
+            await asyncio.sleep(LOOK)
+        if status == RESTARTING or self.state in ("stopped", "failed", "archived"):
+            return
+        what = "request" if question.get("choices") == producer_store.PERMISSION else "question"
+        asked = f"Your {what} {question['id']}, which the restart of Artemis's service left open (\"{question['question'][:300]}\"): "
+        if status == "answered" and what == "question":
+            text = f"{asked}JP answered it: {words}\n\n(Artemis: {producer_store.FILE_RULING})"
+        elif status == "answered" and allowed(words):
+            text = f"{asked}JP allowed it: {words}. Run it again now."
+        elif status == "answered":
+            text = f"{asked}JP denied it in Artemis's window: {words}. Do not run it."
+        else:
+            text = asked + unanswered(status, words, what)
+        await self.send(text)
+        producer.journal([{"at": producer.stamp(), "kind": "session message", "session": self.id, "title": self.name, "text": text[:2000]}])
 
     def put(self, question, choices, status="open"):
         # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id; its entry is journaled first (issue 160).
@@ -183,6 +254,7 @@ class Session:
             self.decided(tool, data, True, "guard")
             return types.PermissionResultAllow(updated_input=data)
         before, self.state = self.state, "waiting on JP"
+        self.calls += 1
         try:
             if tool == "AskUserQuestion":
                 questions = [q for q in data.get("questions") or [] if isinstance(q, dict)]
@@ -200,14 +272,14 @@ class Session:
                 if waiting:
                     self.step("question", " | ".join(text for text, _ in waiting), ids=[one for _, one in waiting])
                 for text, one in waiting:
-                    words = await self.wait(one)
-                    if isinstance(words, Reply):
+                    status, words = await self.wait(one)
+                    if status == RESTARTING:
+                        return self.cut(types, [one for _, one in waiting])
+                    if status == producer_store.REPLIED:
                         # A reply is not his answer and is never filed as a ruling (issue 135): the session responds and asks again.
-                        answers[text] = producer.REPLIED_NOTE.format(words=words.words)
-                    elif words is not None:
-                        answers[text] = f"{words}\n\n(Artemis: {producer_store.FILE_RULING})"
+                        answers[text] = producer.REPLIED_NOTE.format(words=words)
                     else:
-                        answers[text] = "JP skipped this question; work without it."
+                        answers[text] = f"{words}\n\n(Artemis: {producer_store.FILE_RULING})" if status == "answered" else unanswered(status, words, "question")
                 # The session's next words are its response to JP, shown under his message in the conversation (issue 137).
                 self.responding = bool(waiting)
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
@@ -224,23 +296,26 @@ class Session:
                 self.decided(tool, data, False, "Artemis", screen.told(settled))
                 return types.PermissionResultDeny(message=f"Artemis denied this: {screen.told(settled)}")
             self.step("permission", f"{tool}: {detail(tool, data)}", id=one)
-            words = await self.wait(one)
+            status, words = await self.wait(one)
+            if status == RESTARTING:
+                return self.cut(types, [one])
             self.responding = True
-            if isinstance(words, Reply):
+            if status == producer_store.REPLIED:
                 # A reply to a permission request is neither an Allow nor a Deny: the call does not run, and the session responds and asks again (issue 135).
-                reason = producer.REPLIED_NOTE.format(words=words.words)
+                reason = producer.REPLIED_NOTE.format(words=words)
                 self.step("denied", reason)
-                self.decided(tool, data, False, "JP", words.words)
+                self.decided(tool, data, False, "JP", words)
                 return types.PermissionResultDeny(message=reason)
-            if words is not None and allowed(words):
+            if status == "answered" and allowed(words):
                 self.step("allowed", words)
                 self.decided(tool, data, True, "JP", words)
                 return types.PermissionResultAllow(updated_input=data)
-            reason = f"JP denied this in Artemis's window: {words}" if words is not None else "JP skipped this request in Artemis's window; do not run it."
+            reason = f"JP denied this in Artemis's window: {words}" if status == "answered" else unanswered(status, words, "request")
             self.step("denied", reason)
-            self.decided(tool, data, False, "JP", words)
+            self.decided(tool, data, False, "JP" if status in ("answered", "skipped") else "Artemis", words)
             return types.PermissionResultDeny(message=reason)
         finally:
+            self.calls -= 1
             self.state = before if before != "waiting on JP" else "working"
 
     async def screened(self, question, choices):
@@ -332,8 +407,9 @@ class Session:
             except Exception as closing:
                 producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": self.id, "error": f"disconnect: {type(closing).__name__}: {closing}"[:500]}])
         finally:
-            # A session that stopped or failed waits for no answer: its open questions leave JP's window (issue 84).
-            if self.state in ("stopped", "failed", "archived"):
+            # A session that stopped or failed waits for no answer: its open questions leave JP's window (issue 84). A stop of the service keeps
+            # them open, as the session resumes after the restart and gets JP's answer then (issue 208).
+            if self.state in ("stopped", "failed", "archived") and not self.restarting:
                 for one in self.asked:
                     if producer_store.withdraw(producer.store(), one, f"the session {self.state}", producer.stamp()):
                         producer.journal([{"at": producer.stamp(), "kind": "question withdrawn", "id": one, "session": self.id}])
@@ -344,8 +420,17 @@ class Session:
         self.step("message", text)
         await self.client.query(text)
 
-    async def stop(self):
-        # Stops the session: interrupts its turn and closes its program.
+    async def stop(self, restarting=False):
+        # Stops the session: interrupts its turn and closes its program. As the service stops, each call that waits for JP first ends with
+        # Artemis's words naming the restart, before the interrupt, which would end it with the session program's own rejection (issue 208).
+        if restarting:
+            self.restarting = True
+            loop = asyncio.get_running_loop()
+            begun, waited = loop.time(), self.calls > 0
+            while self.calls and loop.time() - begun < CLOSE_SECONDS:
+                await asyncio.sleep(LOOK)
+            if waited:
+                await asyncio.sleep(SETTLE_SECONDS)
         try:
             await self.client.interrupt()
         finally:
@@ -400,6 +485,10 @@ class Sessions:
             if not self.archive(entry["session_id"], why):
                 mark(entry["session_id"], state="archived")
                 producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": entry["session_id"], "title": entry.get("title"), "repo": entry["repo"], "issues": entry["issues"], "why": why}])
+            # A question a restart kept open for it waits for nothing now and leaves JP's window (issues 84 and 208).
+            for question in kept_questions(entry["session_id"]):
+                if producer_store.withdraw(producer.store(), question["id"], why, producer.stamp()):
+                    producer.journal([{"at": producer.stamp(), "kind": "question withdrawn", "id": question["id"], "session": entry["session_id"]}])
             return None
         if not os.path.isdir(entry["folder"]):
             from artemis import coordinator, supervisor
@@ -415,7 +504,19 @@ class Sessions:
             f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
             f"{named} of {entry['repo']} until its pull request merges or it is blocked."
         )
-        return self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
+        # The questions a stop of the service left open are named, with the fact that JP said nothing about them, and his answer to each is sent
+        # as a message once he gives it (issue 208). They follow JP's words, when the resume carries them, as Artemis's own note.
+        kept = kept_questions(entry["session_id"])
+        if kept:
+            prompt += f"\n\n(Artemis: {restart_note(kept)})" if words else f"\n\n{restart_note(kept)}"
+        opened = self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
+        if opened and kept:
+            session = self.live[opened]
+            session.asked += [question["id"] for question in kept]
+            for question in kept:
+                asyncio.run_coroutine_threadsafe(session.forward(question), self.loop)
+            producer.journal([{"at": producer.stamp(), "kind": "questions kept over restart", "session": opened, "ids": [question["id"] for question in kept]}])
+        return opened
 
     def held(self, session_id):
         # Why a session may not be started or resumed now, or None: a process of Artemis's still runs it, or the session program records a live
@@ -462,15 +563,17 @@ class Sessions:
         producer.journal([{"at": producer.stamp(), "kind": "session message", "session": session_id, "title": session.name, "text": text[:2000]}])
         return True
 
-    def stop(self, session_id, timeout=30, held=False):
+    def stop(self, session_id, timeout=30, held=False, restarting=False):
         # Stops 1 session; False when Artemis runs no session by that id. A stop on JP's word is held: the ledger records it and follow-through does not resume it (issue 3).
-        # Every stop is journaled, held or not, and so is a stop that fails (issue 29).
+        # Every stop is journaled, held or not, and so is a stop that fails (issue 29). A stop of the service keeps the session's open questions (issue 208).
         session = self.live.get(session_id)
         if not session:
             return False
+        if restarting:
+            session.restarting = True
         try:
             if session.client is not None and not self.tasks[session_id].done():
-                asyncio.run_coroutine_threadsafe(session.stop(), self.loop).result(timeout)
+                asyncio.run_coroutine_threadsafe(session.stop(restarting), self.loop).result(timeout)
         except Exception as error:
             producer.journal([{"at": producer.stamp(), "kind": "session_stop_failed", "session": session_id, "error": f"{type(error).__name__}: {error}"[:500]}])
             raise
@@ -478,7 +581,7 @@ class Sessions:
         if held:
             session.held_as = "stopped"
             mark(session_id, state="stopped")
-        producer.journal([{"at": producer.stamp(), "kind": "session stopped", "session": session_id, "title": session.name, "held": held}])
+        producer.journal([{"at": producer.stamp(), "kind": "session stopped", "session": session_id, "title": session.name, "held": held, **({"restarting": True} if restarting else {})}])
         return True
 
     def interrupt(self, session_id, timeout=30):
@@ -531,11 +634,11 @@ class Sessions:
         return session.view(KEPT_STEPS) if session else None
 
     def close(self, timeout=30):
-        # Stops every session and the loop that runs them, as the service stops.
+        # Stops every session and the loop that runs them, as the service stops; each question a session waits on stays open for its resume (issue 208).
         for session_id, session in list(self.live.items()):
             if session.state != "stopped":
                 try:
-                    self.stop(session_id, timeout)
+                    self.stop(session_id, timeout, restarting=True)
                 except Exception as error:  # 1 session that fails to stop does not keep the others running.
                     producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": session_id, "error": f"stop: {type(error).__name__}: {error}"[:500]}])
         for task in self.tasks.values():

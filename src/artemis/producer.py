@@ -723,10 +723,13 @@ def sweep_questions(moment=None):
     # Withdraws each open question of a working session that nothing waits on any more, and journals each (issue 84).
     # Only the process that runs the sessions knows which are live: a page served by a process that runs none, as a branch's page or a test's,
     # withdraws nothing, or it would take every session's question for 1 nothing waits on (issue 140).
-    from artemis import sessions
+    from artemis import coordinator, sessions
     if not sessions.RUNNING:
         return []
     live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")]
+    # A session of Artemis's the ledger still holds running waits on its questions too: a restart of the service ended its program, and it
+    # resumes on the next pass and gets JP's answer then (issue 208).
+    live += [entry["session_id"] for entry in coordinator.read_ledger()["started"] if entry.get("sdk") and entry.get("state", "running") == "running" and entry.get("session_id")]
     gone = producer_store.stale(store(), live, CONFIG["question_wait_seconds"], moment or now())
     for one in gone:
         if producer_store.withdraw(store(), one, "nothing waits on it any more", stamp()):
@@ -1235,20 +1238,19 @@ def site(runner=None, port=None):
 
     async def session_start(request):
         # Starts a session from the command line's `start`, in this program, so it runs in the window (issue 69): existing issues by number, or a new issue by its title and body.
-        from artemis import coordinator
+        # It waits in the supervisor's queue with the resumes, under the same pace: 200 with the session's ledger entry when it started, 202 when it is queued (issue 217).
+        from artemis import supervisor
         given = await form(request)
         slug = (given.get("slug") or "").strip()
         numbers = re.findall(r"#(\d+)", given.get("issues") or "")
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug) or not (numbers or (given.get("title") or "").strip()):
             return PlainTextResponse("A start names the repository as <owner>/<name> and its issue numbers, or a new issue's title and body.", 400)
         try:
-            if numbers:
-                entry = await run_in_threadpool(coordinator.start_existing, slug, [int(one) for one in numbers])
-            else:
-                entry = await run_in_threadpool(coordinator.open_and_start, slug, given["title"].strip(), (given.get("body") or "").strip())
-        except (RuntimeError, ValueError) as error:
-            return PlainTextResponse(str(error), 409)
-        return JSONResponse(entry, headers=fresh)
+            code, answer = await run_in_threadpool(lambda: supervisor.start_now(slug, [int(one) for one in numbers], (given.get("title") or "").strip() or None, (given.get("body") or "").strip()))
+        except Exception as error:
+            journal([{"at": stamp(), "kind": "session_start_failed", "repo": slug, "error": f"{type(error).__name__}: {error}"[:500]}])
+            return PlainTextResponse(f"It did not start: {type(error).__name__}: {error}", 409)
+        return JSONResponse(answer, headers=fresh) if code == 200 else PlainTextResponse(answer, code)
 
     async def session_interrupt(request):
         # Stops the turn 1 session is writing, at JP's Stop or Escape, and leaves the session running (Workspace picture, 11).
@@ -1609,14 +1611,21 @@ def session_command(words):
 
 
 def started_by_service(fields):
-    # Has the running service start the session, so it runs in the window through the Agent SDK (StudioPolicy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, or None when no service answers, and the command then opens a terminal tab as before. A refusal ends the command with the service's reason.
+    # Has the running service start the session, so it runs in the window through the Agent SDK (StudioPolicy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, the service's answer as text when the start is queued for a later pass (issue 217), or None when no service answers, and the command then starts it here as before. A refusal ends the command with the service's reason.
     answered = through_service("/sessions/start", fields)
     if answered is None:
         return None
     code, text = answered
+    if code == 202:
+        return text
     if code != 200:
         sys.exit(text)
     return json.loads(text)
+
+
+def started_text(entry):
+    # What `start` prints: where the session started, or the service's answer that the start is queued.
+    return entry if isinstance(entry, str) else f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}."
 
 
 def standard_streams():
@@ -1642,7 +1651,7 @@ def main(args=None):
                 entry = coordinator.start_existing(args[1], [int(one[1:]) for one in args[2:]])
             except (RuntimeError, ValueError) as error:
                 sys.exit(str(error))
-        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
+        print(started_text(entry))
     elif job == "start" and len(args) > 3:
         from artemis import coordinator
         entry = started_by_service({"slug": args[1], "title": args[2], "body": " ".join(args[3:])})
@@ -1651,7 +1660,7 @@ def main(args=None):
                 entry = coordinator.open_and_start(args[1], args[2], " ".join(args[3:]))
             except (RuntimeError, ValueError) as error:
                 sys.exit(str(error))
-        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
+        print(started_text(entry))
     elif job == "session":
         print(session_command(args[1:]))
     elif job == "ask-jp":

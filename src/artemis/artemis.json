@@ -110,12 +110,13 @@
   }
  },
  "supervisor": {
-  "note": "Issue 88. first: the repository attended first (JP, 2026-12-10, docs/DECISIONS.md, which projects). start_limit: the sessions at once before the adaptive limit has a measurement. memory_load_max: the share of memory in use, in percent, at which the PC counts as short and the limit halves. cpu_load_max: the share of the processors in use, in percent, at or over which no group in progress is given a session in that pass, and adoptions_per_pass: the most given 1 in 1 pass, so they start at a pace the PC allows (issue 163). backoff_minutes: the waits after the plan's usage limit is hit when its message names no reset, doubling (exponential backoff). issue_limit: the open issues read per repository. attempts: the tries follow-through makes on 1 item with no progress before it blocks it and tells JP (JP, 2026-12-10, docs/DECISIONS.md, retries; issue 89). handoff_grace_minutes: how long a start another session recorded for a handed-off issue keeps Artemis from starting it; a start older than that whose issue is still not in progress never claimed it (issue 181).",
+  "note": "Issue 88. first: the repository attended first (JP, 2026-12-10, docs/DECISIONS.md, which projects). start_limit: the sessions at once before the adaptive limit has a measurement. memory_load_max: the share of memory in use, in percent, at which the PC counts as short and the limit halves. cpu_load_max: the share of the processors in use, in percent, at or over which no group in progress is given a session in that pass, and adoptions_per_pass: the most given 1, resumed or started on JP's word in 1 pass, so they start at a pace the PC allows (issues 163 and 217). queue_max_passes: the passes a start or resume on JP's word waits in the queue at most; on the pass after, it runs whatever the processors' load and the pace, so none waits forever (issue 217). backoff_minutes: the waits after the plan's usage limit is hit when its message names no reset, doubling (exponential backoff). issue_limit: the open issues read per repository. attempts: the tries follow-through makes on 1 item with no progress before it blocks it and tells JP (JP, 2026-12-10, docs/DECISIONS.md, retries; issue 89). handoff_grace_minutes: how long a start another session recorded for a handed-off issue keeps Artemis from starting it; a start older than that whose issue is still not in progress never claimed it (issue 181).",
   "first": "Beam",
   "start_limit": 1,
   "memory_load_max": 90,
   "cpu_load_max": 85,
   "adoptions_per_pass": 1,
+  "queue_max_passes": 6,
   "backoff_minutes": [
    5,
    10,

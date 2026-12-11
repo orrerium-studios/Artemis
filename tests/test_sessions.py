@@ -1,6 +1,8 @@
 import asyncio
+import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -325,13 +327,18 @@ class SessionsCase(Base):
         done = [(entry["kind"], entry.get("text", entry.get("held"))) for entry in producer.journal_tail(10) if entry["kind"] in ("session message", "session stopped")]
         self.assertEqual(done, [("session message", "Go on."), ("session stopped", True)])
         # The command line's start reaches the coordinator in this program, which opens the session through the window's runner.
-        from artemis import coordinator
+        # It goes through the supervisor's queue with the resumes (issue 217), which here has room: an idle PC and no session started in this pass.
+        from artemis import coordinator, supervisor
         begun = []
-        self.addCleanup(setattr, coordinator, "start_existing", coordinator.start_existing)
+        for name in ("start_existing", "existing_issues"):
+            self.addCleanup(setattr, coordinator, name, getattr(coordinator, name))
+        self.addCleanup(setattr, supervisor, "cpu_load", supervisor.cpu_load)
+        supervisor.cpu_load, supervisor.PACE["count"] = (lambda: 10), 0
+        coordinator.existing_issues = lambda slug, numbers: [(number, "t", ["do"]) for number in numbers]
         coordinator.start_existing = lambda slug, numbers: begun.append((slug, numbers)) or {"title": "t", "session_id": "s", "folder": "f", "branch": "b"}
         self.assertEqual(json.loads(post("/sessions/start", slug="o/r", issues="#7 #8").read().decode("utf-8"))["session_id"], "s")
         self.assertEqual(begun, [("o/r", [7, 8])])
-        coordinator.start_existing = lambda slug, numbers: (_ for _ in ()).throw(RuntimeError("Not started: busy."))
+        coordinator.existing_issues = lambda slug, numbers: (_ for _ in ()).throw(RuntimeError("Not started: busy."))
         with self.assertRaises(urllib.error.HTTPError) as refused:
             post("/sessions/start", slug="o/r", issues="#7")
         self.assertEqual((refused.exception.code, refused.exception.read().decode("utf-8")), (409, "Not started: busy."))
@@ -1092,6 +1099,122 @@ class JournalCase(Base):
         self.assertEqual(done[0]["did"], "resumed")
         self.settled(running, one)
         self.assertEqual(self.entries("session resumed")[0]["session"], entry["session_id"])
+
+
+class Interrupted(Client):
+    # Keeps what the session had been told when the stop interrupted it: a call that still waited then is ended by the session program's own words.
+    async def interrupt(self):
+        self.told_before_interrupt = list(self.results)
+        self.stopped = True
+
+
+# Words that tell a session JP, or the user, refused, rejected, denied or said something: Artemis writes them only from JP's answer in the store (issue 208).
+CLAIMS = re.compile(r"\b(JP|[Tt]he user)\s+(refused|rejected|denied|skipped|said(?!\s+nothing)|told|wants?|doesn't)\b")
+
+
+class RestartCase(Base):
+    # Known bad: on 2026-12-11 a restart of the service ended question 101 of the session for Artemis #144 with "The user doesn't want to proceed
+    # ... STOP what you are doing and wait", which the session reported 5 times as JP's words; JP never saw the question (issue 208).
+    ASKED = {"questions": [{"question": "How should #144 end?", "options": [{"label": "Merge", "description": "a"}, {"label": "Close", "description": "b"}]}]}
+
+    def ledgered(self, requests, closed_here=False):
+        # The service's sessions; the first service of a case is closed by the case itself, as a restart closes it.
+        from artemis import coordinator
+        held = coordinator.read_ledger()
+        held["started"] = [one for one in held["started"] if one["session_id"] != "s-7"] + [{"session_id": "s-7", "repo": "o/r", "issues": [7], "title": "Artemis: #7 A session", "folder": self.root, "branch": "group-7", "sdk": True, "state": "running"}]
+        coordinator.write_ledger(held)
+        self.addCleanup(setattr, coordinator, "project_name", coordinator.project_name)
+        coordinator.project_name = lambda slug: "Artemis"
+
+        def factory(session):
+            self.clients.append(Interrupted(session, requests))
+            return self.clients[-1]
+
+        running = sessions.Sessions(client_factory=factory)
+        if not closed_here:
+            self.addCleanup(running.close)
+        return running
+
+    def restarted(self, requests):
+        # Runs the session until its call waits for JP, then stops the service as a restart does.
+        running = self.ledgered(requests, closed_here=True)
+        running.open(self.root, "Artemis: #7 A session", session_id="s-7", prompt="Go.")
+        found, _ = self.open_question()
+        running.close()
+        return found
+
+    def test_known_bad_a_restart_keeps_the_question_open_and_says_jp_said_nothing(self):
+        found = self.restarted([("AskUserQuestion", self.ASKED, None)])
+        client = self.clients[0]
+        # The call ended with Artemis's words, before the interrupt, naming the restart and the question still open; none claims JP's words.
+        self.assertTrue(client.stopped)
+        self.assertEqual(len(client.told_before_interrupt), 1)
+        ended = client.told_before_interrupt[0]
+        self.assertIsInstance(ended, Deny)
+        self.assertIn("Artemis's service stopped for a restart", ended.message)
+        self.assertIn(f"question {found['id']}", ended.message)
+        self.assertIn("still open", ended.message)
+        self.assertIsNone(CLAIMS.search(ended.message), ended.message)
+        # The question stays open in the store, and the window's sweep keeps it while the ledger holds its session running.
+        self.assertEqual(producer_store.asked(producer.store(), found["id"])["status"], "open")
+        later = producer.now() + datetime.timedelta(hours=1)
+        self.assertEqual(producer.sweep_questions(later), [])
+        self.assertEqual(producer_store.asked(producer.store(), found["id"])["status"], "open")
+
+        # The service starts again and resumes the session, which is told the question is open and JP said nothing about it.
+        from artemis import coordinator
+        running = self.ledgered([])
+        entry = next(one for one in coordinator.read_ledger()["started"] if one["session_id"] == "s-7")
+        self.assertEqual(running.resume(entry), "s-7")
+        self.settled(running, "s-7")
+        resumed = self.clients[1]
+        self.assertIn("Artemis resumed this session because the PC or its service restarted", resumed.queries[0])
+        self.assertIn(f"question {found['id']}", resumed.queries[0])
+        self.assertIn("is still open in Artemis's window", resumed.queries[0])
+        self.assertIsNone(CLAIMS.search(resumed.queries[0]), resumed.queries[0])
+
+        # JP answers after the restart, and his answer reaches the session as its next message.
+        producer_store.answer(producer.store(), found["id"], "Merge", producer.stamp())
+        begun = time.monotonic()
+        while len(resumed.queries) < 2 and time.monotonic() - begun < 5:
+            time.sleep(0.05)
+        self.assertEqual(len(resumed.queries), 2)
+        self.assertIn(f"Your question {found['id']}", resumed.queries[1])
+        self.assertIn("JP answered it: Merge", resumed.queries[1])
+
+    def test_a_request_a_restart_kept_open_is_run_again_once_jp_allows_it(self):
+        found = self.restarted([("Bash", {"command": "git push"}, "run git push")])
+        self.assertIn("Artemis's service stopped for a restart", self.clients[0].told_before_interrupt[0].message)
+        from artemis import coordinator
+        running = self.ledgered([])
+        running.resume(next(one for one in coordinator.read_ledger()["started"] if one["session_id"] == "s-7"))
+        self.settled(running, "s-7")
+        producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
+        begun = time.monotonic()
+        while len(self.clients[1].queries) < 2 and time.monotonic() - begun < 5:
+            time.sleep(0.05)
+        self.assertIn("JP allowed it: Allow. Run it again now.", self.clients[1].queries[1])
+
+    def test_a_question_a_restart_kept_open_leaves_the_window_when_its_issues_closed(self):
+        found = self.restarted([("AskUserQuestion", self.ASKED, None)])
+        from artemis import coordinator
+        sessions.issue_closed = lambda slug, number: True
+        running = self.ledgered([])
+        self.assertIsNone(running.resume(next(one for one in coordinator.read_ledger()["started"] if one["session_id"] == "s-7")))
+        self.assertEqual(producer_store.asked(producer.store(), found["id"])["status"], "withdrawn")
+
+    def test_known_bad_a_question_artemis_withdrew_is_never_told_as_jps_skip(self):
+        running, one = self.start([("AskUserQuestion", self.ASKED, None), ("Bash", {"command": "rm x"}, None)])
+        for _ in range(2):
+            found, _ = self.open_question()
+            producer_store.withdraw(producer.store(), found["id"], "nothing waits on it any more", producer.stamp())
+        self.settled(running, one)
+        answers, denied = self.clients[0].results
+        told = answers.updated_input["answers"]["How should #144 end?"]
+        self.assertEqual(told, "Artemis withdrew this question before JP answered it (nothing waits on it any more); JP said nothing about it, so work without it.")
+        self.assertIn("Artemis withdrew this request", denied.message)
+        for text in (told, denied.message):
+            self.assertIsNone(CLAIMS.search(text), text)
 
 
 if __name__ == "__main__":
