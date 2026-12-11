@@ -102,7 +102,8 @@ def hold_kept():
 
 
 def release_kept(path):
-    # Lets go of 1 stream's hold on the kept store, and closes it when no stream holds it, so its folder can be deleted.
+    # Lets go of 1 stream's hold on the kept store, and closes it when no stream holds it, so its folder can be deleted. It is closed before it
+    # leaves KEPT, so a store no longer listed is closed; a read that took it just before reads the file per call.
     with KEPT_LOCK:
         held = KEPT.get(path)
         if not held:
@@ -110,8 +111,8 @@ def release_kept(path):
         held[1] -= 1
         if held[1] > 0:
             return
+        held[0].close()
         del KEPT[path]
-    held[0].close()
 
 
 def reader():
