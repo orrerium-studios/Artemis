@@ -15,7 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 sys.path.insert(0, HERE)
-from artemis import coordinator, producer, supervisor
+from artemis import coordinator, producer, sessions, supervisor
 from studio_jobs import jobs
 from test_producer import Runner
 
@@ -32,6 +32,11 @@ class Case(unittest.TestCase):
         mark = os.environ.pop(producer.RUN_MARK, None)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
+        # The session program's records of its live processes: a folder of the case's own, empty unless a case writes a record, and no sessions
+        # of the service, so no session running on this PC refuses a start here (issue 212).
+        os.makedirs(os.path.join(self.root, "records"))
+        self.patch(sessions, "RECORDS", os.path.join(self.root, "records"))
+        self.patch(sessions, "RUNNING", None)
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -277,6 +282,13 @@ class StartExistingCase(StartCase):
                 self.begin(number)
         self.assertEqual((len(self.made), len(self.opened), len(coordinator.read_ledger()["started"])), (1, 1, 1))
 
+    def test_known_bad_an_issue_a_session_holds_under_its_repository_in_another_case_starts_no_second_session(self):
+        # Known bad (issue 212): #116 of orrerium-studios/Artemis started again while the ledger held its session under orrerium-studios/artemis.
+        coordinator.write_ledger({"started": [{"session_id": "ef", "repo": "orrerium-studios/studiooperations", "issues": [181], "title": "StudioOperations: #181 Point the checks at Artemis", "sdk": True, "state": "running"}]})
+        with self.assertRaisesRegex(RuntimeError, "held by the session StudioOperations: #181 Point the checks at Artemis"):
+            self.begin(181)
+        self.assertEqual((self.made, self.opened), ([], []))
+
     def test_issues_under_2_group_milestones_start_nothing(self):
         self.group(["do"], 74, 76)
         self.issues[80] = {"state": "OPEN", "title": "Other", "labels": [{"name": "do"}], "milestone": {"number": 4, "title": "Group #80"}}
@@ -412,6 +424,39 @@ class JournalCase(Case):
         with self.assertRaises(RuntimeError):
             coordinator.record_and_launch("orrerium-studios/Beam", [(8, "Next")], "Beam: #8 Next", "C:/w", "group-8", "Go.", broken)
         self.assertEqual((self.last()["kind"], self.last()["issues"]), ("start_failed", [8]))
+
+    def record(self, session_id, name=None):
+        # Writes the session program's record of 1 live process, this test's own, as it writes 1 per process it runs.
+        with open(os.path.join(sessions.RECORDS, f"{session_id}.json"), "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "sessionId": session_id, **({"name": name} if name else {})}, f)
+
+    def launch(self, slug="orrerium-studios/Artemis"):
+        opened = []
+        coordinator.record_and_launch(slug, [(116, "Stamp")], "Artemis: #116 Stamp", "C:/w", "group-116", "Go.", lambda *args: opened.append(args))
+        return opened
+
+    def test_known_bad_a_start_with_the_title_of_a_running_session_is_refused(self):
+        # Known bad (issue 212): a second session titled `Artemis: #116 ...` started beside the one that ran, in the same worktree.
+        self.patch(coordinator, "project_name", lambda slug: "Artemis")
+        self.record("other", "Artemis: #116 Stamp")
+        with self.assertRaisesRegex(RuntimeError, r"Not started: #116 of orrerium-studios/Artemis is held by the session Artemis: #116 Stamp, which runs"):
+            self.launch()
+        self.assertEqual((coordinator.read_ledger()["started"], self.last()["kind"]), ([], "start refused"))
+
+    def test_a_start_whose_issue_a_running_session_of_the_ledger_holds_in_any_case_of_its_repository_is_refused(self):
+        self.patch(coordinator, "project_name", lambda slug: "Artemis")
+        coordinator.write_ledger({"started": [{"session_id": "ef", "repo": "orrerium-studios/artemis", "issues": [116], "title": "Artemis: #116 Old", "sdk": True, "state": "running"}]})
+        self.record("ef")
+        with self.assertRaisesRegex(RuntimeError, "held by the session Artemis: #116 Old"):
+            self.launch()
+        os.remove(os.path.join(sessions.RECORDS, "ef.json"))
+        self.assertEqual(len(self.launch()), 1)
+
+    def test_a_start_whose_issue_no_running_session_holds_goes_ahead(self):
+        self.patch(coordinator, "project_name", lambda slug: "Artemis" if slug.endswith("/Artemis") else "Beam")
+        self.record("a", "Artemis: #1160 Other")
+        self.record("b", "Beam: #116 Other")
+        self.assertEqual(len(self.launch()), 1)
 
     def test_the_supervisors_start_journals_its_worktree_and_its_start(self):
         self.patch(jobs, "git_ok", lambda repo, *args: "")

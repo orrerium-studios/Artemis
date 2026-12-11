@@ -355,6 +355,25 @@ def cleaned(slug, lines):
 OPENER = None
 
 
+def holder(slug, numbers, held):
+    # The title of a running session that already holds 1 of these issues of the repository, or None (issue 212): a session the ledger records
+    # under the repository in any case of its name whose session Artemis runs or a live process of the session program runs, or a live process
+    # whose title names 1 of them as C129 titles a session.
+    from artemis import sessions, supervisor
+    wanted, live, keeper = set(numbers), sessions.processes(), sessions.RUNNING
+    for entry in held["started"]:
+        if (entry.get("repo") or "").lower() != slug.lower() or not wanted & set(entry.get("issues") or []) or entry.get("state") in ("archived", "done"):
+            continue
+        session = keeper.live.get(entry.get("session_id")) if keeper else None
+        if getattr(session, "state", None) in supervisor.ACTIVE or entry.get("session_id") in live:
+            return entry.get("title") or entry.get("session_id")
+    names = sessions.live_names()
+    if not names:
+        return None
+    heads = [f"{project_name(slug)}: #{number} ".lower() for number in wanted]
+    return next((name for name in names if any((name + " ").lower().startswith(head) for head in heads)), None)
+
+
 def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None, more=None):
     # Records the session in the ledger under a new session id, written before the session exists, then opens it.
     # A session run in Artemis's window through the Agent SDK is marked, so the supervisor resumes it after a restart (issue 88).
@@ -362,6 +381,12 @@ def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None, m
     # Every start, on JP's word or in the supervisor's pass, is journaled once its session opens, and a start that fails is journaled before it raises (issue 29).
     with LEDGER:
         held = read_ledger()
+        # A start whose issue a running session holds is refused, so 2 sessions never work 1 group in 1 worktree (issue 212).
+        holding = holder(slug, entry["issues"], held)
+        if holding:
+            why = f"Not started: {', '.join('#' + str(n) for n in entry['issues'])} of {slug} is held by the session {holding}, which runs, and 1 session works a group (C27, C28)."
+            producer.journal([{"at": producer.stamp(), "kind": "start refused", "repo": slug, "issues": entry["issues"], "title": name, "why": why}])
+            raise RuntimeError(why)
         held["started"].append(entry)
         write_ledger(held)
     try:
@@ -512,7 +537,9 @@ def start_existing(slug, numbers, opener=None, steps=None, viewer=None, lister=N
             raise RuntimeError(f"Not started: #{number} of {slug} is already in progress in {holder} ({group}), and a group is claimed once, by the session that works it (C28). When no session holds it, Artemis's next pass gives it 1 session under that claim (issue 163).")
     for entry in read_ledger()["started"]:
         shared = sorted(set(entry.get("issues", [])) & set(listed))
-        if entry.get("repo") == slug and entry.get("state", "running") in ("running", "blocked") and shared:
+        # The ledger records a repository's name in the case the start used, so they are compared in any case (issue 212: #116 started again
+        # under orrerium-studios/Artemis beside the session recorded under orrerium-studios/artemis).
+        if (entry.get("repo") or "").lower() == slug.lower() and entry.get("state", "running") in ("running", "blocked") and shared:
             raise RuntimeError(f"Not started: #{shared[0]} of {slug} is held by the session {entry.get('title')} that Artemis started at {entry.get('at')}, and a group is claimed once, by the session that works it (C28).")
     issues, all_found = [], True
     for number in sorted(listed):
