@@ -620,9 +620,9 @@ class RulingCase(Base):
         # Artemis's answer is kept in the broker, closed and naming its ruling, and was never open to JP.
         settled = [one for one in producer.store().questions() if one["question"] == "Ship it?"]
         self.assertEqual([(one["status"], one["source"]) for one in settled], [("answered", "Beam docs/DECISIONS.md:5")])
-        # The answer Artemis gave is journaled with the ruling it quotes (issue 29), and JP reads it as 1 line in his conversation.
+        # The answer Artemis gave is journaled with the ruling it quotes (issue 29), and JP reads it as a note of Artemis's own in his conversation.
         self.assertEqual([(entry["question"], entry["source"]) for entry in producer.journal_tail(30) if entry["kind"] == "answered by Artemis"], [("Ship it?", "Beam docs/DECISIONS.md:5")])
-        self.assertIn("overturn", producer.conversation("", producer.master_tab())["turns"][0]["a"])
+        self.assertEqual(producer.conversation("", producer.master_tab())["turns"][0]["settled"]["source"], "Beam docs/DECISIONS.md:5")
 
     def test_known_bad_a_permission_request_a_standard_decides_is_allowed_or_denied_by_artemis(self):
         # Known bad: before issue 153 every permission request of a session reached JP, those a standard decides included.

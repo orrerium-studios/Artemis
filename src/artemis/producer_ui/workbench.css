@@ -346,3 +346,8 @@ table.grid tbody tr.link:hover { background: var(--bg-hover); }
 li > .more { display: block; color: var(--fg2); }
 /* What the service answered a session's message or resume, under its box (issue 193). */
 .send-status { margin: -8px 20px 12px; }
+/* An answer Artemis gave a session: a note on Artemis's side, its Overturn box under it (the master's review of draft 4, fixes 3 and 4). */
+.event.settled q { font-style: italic; }
+.event.settled .ref { text-decoration: underline dotted; cursor: help; }
+.overturn-form { display: flex; gap: 8px; margin: 6px 0 2px; }
+.overturn-form input { flex: 1; min-width: 0; }

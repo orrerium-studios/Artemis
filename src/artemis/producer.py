@@ -659,7 +659,24 @@ def shown_turn(turn):
         return {"exchange": turn["exchange"], "asked": html.escape(turn.get("asked", "")), "from": html.escape(turn.get("from", "")), "said": html.escape(turn.get("said", ""))}
     if turn.get("response") is not None:
         return {"response": to_html(turn["response"]), "from": html.escape(turn.get("from", ""))}
+    settled = turn.get("settled") or settled_of(turn)
+    if settled:
+        # An answer Artemis gave a session: a note of Artemis's own, never JP's message (the master's review of draft 4, fixes 3 and 4).
+        return {"settled": {key: html.escape(str(settled.get(key) or "")) for key in ("id", "title", "question", "answer", "kind", "source", "quote")},
+                "at": html.escape(str(turn.get("at", ""))[11:16])}
     return {"q": html.escape(turn["q"]), "a": to_html(turn["a"])}
+
+
+# A note of Artemis's own written before its parts were kept apart: "Artemis answered question N" with its 1 line.
+SETTLED_LINE = re.compile(r'Artemis answered question (\d+) of (.+?), "(.*)", with "(.*?)", from the (\w+) (.+?)\. To overturn it', re.S)
+
+
+def settled_of(turn):
+    # The parts of an answer Artemis gave, read back from a note written as 1 line before they were kept apart; None for any other item.
+    if not re.fullmatch(r"Artemis answered question \d+", str(turn.get("q") or "")):
+        return None
+    found = SETTLED_LINE.match(str(turn.get("a") or ""))
+    return dict(zip(("id", "title", "question", "answer", "kind", "source"), found.groups())) if found else None
 
 
 def view(project="", tab=None):
@@ -749,13 +766,23 @@ def pulse():
     return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": load(CHATS_CHANGED, 0), "questions": len(store().questions("open")), "sessions": session_marks(), "version": RUNNING_VERSION, "places": load("places read at", None), "cost": cost_today()}
 
 
-def version():
-    # The version of Artemis installed, as its package names it; "" when it runs from a checkout with no package installed.
+def version(running=None, found=None):
+    # The version of the Artemis that runs, as the package that holds this very file names it, so the window never shows another copy's
+    # version (the master's review of draft 4, fix 8): a build record left in a checkout, or a package installed beside the code that runs, is
+    # not it. Code run from a git checkout says so after the version the checkout's own record gives; "" when no record holds the code.
     import importlib.metadata
-    try:
-        return importlib.metadata.version("artemis")
-    except importlib.metadata.PackageNotFoundError:
-        return ""
+    running = os.path.normcase(os.path.realpath(running or __file__))
+    for dist in (importlib.metadata.distributions() if found is None else found):
+        if (dist.metadata["Name"] or "").lower() != "artemis":
+            continue
+        try:
+            held = os.path.normcase(os.path.realpath(str(dist.locate_file(os.path.join("artemis", os.path.basename(running))))))
+        except (OSError, TypeError, ValueError):
+            continue
+        if held == running:
+            checkout = os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(running))), ".git")) or os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(running))), ".git"))
+            return dist.version + (" (from a checkout)" if checkout else "")
+    return ""
 
 
 # The version this program started as, read once: an install replaces the package under a running service, which keeps its own version until the
@@ -794,6 +821,9 @@ def since_last_answer(tab):
 
 def conversation_line(item):
     # 1 item of a conversation that is not a turn, as plain words.
+    if item.get("settled"):
+        one = item["settled"]
+        return f"Artemis answered question {one['id']} of {one['title']}, \"{one['question'][:300]}\", with \"{one['answer']}\", from the {one['kind']} {one['source']}."
     if item.get("event"):
         return f"{item.get('at', '')[:16]} {item['event']}"
     if item.get("exchange"):

@@ -513,6 +513,42 @@ class PageCase(unittest.TestCase):
         self.page.wait_for_selector("#list-body button.row[data-session='s-3']")
         return running
 
+    def test_known_bad_artemis_notes_and_records_read_as_words_with_overturn_as_a_control(self):
+        # The master's review of draft 4, fixes 1 to 4 and 7. Known bad: Artemis's answer to a session showed as JP's own blue message with 1 raw
+        # line and typed overturn syntax; a search step showed its pattern; a session's start showed its prompt, commands and all; the report
+        # showed ISO times and decision log paths.
+        producer.add_to_conversation("", {"settled": {"id": 52, "title": "ProtoZoa: #192 Open work", "question": "Keep gates before install?", "answer": "Keep gates before install",
+                                                      "kind": "ruling", "source": "ProtoZoa docs/DECISIONS.md:217", "quote": "every deliverable needs a passing gate"}}, producer.master_tab())
+        self.page.evaluate("refreshAll()")
+        note = self.main(".log .event.settled[data-question='52']")
+        self.page.wait_for_selector(note)
+        self.assertIn("ProtoZoa: #192 Open work’s question", self.page.inner_text(note))
+        self.assertIn("Keep gates before install, from a ruling of ProtoZoa", self.page.inner_text(note))
+        self.assertNotIn("overturn 52:", self.page.inner_text(note))
+        self.assertNotIn("Artemis answered", " ".join(self.page.locator(self.main(".log .q")).all_inner_texts()))
+        self.assertIn("every deliverable needs a passing gate", self.page.get_attribute(note + " .ref", "title"))
+        self.page.click(note + " .overturn")
+        self.page.fill(note + " .overturn-words", "Install without the gates this once")
+        # A redraw keeps the open box and JP's words.
+        self.page.evaluate("refreshAll()")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.page.input_value(note + " .overturn-words"), "Install without the gates this once")
+        with self.page.expect_response(lambda reply: reply.url.endswith("/chat")) as sent:
+            self.page.click(note + " .overturn-form button:has-text('Send')")
+        self.assertIn("overturn+52%3A+Install+without", sent.value.request.post_data)
+        self.page.wait_for_function("document.querySelector('#main .conv .log').innerText.includes('is not one Artemis answered')")
+        # A search names no pattern; a session's start reads as words.
+        self.assertEqual(self.page.evaluate("stepsSummary([{kind: 'tool', text: 'Grep: PermissionResultDeny|can_use_tool|def .*question'}])"), "Searched the code once")
+        self.assertEqual(self.page.evaluate("startedWords('Artemis started this session for o/beam, group #310. Claim it: `py -3.13 open_steps.py claim`. Then', [310])"),
+                         "Artemis started this session for #310")
+        self.assertEqual(self.page.evaluate("startedWords('Artemis resumed this session because the PC or its service restarted. Read `git status`', [310])"),
+                         "Artemis resumed this session for #310 because the PC or its service restarted")
+        # A record's time and its ruling read as words, the row in a tooltip.
+        shown = self.page.evaluate("inWords('its last pass at 2026-12-11T01:54:33-08:00; question 52 from ProtoZoa docs/DECISIONS.md:217')")
+        self.assertNotIn("2026-12-11T", shown)
+        self.assertIn('title="ProtoZoa docs/DECISIONS.md:217">a ruling of ProtoZoa</span>', shown)
+        self.assertEqual(self.errors, [])
+
     def test_jp_resumes_a_stopped_session_from_its_pane_and_a_resume_the_pace_holds_says_it_is_queued(self):
         # Issue 193: a session stopped on JP's word had no way back; Resume in its ... menu runs it again with the words he typed as its next turn.
         from artemis import coordinator, supervisor
@@ -567,7 +603,9 @@ class PageCase(unittest.TestCase):
         self.page.wait_for_function("document.querySelector('#main .conv .rename-start').innerText === '#3 A full assistant'")
         self.assertEqual(self.page.get_attribute(row, "aria-current"), "true")
         self.assertEqual(self.page.locator(self.main(".chips .chip")).all_inner_texts()[0], "Artemis")
-        self.assertIn("Go.", self.page.inner_text(self.main(".log")))
+        # Its start reads as words, its prompt in the line's tooltip (the master's review of draft 4, fix 2).
+        self.assertIn("Artemis started this session for #3", self.page.inner_text(self.main(".log")))
+        self.assertEqual(self.page.get_attribute(self.main(".log .event"), "title"), "Go.")
         # A session and the master chat are 1 kind of conversation (docs/DECISIONS.md:48): no What changed card, and Send is the only button by the box.
         self.assertTrue(self.page.is_hidden(self.main(".opening-card")))
         self.assertEqual(self.page.locator(self.main(".composer button")).all_inner_texts(), ["Send"])

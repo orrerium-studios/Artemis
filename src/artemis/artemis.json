@@ -144,10 +144,12 @@
   "closed_shown": 100
  },
  "report": {
-  "note": "Issue 90. file: the morning report in the data folder. rebuild_minutes: the least time between 2 builds by the service, so its passes do not spend GitHub's rate limit. github_limit: the issues or pull requests read per list. starts_kept: the starts of day kept to find the previous one. poll_stale_minutes: the age of the last pass at which Artemis's service counts as not functioning (C29). runs_read: Artemis's own runs read for the plan usage. Issue 127: summary_chars: the most characters of the short summary the conversation opens with; the report itself is the Report view. days_folder: the folder in the data folder that keeps each day's last report, which the Report place lists; days_kept: the days it keeps.",
+  "note": "Issue 90. file: the morning report in the data folder. rebuild_minutes: the least time between 2 builds by the service, so its passes do not spend GitHub's rate limit. github_limit: the issues or pull requests read per list at first; a list that fills it is read again github_growth times larger, up to github_most, so no count stops at a limit. starts_kept: the starts of day kept to find the previous one. poll_stale_minutes: the age of the last pass at which Artemis's service counts as not functioning (C29). runs_read: Artemis's own runs read for the plan usage. Issue 127: summary_chars: the most characters of the short summary the conversation opens with; the report itself is the Report view. days_folder: the folder in the data folder that keeps each day's last report, which the Report place lists; days_kept: the days it keeps.",
   "file": "report.md",
   "rebuild_minutes": 30,
   "github_limit": 100,
+  "github_growth": 10,
+  "github_most": 10000,
   "starts_kept": 30,
   "poll_stale_minutes": 15,
   "runs_read": 500,

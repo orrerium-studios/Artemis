@@ -108,7 +108,7 @@ class KnownBadCase(Case):
         self.assertIn('- **Merged:** pull request #12 "Moth wings" at 2026-12-10T03:00:00Z, closing #10, #11 (GitHub, pull request #12).', beam)
         self.assertIn('- **Running:** session "Beam: #14 Rig the Moth" (s-beam) on #14: no step recorded; pull request #15 (draft) (ledger coordinator.json; sessions/s-beam.jsonl).', beam)
         self.assertIn("- **Blocked:** 1 issue on JP, assigned to kindaginga: #30 (GitHub, issues assigned to kindaginga).", beam)
-        self.assertIn("- **Usage:** 2 session turns, 1.75 US dollars as the SDK counts them (journal, session turn).", beam)
+        self.assertIn("- **Usage:** 2 session turns since the previous start of day, 1.75 US dollars at API prices as the SDK counts them, not a charge on a subscription plan (journal, session turn).", beam)
         policy = self.section(text, "StudioPolicy")
         self.assertIn('- **Blocked:** session "StudioPolicy: #258 Titles" (s-policy) on JP: 3 attempts made no progress; the last: the checks failed (ledger coordinator.json).', policy)
         self.assertIn('- **Found:** issue #260 "The guard misreads a title", found by the session titled "studio-policy: #254 Group company projects" (GitHub, issue #260).', policy)
@@ -116,7 +116,7 @@ class KnownBadCase(Case):
         self.assertIn('- **Next:** #5 "First screen", #6 "Second screen" (open_steps.py next).', zoa)
         self.assertIn("- **Drift:** Ready group #5, #6 has no session while the limit has room (open_steps.py next; ledger coordinator.json, limit).", zoa)
         studio = self.section(text, "Studio")
-        self.assertIn("- **Usage:** 3 session turns, 3.75 US dollars as the SDK counts them, in every project (journal, session turn)", studio)
+        self.assertIn("- **Usage:** 3 session turns since the previous start of day, 3.75 US dollars at API prices as the SDK counts them, in every project, not a charge on a subscription plan (journal, session turn)", studio)
         self.assertIn("- **Usage limit:** reached 1 time; the last at", studio)
         # Every line of a project names its source in brackets at its end.
         for line in text.splitlines():
@@ -158,6 +158,20 @@ class StartOfDayCase(Case):
 
 
 class RecordsCase(Case):
+    def test_known_bad_a_list_longer_than_the_first_limit_is_read_whole(self):
+        # Known bad (the master's review of draft 4, fix 5): ProtoZoa showed "100 merged; 100 found", GitHub's limit, not the number. A list that
+        # fills the limit is read again larger, so 250 merged pull requests count as 250.
+        asked = []
+
+        def reader(*words):
+            limit = int(words[words.index("--limit") + 1])
+            asked.append(limit)
+            return [{"number": n} for n in range(min(limit, 250))]
+        found = report.read("o/zoa", datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc), reader)
+        self.assertEqual({name: len(value) for name, value in found.items()}, {"issues": 250, "open": 250, "merged": 250, "found": 250})
+        self.assertEqual(asked[:2], [report.SPEC["github_limit"], report.SPEC["github_limit"] * report.SPEC["github_growth"]])
+        self.assertIsNone(report.every(lambda *words: None, "pr", "list"), "a list GitHub does not give stays unread, never empty")
+
     def test_github_that_cannot_be_read_is_named_and_nothing_is_made_up(self):
         self.github[slug("Beam")] = {"issues": None, "open": None, "merged": None, "found": None}
         beam = self.section(self.build(), "Beam")

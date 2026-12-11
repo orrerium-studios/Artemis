@@ -40,6 +40,11 @@ function when(at) {
 }
 const clock = at => at ? new Date(at).toTimeString().slice(0, 5) : "";
 const ago = at => { const w = when(at); return !w ? "" : w === "now" ? "just now" : /min|h$/.test(w) ? w + " ago" : "on " + w; };
+// A record's text in plain words, made safe: an ISO time as its clock time, and a decision log row as the ruling of its project, with the row
+// in a tooltip (the master's review of draft 4, fix 7).
+const ISO_TIME = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?/g;
+const RULING_ROW = /\b(?:(\w[\w-]*) )?docs\/DECISIONS\.md:(\d+)/g;
+const inWords = text => plain(text).replace(ISO_TIME, at => clock(at)).replace(RULING_ROW, (row, project) => '<span class="ref" title="' + row + '">' + (project ? "a ruling of " + project : "a ruling") + "</span>");
 const chevron = () => '<svg class="icon chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
 const dot = kind => '<span class="dot ' + kind + '"></span>';
 // The state marks of a session, with their words for a screen reader (Fluent 2 status colors).
@@ -136,7 +141,7 @@ const TOOL_STEPS = ["tool", "allowed", "denied", "permission", "ruling"];
 // per token, so the figure is what the day would cost at API prices, not a charge (docs/DECISIONS.md:23).
 function showCost(cost) {
   $("status-cost").textContent = "Today: $" + Number(cost).toFixed(2) + " at API prices";
-  $("status-cost").title = "What today's runs and sessions would cost at the API's per-token prices, as the SDK counts them. Runs on a subscription plan are not billed per token, so this is not a charge.";
+  $("status-cost").title = "What today's runs and sessions, since midnight, would cost at the API's per-token prices, as the SDK counts them. Runs on a subscription plan are not billed per token, so this is not a charge. The morning report's usage covers the time since the previous start of day.";
 }
 
 // A run of a session's steps in plain words, as draft 4 draws it ("Ran 6 commands, read 4 files"): each tool's calls counted under what they
@@ -161,7 +166,8 @@ function stepsSummary(steps) {
   }
   const said = [];
   for (const [name, one] of counts) {
-    if (name === "Grep" && one.count === 1) { said.push("searched for " + text60(one.text.slice(5))); continue; }
+    // A search names what it looked for only when that is plain words; a pattern is never shown (the master's review of draft 4, fix 1).
+    if (name === "Grep" && one.count === 1) { const what = one.text.slice(5).trim(); said.push(PLAIN_WORDS.test(what) ? "searched for " + what : "searched the code once"); continue; }
     const words = STEP_WORDS[name] || ["used " + name + " once", "used " + name + " N times"];
     said.push(one.count === 1 ? words[0] : words[1].replace("N", one.count));
   }
@@ -170,7 +176,17 @@ function stepsSummary(steps) {
   const line = said.join(", ") || plural(steps.length, "step", "steps");
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
-const text60 = text => { const one = text.replace(/\s+/g, " ").trim(); return one.length > 60 ? one.slice(0, 59) + "…" : one; };
+// A session's start or resume in words: who started or resumed it, for which issues, and why it was resumed when its prompt says so.
+function startedWords(text, issues) {
+  const said = text || "";
+  const resumed = /^\s*\S+ resumed this session/.test(said);
+  const why = resumed && /resumed this session (because [^.]+)\./.exec(said);
+  const by = (/^\s*(\S+) (?:started|resumed) this session/.exec(said) || [])[1] || NAME;
+  const these = (issues || []).length ? " for " + issues.map(n => "#" + n).join(", ") : "";
+  return by + (resumed ? " resumed this session" + these + (why ? " " + why[1] : "") : " started this session" + these);
+}
+
+const PLAIN_WORDS = /^[A-Za-z0-9][A-Za-z0-9 ,'-]{0,40}$/;
 
 function drawTurn(t) {
   // 1 item of a chat, made safe by the service: an event in a project (#130), JP's message to a session's question with the session's response
@@ -182,6 +198,18 @@ function drawTurn(t) {
       (t.said ? '<div class="q">' + t.said + "</div>" : "") + "</div>";
   }
   if (t.response != null) return '<div class="a response"><p class="note">' + t.from.replace(/^From the session /, "The session ") + " responded:</p>" + t.response + "</div>";
+  if (t.settled != null) {
+    // An answer Artemis gave a session, as a note of its own on its side, in short words: the question, the answer and the ruling or standard
+    // it rests on, the whole question and quote in tooltips; Overturn opens a box for JP's words (the master's review of draft 4, fixes 3 and 4).
+    // The parts are escaped by the service; the tooltips take them as they are.
+    const s = t.settled, short = s.question.length > 120 ? s.question.slice(0, 119) + "…" : s.question;
+    const rests = s.kind === "ruling" ? '<span class="ref" title="' + s.source + (s.quote ? ": " + s.quote : "") + '">' + (/^\w[\w-]* /.test(s.source) ? "a ruling of " + s.source.split(" ")[0] : "a ruling") + "</span>"
+      : '<span class="ref" title="' + s.source + (s.quote ? ": " + s.quote : "") + '">' + (s.kind === "standard" ? s.source : "a studio rule") + "</span>";
+    return '<div class="event settled" data-question="' + s.id + '"><span class="at">' + t.at + "</span>" + plain(NAME) + " answered " + s.title + '’s question <q title="' + s.question + '">' + short + "</q>" +
+      ": <strong>" + s.answer + "</strong>, from " + rests + '. <button type="button" class="linkish overturn">Overturn</button>' +
+      '<form class="overturn-form" hidden><label class="grow"><span class="hide">Your answer in place of ' + plain(NAME) + "’s</span>" +
+      '<input class="overturn-words" type="text" autocomplete="off" placeholder="Your answer in its place"></label><button>Send</button><button type="button" class="subtle overturn-cancel">Cancel</button></form></div>';
+  }
   return '<div class="q">' + t.q + '</div><div class="a">' + t.a + "</div>";
 }
 
@@ -220,6 +248,25 @@ class Conv {
     this.part(".rename-cancel").addEventListener("click", () => this.endRename());
     this.part(".rename").addEventListener("submit", event => { event.preventDefault(); this.rename(); });
     this.part(".to-report").addEventListener("click", () => showPlace("report"));
+    // Overturn on a note of an answer Artemis gave: a box for JP's words, sent as the overturn the service carries to the session that asked
+    // (issue 153); the box stays open, with its words, while the conversation is drawn again.
+    this.overturning = null;
+    const log = this.part(".log");
+    log.addEventListener("click", event => {
+      const note = event.target.closest(".settled");
+      if (!note) return;
+      if (event.target.closest(".overturn")) { this.overturning = { id: note.dataset.question, words: "" }; this.showOverturn(); }
+      else if (event.target.closest(".overturn-cancel")) { this.overturning = null; this.showOverturn(); }
+    });
+    log.addEventListener("input", event => { if (event.target.classList.contains("overturn-words") && this.overturning) this.overturning.words = event.target.value; });
+    log.addEventListener("submit", async event => {
+      event.preventDefault();
+      const note = event.target.closest(".settled"), words = note.querySelector(".overturn-words").value.trim();
+      if (!words) return;
+      this.overturning = null;
+      await send("/chat", { q: "overturn " + note.dataset.question + ": " + words, project: "", tab: (this.talk && this.talk.tab) || "" });
+      refreshAll();
+    });
     // The title has a name from the start, so the button is never nameless while the conversation is read (WCAG 2.2, 4.1.2).
     this.part(".rename-start").textContent = item.kind === "master" ? "Master chat" : item.kind === "session" ? "Session" : "Conversation";
     this.root.addEventListener("focusin", () => { if (this.where !== "panel") { layout.focusSide = this.where === "side"; keep(); } });
@@ -284,6 +331,7 @@ class Conv {
     this.part(".opening").innerHTML = s.opening;
     this.part(".log").innerHTML = (s.turns.length || s.working ? "" : '<p class="note">No message yet. Ask or tell ' + plain(NAME) + " below.</p>") + s.turns.map(drawTurn).join("") +
       (s.working ? '<div class="q">' + s.working + '</div><div class="a wait writing">' + (s.partial || "Reading the records.") + "</div>" : "");
+    this.showOverturn(true);
     this.setWorking(!!s.working, !!s.busy && !s.working);
     // The placeholder is short, as draft 4 draws it, so it fits the narrow window and the panel; the keys are in the box's tooltip.
     this.keys("Ask or tell " + NAME, "Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message.");
@@ -324,6 +372,8 @@ class Conv {
       else if (step.kind === "message") parts.push('<div class="q">' + plain(step.text) + "</div>");
       else if (step.kind === "question") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>Asked you: " + plain(step.text) + "</p>");
       else if (step.kind === "answer") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>Your answer reached it.</p>");
+      // Its start or resume reads as words; the prompt it was given, commands and all, is in the line's tooltip (the master's review of draft 4, fix 2).
+      else if (step.kind === "started") parts.push('<p class="event" title="' + plain(step.text || "") + '"><span class="at">' + clock(step.at) + "</span>" + plain(startedWords(step.text, s.issues)) + "</p>");
       else if (step.kind !== "turn ended") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>" + plain(step.kind) + (step.text ? ": " + plain(step.text.slice(0, 300)) : "") + "</p>");
     }
     flush();
@@ -443,6 +493,19 @@ class Conv {
     const line = this.part(".send-status");
     line.hidden = !text || text === "Sent.";
     line.textContent = line.hidden ? "" : text;
+  }
+
+  showOverturn(drawn) {
+    // Opens the Overturn box of the note JP picked, with his words, and closes every other; focus goes to it when he opens it.
+    for (const form of this.part(".log").querySelectorAll(".overturn-form")) {
+      const open = !!this.overturning && form.closest(".settled").dataset.question === this.overturning.id;
+      const hadFocus = form.contains(document.activeElement);
+      form.hidden = !open;
+      if (!open) continue;
+      const box = form.querySelector(".overturn-words");
+      box.value = this.overturning.words;
+      if (!drawn || hadFocus) box.focus();
+    }
   }
 
   stop() {
@@ -1011,7 +1074,7 @@ async function drawReport() {
     const title = line.label === "Merged" && /"(.+?)"/.exec(line.rest);
     if (title) return '<li title="' + plain(line.text) + '">' + plain(title[1]) + "</li>";
     const first = line.rest.split(/; | \(/)[0].replace(/[.:]$/, "");
-    return '<li title="' + plain(line.text) + '">' + (line.label ? "<strong>" + plain(line.label) + ":</strong> " : "") + plain(first.length > 160 ? first.slice(0, 159) + "…" : first) + "</li>";
+    return '<li title="' + plain(line.text) + '">' + (line.label ? "<strong>" + plain(line.label) + ":</strong> " : "") + inWords(first.length > 160 ? first.slice(0, 159) + "…" : first) + "</li>";
   };
   const built = /Built at (\S+)/.exec(holder.textContent);
   const written = built ? "The morning report, written at " + clock(built[1]) : "The morning report";

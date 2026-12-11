@@ -180,7 +180,10 @@ def finish(one, result, session, title, question):
             return None
         producer.journal([{"at": producer.stamp(), "kind": "answered by Artemis", "id": one, "session": session, "title": title, "question": question,
                            "answer": result["answer"], "by": result["kind"], "source": result["source"], "quote": result.get("quote"), "reason": result.get("reason")}])
-        producer.say(f"Artemis answered question {one}", line(one, title, question, result))
+        # JP reads it as a note of Artemis's own, its parts kept apart so the window shows them in short words with Overturn as a control (the
+        # master's review of draft 4, fixes 3 and 4).
+        producer.add_to_conversation("", {"settled": {"id": one, "title": title, "question": question.strip(), "answer": result["answer"], "kind": result["kind"],
+                                                      "source": result["source"], "quote": result.get("quote") or ""}}, producer.master_tab())
         return result
     found = producer_store.asked(producer.store(), one)
     if found and producer.store().show(one, f"{found['why']}\n{note(result)}"):

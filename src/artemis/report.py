@@ -66,17 +66,28 @@ def gh(*words):
         return None
 
 
-def read(slug, start):
+def read(slug, start, reader=None):
     # The records of 1 repository on GitHub: its open issues, its open pull requests, the pull requests merged into working and the found issues
     # opened since the start (searched from the day before, in GitHub's time, and cut to the start here); None for each list that could not be read.
     day = (start.astimezone(datetime.timezone.utc) - datetime.timedelta(days=1)).date().isoformat()
-    most = str(SPEC["github_limit"])
     return {
-        "issues": gh("issue", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number,title,labels,milestone,assignees"),
-        "open": gh("pr", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number,title,headRefName,isDraft,closingIssuesReferences"),
-        "merged": gh("pr", "list", "--repo", slug, "--base", BASE, "--state", "merged", "--search", f"merged:>={day}", "--limit", most, "--json", "number,title,mergedAt,headRefName,closingIssuesReferences"),
-        "found": gh("issue", "list", "--repo", slug, "--label", supervisor.FOUND, "--state", "all", "--search", f"created:>={day}", "--limit", most, "--json", "number,title,createdAt,body,state"),
+        "issues": every(reader, "issue", "list", "--repo", slug, "--state", "open", "--json", "number,title,labels,milestone,assignees"),
+        "open": every(reader, "pr", "list", "--repo", slug, "--state", "open", "--json", "number,title,headRefName,isDraft,closingIssuesReferences"),
+        "merged": every(reader, "pr", "list", "--repo", slug, "--base", BASE, "--state", "merged", "--search", f"merged:>={day}", "--json", "number,title,mergedAt,headRefName,closingIssuesReferences"),
+        "found": every(reader, "issue", "list", "--repo", slug, "--label", supervisor.FOUND, "--state", "all", "--search", f"created:>={day}", "--json", "number,title,createdAt,body,state"),
     }
+
+
+def every(reader, *words):
+    # The whole of 1 list GitHub gives, read past its page: a list as long as the limit asked may hold more, so it is read again with a limit
+    # SPEC["github_growth"] times larger until it comes back shorter than asked or reaches SPEC["github_most"], so a count is never a query's
+    # limit (the master's review of draft 4, fix 5). None when GitHub cannot be read.
+    limit = SPEC["github_limit"]
+    while True:
+        found = (reader or gh)(*words, "--limit", str(limit))
+        if not isinstance(found, list) or len(found) < limit or limit >= SPEC["github_most"]:
+            return found
+        limit = min(limit * SPEC["github_growth"], SPEC["github_most"])
 
 
 def owner_login():
@@ -246,7 +257,7 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
 
     # The plan usage overnight.
     turns, cost = per.get(slug.lower(), (0, 0.0))
-    lines.append(f"- **Usage:** {turns} session turns, {dollars(cost)} as the SDK counts them (journal, session turn).")
+    lines.append(f"- **Usage:** {turns} session turns since the previous start of day, {dollars(cost)} at API prices as the SDK counts them, not a charge on a subscription plan (journal, session turn).")
     return lines
 
 
@@ -254,7 +265,7 @@ def studio(moment, held, entries, per, hits):
     # The lines for the whole studio: the plan usage, the usage limit, the sessions against the limit and Artemis's service.
     turns, cost = sum(one[0] for one in per.values()), sum(one[1] for one in per.values())
     runs = [run for run in producer.store().runs(SPEC["runs_read"]) if (parse(run.get("at")) or moment) >= held["since"]]
-    lines = ["# Studio", f"- **Usage:** {turns} session turns, {dollars(cost)} as the SDK counts them, in every project (journal, session turn); Artemis's own runs: {len(runs)}, {dollars(sum(run.get('cost_usd') or 0 for run in runs))} (runs table)."]
+    lines = ["# Studio", f"- **Usage:** {turns} session turns since the previous start of day, {dollars(cost)} at API prices as the SDK counts them, in every project, not a charge on a subscription plan (journal, session turn); Artemis's own runs: {len(runs)}, {dollars(sum(run.get('cost_usd') or 0 for run in runs))} at API prices; the status bar's figure is today's alone, since midnight (runs table)."]
     if hits:
         lines.append(f"- **Usage limit:** reached {len(hits)} {'time' if len(hits) == 1 else 'times'}; the last at {hits[-1].get('at')}: {hits[-1].get('text', '')[:200]} (journal, usage limit).")
     else:

@@ -110,6 +110,30 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("<ul><li><strong>Beam</strong>: <code>active</code> &lt;b&gt;</li>\n</ul>", out)
         self.assertIn("<p>text &amp; more</p>", out)
 
+    def test_known_bad_the_window_shows_the_version_of_the_package_that_holds_the_running_code(self):
+        # Known bad (the master's review of draft 4, fix 8): the footer read "Artemis 1.3.0" while 2.5.1 ran, as the version came from the first
+        # package record found, a build record left in the checkout. The version is the one of the package that holds the running file.
+        import types
+        root = os.path.realpath(tempfile.mkdtemp())
+        installed, stale = os.path.join(root, "site"), os.path.join(root, "old")
+        for folder in (installed, stale):
+            os.makedirs(os.path.join(folder, "artemis"))
+            with open(os.path.join(folder, "artemis", "producer.py"), "w", encoding="utf-8") as f:
+                f.write("")
+
+        def dist(where, number):
+            return types.SimpleNamespace(metadata={"Name": "artemis"}, version=number, locate_file=lambda path: os.path.join(where, path))
+        running = os.path.join(installed, "artemis", "producer.py")
+        self.assertEqual(producer.version(running, [dist(stale, "1.3.0"), dist(installed, "2.5.1")]), "2.5.1")
+        self.assertEqual(producer.version(running, [dist(stale, "1.3.0")]), "")
+        # Code run from a git checkout says so.
+        os.makedirs(os.path.join(root, ".git"))
+        moved = os.path.join(root, "src")
+        os.makedirs(os.path.join(moved, "artemis"))
+        with open(os.path.join(moved, "artemis", "producer.py"), "w", encoding="utf-8") as f:
+            f.write("")
+        self.assertEqual(producer.version(os.path.join(moved, "artemis", "producer.py"), [dist(moved, "1.3.0")]), "1.3.0 (from a checkout)")
+
     def test_known_bad_numbered_steps_stay_numbered_1_to_n_across_the_lines_between_them(self):
         # Known bad: until this change a numbered line rendered as a bullet, so JP's steps lost their numbers (C131), in the master chat and in a session.
         # Each "You see:" line, and a step's indented line after a blank one, is part of its step's list item, not a paragraph at the margin.
