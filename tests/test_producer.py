@@ -151,6 +151,22 @@ class ProducerCase(unittest.TestCase):
             self.post(base + "/chat")
         self.assertEqual(empty.exception.code, 400)
 
+    def test_a_connection_made_before_the_server_thread_runs_is_accepted(self):
+        # Issue 173: the socket listens once serve returns, so a client that connects before serve_forever starts waits and is answered.
+        server = producer.serve(Runner(), port=0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(producer.WORKING.clear)
+        port = server.server_address[1]
+        early = socket.create_connection(("127.0.0.1", port), timeout=10)
+        self.addCleanup(early.close)
+        early.sendall(f"GET /state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        reply = b""
+        while chunk := early.recv(65536):
+            reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.1 200 "), reply[:200])
+
     def test_a_pasted_picture_is_saved_to_the_work_folder_and_its_path_returned(self):
         base, server = self.served(Runner())
         png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32

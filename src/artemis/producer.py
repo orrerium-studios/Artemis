@@ -888,6 +888,8 @@ class Served:
         self.socket.bind(("127.0.0.1", CONFIG["port"] if port is None else port))
         self.server_address = self.socket.getsockname()
         self.server = uvicorn.Server(uvicorn.Config(site(runner, self.server_address[1]), log_config=None, lifespan="off", timeout_graceful_shutdown=1))
+        # The socket listens before serve returns, so a connection made before the server thread runs waits in the backlog rather than being refused (issue 173); uvicorn calls listen again with the same backlog.
+        self.socket.listen(self.server.config.backlog)
         self.running, self.ended = threading.Event(), threading.Event()
 
     def serve_forever(self):
