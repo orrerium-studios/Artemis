@@ -199,8 +199,9 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
     # What is blocked and on whom: the ledger's blocked items, and the issues assigned to JP.
     for entry in mine:
         if entry.get("state") == "blocked":
-            on = entry.get("blocked_on")
-            whom = f"on {on[0]}#{on[1]}" if on else "on JP"
+            # Every issue the entry waits on: a list of pairs since issue 107, 1 pair in a ledger written before it (issue 123).
+            on = supervisor.blocked_on(entry)
+            whom = "on " + ", ".join(f"{repo}#{number}" for repo, number in on) if on else "on JP"
             lines.append(f"- **Blocked:** session \"{entry['title']}\" ({entry['session_id']}) {whom}: {entry.get('blocked') or 'no reason recorded'} (ledger coordinator.json).")
     login = held.get("owner")
     waiting = [issue for issue in issues or [] if login and any((one.get("login") or "").lower() == login.lower() for one in issue.get("assignees") or [])]

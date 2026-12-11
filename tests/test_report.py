@@ -189,6 +189,14 @@ class RecordsCase(Case):
         self.assertIn("the start of #40 failed: RuntimeError: claim refused (journal, supervise).", beam)
         self.assertIn('- **Blocked:** session "Beam: #41 Work" (s2) on orrerium-studios/projecttemplate#77: needs the template fix (ledger coordinator.json).', beam)
 
+    def test_a_session_blocked_on_several_issues_names_each_of_them(self):
+        # The ledger since issue 107 holds 1 pair per issue the BLOCKED: line names; the report printed the first 2 pairs as 1 garbled pair (issue 123).
+        said = "orrerium-studios/frappe-stack#1, orrerium-studios/studio-issues#1, orrerium-studios/studio-issues#8 and orrerium-studios/studio-issues#3"
+        on = [["orrerium-studios/frappe-stack", 1], ["orrerium-studios/studio-issues", 1], ["orrerium-studios/studio-issues", 8], ["orrerium-studios/studio-issues", 3]]
+        self.ledger({"session_id": "s4", "repo": slug("Beam"), "issues": [42], "title": "Beam: #42 Work", "branch": "group-42", "sdk": True, "state": "blocked", "blocked": said, "blocked_on": on})
+        beam = self.section(self.build(), "Beam")
+        self.assertIn(f'- **Blocked:** session "Beam: #42 Work" (s4) on {said.replace(" and ", ", ")}: {said} (ledger coordinator.json).', beam)
+
     def test_a_running_session_shows_its_last_step_and_its_merged_pull_request(self):
         self.ledger({"session_id": "s3", "repo": slug("Beam"), "issues": [50], "title": "Beam: #50 Work", "branch": "group-50", "sdk": True, "state": "running"})
         os.makedirs(producer.file("sessions"))
