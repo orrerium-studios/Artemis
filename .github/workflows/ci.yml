@@ -90,7 +90,7 @@ jobs:
           GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.STUDIO_READ_TOKEN }}@github.com/.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
-          python -m pip install --disable-pip-version-check "studio-jobs @ git+https://github.com/orrerium-studios/StudioOperations@1c5b6e9854daa3f084cc8e9f04b033ca63d1a06e" playwright==1.65.2 axe-playwright-python==0.1.9
+          python -m pip install --disable-pip-version-check "studio-jobs @ git+https://github.com/orrerium-studios/StudioOperations@bc166714d7e1107cb7e186882b0676733f48430e" playwright==1.65.2 axe-playwright-python==0.1.9
           python -m pip install --disable-pip-version-check --no-deps .
           python -m pip install --disable-pip-version-check --quiet -c install/meaning-constraints.txt fastembed==0.9.1
       - name: Build the window app

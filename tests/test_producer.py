@@ -407,8 +407,33 @@ class ProducerCase(unittest.TestCase):
             setattr(producer, name, stand_in)
         return kit
 
+    def setting(self, folder):
+        # The setting STUDIO_WORKTREES as the machine holds it: set to folder, or not set when folder is None (issue 186).
+        held = os.environ.get("STUDIO_WORKTREES")
+        self.addCleanup(lambda: os.environ.pop("STUDIO_WORKTREES", None) if held is None else os.environ.__setitem__("STUDIO_WORKTREES", held))
+        os.environ.pop("STUDIO_WORKTREES", None)
+        if folder:
+            os.environ["STUDIO_WORKTREES"] = folder
+
+    def test_with_the_setting_set_a_run_files_a_ruling_in_the_folder_it_names(self):
+        # Issue 186: the instructions name the folder new worktrees go to, a rule allows the edit of a decision log there, and the run reaches it;
+        # the rule of the studio root's Worktrees folder stays, so a ruling worktree there finishes where it is.
+        self.engine()
+        self.setting("D:\\DevDrive\\Worktrees")
+        options = producer.agent_options()
+        self.assertIn('"D:\\DevDrive\\Worktrees\\<checkout folder name>Ruling<yyyymmdd><Word>"', options["system_prompt"]["append"])
+        self.assertNotIn("<worktrees folder>", options["system_prompt"]["append"])
+        self.assertEqual([tool for tool in options["allowed_tools"] if tool.startswith("Edit(")], ["Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Edit(//d/DevDrive/Worktrees/*Ruling*/docs/DECISIONS.md)"])
+        self.assertIn("D:\\DevDrive\\Worktrees", options["add_dirs"])
+
+    def test_a_folder_is_written_as_an_absolute_path_of_a_permission_rule(self):
+        self.assertEqual(producer.rule_path("D:\\DevDrive\\Worktrees"), "//d/DevDrive/Worktrees")
+        self.assertEqual(producer.rule_path("C:/Users/jp/Orrery/Worktrees/"), "//c/Users/jp/Orrery/Worktrees")
+
     def test_the_agent_options_never_ask_and_allow_no_write_tool_but_a_decision_log_edit(self):
         self.engine()
+        # With STUDIO_WORKTREES not set, ruling worktrees go to the studio root's Worktrees folder, which the rule of `artemis.json` covers (issue 186).
+        self.setting(None)
         options = producer.agent_options()
         self.assertEqual(options["permission_mode"], "dontAsk")
         self.assertEqual({key: options["system_prompt"][key] for key in ("type", "preset")}, {"type": "preset", "preset": "tool_code"})

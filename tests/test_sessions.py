@@ -460,11 +460,14 @@ class ResumeFolderCase(Base):
         from artemis import coordinator
         made = []
 
-        def stand_in(slug, branch, folder):
-            made.append((slug, branch, folder))
-            if not reason:
-                os.makedirs(folder)
-            return reason
+        def stand_in(slug, branch, gone):
+            # The worktree is made again in the worktrees folder under the gone folder's name (issue 186).
+            made.append((slug, branch, gone))
+            if reason:
+                return None, reason
+            folder = os.path.join(self.root, "DevDrive", os.path.basename(gone))
+            os.makedirs(folder)
+            return folder, None
         self.addCleanup(setattr, coordinator, "rebuild", coordinator.rebuild)
         coordinator.rebuild = stand_in
         return made
@@ -503,8 +506,12 @@ class ResumeFolderCase(Base):
         self.assertEqual(running.resume(entry, "the PC or its service restarted"), "s-6")
         self.settled(running, "s-6")
         self.assertEqual(made, [("o/r", "group-6", folder)])
-        self.assertEqual((running.live["s-6"].folder, running.live["s-6"].resume), (folder, True))
+        # It resumes in the folder made again, which the ledger now records (issue 186).
+        rebuilt = os.path.join(self.root, "DevDrive", "removed")
+        self.assertEqual((running.live["s-6"].folder, running.live["s-6"].resume), (rebuilt, True))
         self.assertEqual(self.ledger_state(), "running")
+        from artemis import coordinator
+        self.assertEqual(next(one for one in coordinator.read_ledger()["started"] if one["session_id"] == "s-6")["folder"], rebuilt)
 
     def test_known_bad_a_missing_folder_with_no_branch_on_github_blocks_the_item_and_does_not_fail(self):
         reason = "its folder C:/w/removed is gone and its branch group-6 is not on GitHub"
