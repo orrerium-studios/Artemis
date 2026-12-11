@@ -230,11 +230,57 @@ class StartExistingCase(StartCase):
     # The start of issues that already exist and that JP decided "do" (JP, 2026-12-05: his start through Artemis for StudioPolicy #181).
     def setUp(self):
         super().setUp()
-        self.patch(coordinator, "shared_milestone", lambda slug, issues: None)
+        self.patch(coordinator, "shared_milestone", self.shared_milestone)
+        self.patch(coordinator, "group_pattern", lambda: coordinator.re.compile(r"Group #\d+"))
         self.issues = {181: {"state": "OPEN", "title": "Point the checks at Artemis", "labels": [{"name": "do"}]}}
 
+    def shared_milestone(self, slug, issues):
+        seen = {(one["number"], one["title"]) if one else None for one in (self.issues[number].get("milestone") for number, _ in issues)}
+        return seen.pop() if len(seen) == 1 else None
+
+    def lister(self, slug, name):
+        return [{"number": number, **held} for number, held in sorted(self.issues.items()) if (held.get("milestone") or {}).get("title") == name and held["state"] == "OPEN"]
+
     def begin(self, *numbers):
-        return coordinator.start_existing("orrerium-studios/StudioOperations", list(numbers), lambda *args: self.opened.append(args), lambda slug: self.steps, lambda number: self.issues.get(number, {}))
+        return coordinator.start_existing("orrerium-studios/StudioOperations", list(numbers), lambda *args: self.opened.append(args), lambda slug: self.steps, lambda number: self.issues.get(number, {}), self.lister)
+
+    def group(self, labels, *numbers):
+        # Issues under 1 group milestone, as open_steps.py claim marks a group of more than 1 issue (C28).
+        for number in numbers:
+            self.issues[number] = {"state": "OPEN", "title": f"Issue {number}", "labels": [{"name": name} for name in labels], "milestone": {"number": 3, "title": f"Group #{numbers[0]}"}}
+
+    def test_an_issue_already_in_progress_starts_no_session_and_its_group_is_named(self):
+        # Known bad (issue 146): Artemis started sessions for #74, #76 and #77 while they were in progress under Group #3, and each claim was refused.
+        self.steps = {"progress": ["#74 Issue 74"], "next": [], "error": ""}
+        self.group(["do", "found", "in progress"], 74, 76, 77, 92, 93)
+        for number in (74, 76, 77):
+            with self.assertRaisesRegex(RuntimeError, r"#74 of orrerium-studios/StudioOperations is already in progress in the group under milestone 3 Group #74 \(#74, #76, #77, #92, #93\)"):
+                self.begin(number)
+        self.issues[150] = {"state": "OPEN", "title": "Alone", "labels": [{"name": "do"}, {"name": "found"}, {"name": "in progress"}]}
+        with self.assertRaisesRegex(RuntimeError, r"#150 .* already in progress in the group #150"):
+            self.begin(150)
+        self.assertEqual((self.made, self.opened, coordinator.read_ledger()["started"]), ([], [], []))
+
+    def test_1_issue_of_a_group_milestone_starts_1_session_for_the_whole_group(self):
+        self.group(["do"], 74, 76, 77)
+        entry = self.begin(76)
+        self.assertEqual((entry["issues"], entry["title"], entry["branch"]), ([74, 76, 77], "StudioOperations: Milestone 3 Group #74", "group-74"))
+        self.assertIn("claim --repo orrerium-studios/StudioOperations --issue 74 76 77", self.opened[0][3])
+
+    def test_the_issues_of_1_group_milestone_are_never_split_into_separate_sessions(self):
+        self.group(["do", "found"], 74, 76, 77)
+        self.begin(74)
+        for number in (76, 77):
+            with self.assertRaisesRegex(RuntimeError, r"held by the session StudioOperations: Milestone 3 Group #74"):
+                self.begin(number)
+        self.assertEqual((len(self.made), len(self.opened), len(coordinator.read_ledger()["started"])), (1, 1, 1))
+
+    def test_issues_under_2_group_milestones_start_nothing(self):
+        self.group(["do"], 74, 76)
+        self.issues[80] = {"state": "OPEN", "title": "Other", "labels": [{"name": "do"}], "milestone": {"number": 4, "title": "Group #80"}}
+        with self.assertRaisesRegex(RuntimeError, "2 group milestones"):
+            self.begin(74, 80)
+        self.assertEqual((self.made, self.opened), ([], []))
 
     def test_an_issue_that_exists_starts_its_session_which_claims_it_and_no_issue_is_opened(self):
         entry = self.begin(181)
@@ -268,8 +314,9 @@ class StartExistingCase(StartCase):
         self.issues[191] = {"state": "OPEN", "title": "Also handed off", "labels": [{"name": "do"}, {"name": "found"}]}
         entry = self.begin(190, 191)
         self.assertEqual(entry["issues"], [190, 191])
+        self.issues[192] = {"state": "OPEN", "title": "Found too", "labels": [{"name": "do"}, {"name": "found"}]}
         with self.assertRaisesRegex(RuntimeError, "in progress"):
-            self.begin(190, 181)
+            self.begin(192, 181)
         self.assertEqual(len(self.opened), 1)
 
     def test_the_command_line_takes_issue_numbers(self):
