@@ -45,10 +45,10 @@ def pascal(text):
 
 def worktrees_folders(home=None, names=None):
     # Every folder a ruling worktree sits directly in, as path() spells it: each folder StudioOperations reads worktrees from, the one new
-    # worktrees go to (from the setting STUDIO_WORKTREES) first, and each studio root's Worktrees folder, where earlier ones finish (issue 186).
-    from studio_jobs import jobs
+    # worktrees go to (from the setting STUDIO_WORKTREES) first, and each studio root's Worktrees folder, where earlier ones finish (issues 186 and 203).
+    from artemis import coordinator
 
-    found = [path(folder) for folder in jobs.worktrees_folders()] + [root + "/worktrees" for root in roots(home, names)]
+    found = [path(folder) for folder in coordinator.worktrees_folders()] + [root + "/worktrees" for root in roots(home, names)]
     return list(dict.fromkeys(found))
 
 
