@@ -123,6 +123,10 @@ def journal_tail(count):
     return store().journal_tail(count)
 
 
+def journal_of(kind, count):
+    return store().journal_of(kind, count)
+
+
 # How a call outside the forms below ends: refused in a run no one watches, and put to JP for his Allow or Deny in his conversation (issue 3).
 UNATTENDED = "Commands in this run: there is no one to approve a command, so only a single command in one of these forms runs, and anything else is refused whole. "
 APPROVED = (
@@ -140,7 +144,7 @@ ON_HIS_WORD = (
     "to start the session for a piece of work he names, run `py -3.13 -m artemis start <owner>/<name> \"<issue title>\" \"<issue body>\"`, which opens its issue, cuts its worktree, claims the issue from it at once and opens the session titled as C129 sets, in 1 command (C29, C130); for issues that already exist and that he decided \"do\", run `py -3.13 -m artemis start <owner>/<name> #<number> [#<number> ...]`, which starts their session and has it claim them at once (C27, C28), and opens no issue. You start a session no other way. "
     "Work that edits files, commits or opens a pull request, in any repository the routine covers, you do through a session you run: start it as above, and it works in its own worktree on its own branch and lands through a pull request into working that merges on passing checks (C12, C84, C85). You never edit, commit or push in a checkout yourself; the 1 change you make yourself is a ruling, filed as below in a worktree of its own through its own pull request. "
     "The sessions you run: `py -3.13 -m artemis session list` prints each one's id, title and live state, and `py -3.13 -m artemis session show <id>` its newest steps; read them whenever you need. On his word only: `py -3.13 -m artemis session message <id> \"<words>\"` sends it a message, `py -3.13 -m artemis session stop <id>` stops it and keeps it stopped, `py -3.13 -m artemis session archive <id>` archives it, and `py -3.13 -m artemis session rename <id> \"<title>\"` gives it a title C129 sets, `<Project>: #<issue> <issue title>` or `<Project>: Milestone <number> <milestone title>`. "
-    "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (StudioPolicy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<studio root>\\Worktrees\\<checkout folder name>Ruling<yyyymmdd><Word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
+    "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (StudioPolicy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<worktrees folder>\\<checkout folder name>Ruling<yyyymmdd><Word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
     "A path in his message is a file he dropped or pasted: Read a picture by its path. For a video, `ffprobe \"<path>\"` gives its length; `ffmpeg -i \"<path>\" -vf fps=1/<seconds> -frames:v 12 \"<name>-%03d.png\"` cuts it into at most 12 stills in your work folder, and you Read each still."
 )
 # The bound on the web every run of Artemis and every session it runs works under (JP, 2026-12-05, issue 3: "I don't want the assistant to be able to go off the rails and deviate from its core goals"; C29).
@@ -193,18 +197,41 @@ def role():
     return re.sub(r"\A---\n.*?\n---\n", "", text.replace("\r\n", "\n"), flags=re.S).strip()
 
 
+def rule_path(folder):
+    # A folder as an absolute path of a Read or Edit permission rule: `//` then the path in POSIX form, a Windows drive `C:\x` as `/c/x` (the
+    # maker's permissions page, "Read and Edit": "On Windows, paths are normalized to POSIX form before matching").
+    folder = os.path.normpath(folder).replace("\\", "/").rstrip("/")
+    drive = re.match(r"\A([A-Za-z]):/?", folder)
+    if drive:
+        folder = "/" + drive.group(1).lower() + "/" + folder[drive.end():]
+    return "/" + folder.rstrip("/") if folder.startswith("/") else "//" + folder
+
+
 def agent_options(approving=False):
     # The settings of 1 agent run: the role on top of the assistant's own tool instructions, a fixed list of allowed tools and folders, and a permission mode that refuses what the list does not allow; in JP's conversation (approving) a call outside the list goes to the permission callback, which puts it to him (issue 3).
     work = file("work")
     os.makedirs(work, exist_ok=True)
-    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD, SEARCH, RECOMMEND)
+    # A ruling worktree goes to the folder new worktrees go to, which the setting STUDIO_WORKTREES may put outside the studio roots (issue 186):
+    # the instructions name it, a rule allows the edit of a decision log there and the run may reach it; the rule in `artemis.json` still covers
+    # the ruling worktrees in the studio roots' Worktrees folder.
+    from artemis import coordinator
+    trees = coordinator.worktrees_folder()
+    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD.replace("<worktrees folder>", trees), SEARCH, RECOMMEND)
+    allowed = list(CONFIG["allowed_tools"])
+    log = "/*Ruling*/docs/DECISIONS.md)"
+    covered = {spec if spec.startswith("//") else rule_path(os.path.expanduser(spec)) for spec in (one[len("Edit("):-len(log)] for one in allowed if one.startswith("Edit(") and one.endswith(log))}
+    if rule_path(trees) not in covered:
+        allowed.append(f"Edit({rule_path(trees)}{log}")
+    folders = [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]]
+    if not any(os.path.normcase(trees).startswith(os.path.normcase(os.path.join(folder, ""))) or os.path.normcase(trees) == os.path.normcase(folder) for folder in folders):
+        folders.append(trees)
     options = {
         "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in told if part)},
-        "allowed_tools": list(CONFIG["allowed_tools"]),
+        "allowed_tools": allowed,
         "permission_mode": "default" if approving else "dontAsk",
         "max_turns": CONFIG["max_turns"],
         "cwd": work,
-        "add_dirs": [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]],
+        "add_dirs": folders,
         # The mark StudioPolicy's guard reads to tell the agent's own run from a session.
         "env": {RUN_MARK: "1"},
     }
@@ -834,6 +861,14 @@ def start_chat(question, runner=None, project="", tab=None):
         if WORKING.get("stop") is stop:
             WORKING["text"] = "" if text is None else WORKING.get("text", "") + text
 
+    ended = []
+
+    def end():
+        # Ends this turn's question in flight, once; a later turn that started since is never cleared by this one.
+        if not ended:
+            ended.append(True)
+            WORKING.clear()
+
     def turn():
         try:
             chat(question, runner, heard, project, talk["id"], stop)
@@ -942,13 +977,25 @@ def post_response(session, text, fact_key=None):
     return True
 
 
+def put_question(session, title, question, choices, status="open"):
+    # Puts a working session's question into the broker and returns its id. It waits held until its `session question` entry is in the
+    # journal and only then enters the state asked, so no reader takes it from the broker before its entry is written (issue 160). A
+    # journal that fails still lets the question open, so the session's question reaches JP.
+    held = store()
+    one = producer_store.ask_for_session(held, session, title, question, choices, stamp(), status=producer_store.HELD)
+    try:
+        journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
+    finally:
+        held.move(one, producer_store.HELD, status)
+    return one
+
+
 def ask_jp(session, title, question, choices, wait=True, poll=2.0):
     # Puts a working session's question to JP in this window, ahead of Artemis's own, and with wait returns his words once he answers there, or None when he skipped it (issue 51). A session runs it in the background, so it keeps working and is told when the command ends.
     # A question asked right after JP's message to the session is its response to him, shown under that message (issues 135 and 137).
     post_response(session, question)
     # The question waits for the service's screen, which answers it from a ruling or a standard that decides it, or opens it to JP (issue 153).
-    one = producer_store.ask_for_session(store(), session, title, question, choices, stamp(), status=producer_store.SCREENING)
-    journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
+    one = put_question(session, title, question, choices, producer_store.SCREENING)
     if not wait:
         return one, None
     return one, wait_jp(one, poll)

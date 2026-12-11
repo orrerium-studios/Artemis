@@ -69,6 +69,9 @@ class Case(unittest.TestCase):
         return report.build(moment=moment, repos=REPOS, reader=self.reader, ready=lambda repo, repo_slug: self.ready.get(repo_slug, []))
 
     def ledger(self, *entries, limit=None):
+        # A ledger of these entries alone: a write keeps every entry the file already holds (issue 163), so the file goes first.
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(coordinator.ledger_path())
         coordinator.write_ledger({"started": list(entries), "limit": limit or {"value": 2}})
 
     def section(self, text, name):
