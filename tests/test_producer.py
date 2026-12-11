@@ -110,6 +110,11 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("<ul><li><strong>Beam</strong>: <code>active</code> &lt;b&gt;</li>\n</ul>", out)
         self.assertIn("<p>text &amp; more</p>", out)
 
+    def test_known_bad_numbered_steps_stay_numbered_1_to_n_across_the_lines_between_them(self):
+        # Known bad: until this change a numbered line rendered as a bullet, so JP's steps lost their numbers (C131), in the master chat and in a session.
+        out = producer.to_html("1. Open **Settings**.\nYou see: it.\n2. Plug it in.\n3. Tell me done")
+        self.assertEqual(out, '<ol start="1"><li>Open <strong>Settings</strong>.</li>\n</ol>\n<p>You see: it.</p>\n<ol start="2"><li>Plug it in.</li>\n<li>Tell me done</li>\n</ol>')
+
     def test_a_question_is_answered_with_the_record_and_its_cost_journaled(self):
         runner = Runner(ANSWER, 0.25)
         self.assertEqual(producer.ask("Where does Aimia stand?", runner), ANSWER)

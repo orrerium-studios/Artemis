@@ -410,7 +410,9 @@ def to_html(markdown):
         text = html.escape(line)
         text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
         text = re.sub(r"`(.+?)`", r"<code>\1</code>", text)
-        item = re.match(r"\s*(?:[-*]|\d+\.) (.*)", text)
+        item = re.match(r"\s*[-*] (.*)", text)
+        # A numbered line stays numbered, from its own number, so steps split by a "You see:" line count on 1 to N (C131).
+        step = re.match(r"\s*(\d+)\. (.*)", text)
         row = re.match(r"\s*\|(.+)\|\s*$", text)
         head = re.match(r"(#{1,3}) (.*)", text)
         if row:
@@ -420,6 +422,10 @@ def to_html(markdown):
             cell = "td" if block else "th"
             out.append(("" if block else "<table>") + "<tr>" + "".join(f"<{cell}>{part.strip()}</{cell}>" for part in row.group(1).split("|")) + "</tr>")
             block = "table"
+        elif step:
+            close("ol")
+            out.append(("" if block else f'<ol start="{int(step.group(1))}">') + f"<li>{step.group(2)}</li>")
+            block = "ol"
         elif item:
             close("ul")
             out.append(("" if block else "<ul>") + f"<li>{item.group(1)}</li>")
