@@ -22,21 +22,21 @@ ORIGIN = re.compile(r'\[remote "origin"\][^\[]*?url\s*=\s*(\S+)', re.S)
 LISTED = {}
 
 
-def slug_of_url(url):
-    # The owner/name, lowercased, of a GitHub remote's URL, by HTTPS or SSH; None for any other host.
+def slug_of_url(url, case=False):
+    # The owner/name, lowercased, of a GitHub remote's URL, by HTTPS or SSH; with case, as the URL spells it; None for any other host.
     found = re.match(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/\s]+/[^/\s]+?)(?:\.git)?/?$", (url or "").strip())
-    return found.group(1).lower() if found else None
+    return (found.group(1) if case else found.group(1).lower()) if found else None
 
 
-def origin(folder):
-    # The owner/name of a checkout's origin, read from its .git/config with no program run; None when it is not a checkout with a GitHub origin.
-    # A worktree, whose .git is a file, is a 2nd copy of a checkout and is no project of its own.
+def origin(folder, case=False):
+    # The owner/name of a checkout's origin, lowercased, or with case as its URL spells it, read from its .git/config with no program run; None
+    # when it is not a checkout with a GitHub origin. A worktree, whose .git is a file, is a 2nd copy of a checkout and is no project of its own.
     try:
         with open(os.path.join(folder, ".git", "config"), encoding="utf-8", errors="replace") as f:
             found = ORIGIN.search(f.read())
     except OSError:
         return None
-    return slug_of_url(found.group(1)) if found else None
+    return slug_of_url(found.group(1), case) if found else None
 
 
 def held():
@@ -213,7 +213,7 @@ def projects(listed=None):
     for slug, folder in local:
         name = os.path.basename(folder)
         # A checkout in a hidden folder, as a settings folder, goes by its repository's name.
-        rows.append(row(names.get(slug) or slug.split("/")[-1] if slug and name.startswith(".") else name, folder, slug, os.path.basename(os.path.dirname(folder)), parked_names))
+        rows.append(row(names.get(slug) or (origin(folder, case=True) or slug).split("/")[-1] if slug and name.startswith(".") else name, folder, slug, os.path.basename(os.path.dirname(folder)), parked_names))
     here = {slug for slug, _ in local}
     for full in listed or []:
         if full.lower() not in here:

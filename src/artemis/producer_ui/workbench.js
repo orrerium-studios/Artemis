@@ -992,7 +992,7 @@ async function drawReport() {
   const day = r.day ? new Date(r.day + "T12:00:00").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "No report yet";
   const body = "<h1>" + plain(day) + '</h1><p class="note">' + plain(written) + "</p>" + (shown.length ? shown.map((one, n) => {
     const lines = linesOf(one);
-    return '<details class="rsec"' + (n === 0 ? " open" : "") + "><summary>" + chevron() + plain(one.title) + '</summary><p class="rsum">' + plain(summary(lines)) + '</p><ul class="rbody">' + lines.map(plainLine).join("") + "</ul></details>";
+    return '<details class="rsec"' + (n === 0 ? " open" : "") + '><summary><span class="rhead">' + chevron() + plain(one.title) + '</span><span class="rsum">' + plain(summary(lines)) + '</span></summary><ul class="rbody">' + lines.map(plainLine).join("") + "</ul></details>";
   }).join("") : r.html);
   setPage([["Report"]], body);
 }
