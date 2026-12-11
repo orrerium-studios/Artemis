@@ -388,6 +388,25 @@ class PageCase(unittest.TestCase):
         self.assertEqual(running.live["s-3"].held_as, "archived")
         self.assertEqual(self.errors, [])
 
+    def test_known_bad_a_render_while_jp_types_keeps_his_words_and_the_cards_reason(self):
+        # Known bad (issue 157): the Sessions view was rendered once by its button and once by the event stream, and a render that landed after JP
+        # typed put the old title back and emptied the reason a refused rename showed, so the rename test failed 2 of 4 runs on working.
+        self.running()
+        self.page.click("nav button:has-text('Sessions')")
+        self.page.wait_for_selector("#sessions-body article .archive")
+        self.page.fill("#r-s-3", "A title of my own")
+        self.page.fill("#m-s-3", "Push the branch now.")
+        self.page.focus("#m-s-3")
+        self.page.evaluate("Promise.all([loadSessions(), loadSessions()])")
+        self.assertEqual((self.page.input_value("#r-s-3"), self.page.input_value("#m-s-3")), ("A title of my own", "Push the branch now."))
+        self.assertEqual(self.page.evaluate("document.activeElement.id"), "m-s-3")
+        self.page.click("#sessions-body .rename button")
+        self.page.wait_for_function("document.querySelector('#sessions-body .rename [role=status]').innerText.includes('C129')")
+        self.page.evaluate("loadSessions()")
+        self.assertIn("C129", self.page.inner_text("#sessions-body .rename [role=status]"))
+        self.assertEqual(self.page.locator("#sessions-body article").count(), 1)
+        self.assertEqual(self.errors, [])
+
     def test_every_view_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):
         self.agent.gate = None
         self.page.fill("#q", "Where is Aimia?")
