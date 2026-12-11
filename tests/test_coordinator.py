@@ -358,7 +358,7 @@ class StartExistingCase(StartCase):
             producer.main(["start", "orrerium-studios/StudioPolicy", "#181"])
         self.assertEqual(str(refused.exception), "Not started: a group of x is in progress.")
         # Issue 217: a start the service queues behind the pace prints the service's answer and ends well; the service starts it on a later pass.
-        queued = "Queued: the PC's processors are 97% in use, at or over 85%, so it starts on a later pass."
+        queued = "Queued: the PC's processors are 97% in use, at or over 70%, so it starts on a later pass."
         self.patch(producer, "through_service", lambda path, fields, timeout=180: (202, queued))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
