@@ -317,7 +317,12 @@ class SessionsCase(Base):
         def post(path, **given):
             return urllib.request.urlopen(urllib.request.Request(base + path, data=urllib.parse.urlencode(given).encode()), timeout=10)
 
-        self.assertEqual(post("/sessions/message", id=one, words="Go on.").read().decode("utf-8"), "Sent.")
+        self.assertEqual(post("/sessions/message", id=one, words="Go on.", by="JP").read().decode("utf-8"), "Sent.")
+        # Known bad (the master's review of draft 4): every message drew as JP's. Only the window's message box says "JP"; a message through
+        # `artemis session message` is another session's, and the step records who sent it.
+        self.assertEqual([step for step in running.live[one].steps if step["kind"] == "message"][-1]["by"], "JP")
+        self.assertEqual(post("/sessions/message", id=one, words="From the master.").read().decode("utf-8"), "Sent.")
+        self.assertEqual([step for step in running.live[one].steps if step["kind"] == "message"][-1]["by"], "a session")
         with self.assertRaises(urllib.error.HTTPError) as missing:
             post("/sessions/message", id="no-such-id", words="Go on.")
         self.assertEqual(missing.exception.code, 404)
@@ -325,7 +330,7 @@ class SessionsCase(Base):
         self.assertEqual(running.live[one].state, "stopped")
         # JP's message and his stop from the window are journaled, the stop as held (issue 29).
         done = [(entry["kind"], entry.get("text", entry.get("held"))) for entry in producer.journal_tail(10) if entry["kind"] in ("session message", "session stopped")]
-        self.assertEqual(done, [("session message", "Go on."), ("session stopped", True)])
+        self.assertEqual(done, [("session message", "Go on."), ("session message", "From the master."), ("session stopped", True)])
         # The command line's start reaches the coordinator in this program, which opens the session through the window's runner.
         # It goes through the supervisor's queue with the resumes (issue 217), which here has room: an idle PC and no session started in this pass.
         from artemis import coordinator, supervisor
@@ -968,6 +973,8 @@ class JournalCase(Base):
         running, one = self.start([])
         self.settled(running, one)
         self.assertTrue(running.send(one, "Push the branch now."))
+        # A message sent with no sender named, as follow-through and the turn check send, is Artemis's own and never draws as JP's.
+        self.assertEqual([step for step in running.live[one].steps if step["kind"] == "message"][-1]["by"], "Artemis")
         self.assertEqual([(entry["session"], entry["text"]) for entry in self.entries("session message")], [(one, "Push the branch now.")])
 
         async def broken(prompt):

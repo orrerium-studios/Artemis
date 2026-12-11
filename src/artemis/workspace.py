@@ -218,5 +218,6 @@ def session(session_id, reader=None, starter=None):
         "pull_read": (entry.get("repo"), entry.get("branch")) in PULLS,
         "mark": mark(entry.get("state", "running"), (live or {}).get("state"), key in asking()), "state": (live or {}).get("state") or entry.get("state", "running"),
         "blocked": entry.get("blocked"), "live": bool(live), "working": bool(live) and live.get("state") in ("working", "starting"),
-        "steps": [{"at": step.get("at"), "kind": step.get("kind"), "text": step.get("text", ""), **({"html": rendered(step.get("text", ""))} if step.get("kind") == "text" else {})} for step in steps],
+        "steps": [{"at": step.get("at"), "kind": step.get("kind"), "text": step.get("text", ""), **({"html": rendered(step.get("text", ""))} if step.get("kind") == "text" else {}),
+                   **({"by": step["by"]} if step.get("kind") == "message" and step.get("by") else {})} for step in steps],
     }

@@ -414,10 +414,11 @@ class Session:
                     if producer_store.withdraw(producer.store(), one, f"the session {self.state}", producer.stamp()):
                         producer.journal([{"at": producer.stamp(), "kind": "question withdrawn", "id": one, "session": self.id}])
 
-    async def send(self, text):
-        # Sends JP's or Artemis's message to the session as its next turn.
+    async def send(self, text, by="Artemis"):
+        # Sends a message to the session as its next turn, recording who sent it: "JP" for words he typed in the window, "a session" for
+        # another session's, "Artemis" for its own (follow-through, the turn check, a relayed answer). Only JP's draw as his (the master's review).
         self.state = "working"
-        self.step("message", text)
+        self.step("message", text, by=by)
         await self.client.query(text)
 
     async def stop(self, restarting=False):
@@ -548,7 +549,7 @@ class Sessions:
         producer.journal([{"at": producer.stamp(), "kind": "session resumed" if resume else "session started", "session": session.id, "title": name, "folder": folder}])
         return session.id
 
-    def send(self, session_id, text, timeout=30):
+    def send(self, session_id, text, timeout=30, by="Artemis"):
         # Sends a message to 1 session; False when Artemis runs no session by that id. The message sent, from JP, follow-through or the turn check, is journaled, and so is a send that fails (issue 29).
         # A session no process runs any more, stopped, failed or archived, is not sent to either: its closed program raised, and the window
         # answered 500 (issue 193). The caller resumes it.
@@ -556,11 +557,11 @@ class Sessions:
         if not session or session.client is None or session.state in ("stopped", "failed", "archived") or self.tasks[session_id].done():
             return False
         try:
-            asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
+            asyncio.run_coroutine_threadsafe(session.send(text, by), self.loop).result(timeout)
         except Exception as error:
             producer.journal([{"at": producer.stamp(), "kind": "session_message_failed", "session": session_id, "error": f"{type(error).__name__}: {error}"[:500]}])
             raise
-        producer.journal([{"at": producer.stamp(), "kind": "session message", "session": session_id, "title": session.name, "text": text[:2000]}])
+        producer.journal([{"at": producer.stamp(), "kind": "session message", "session": session_id, "title": session.name, "text": text[:2000], "by": by}])
         return True
 
     def stop(self, session_id, timeout=30, held=False, restarting=False):

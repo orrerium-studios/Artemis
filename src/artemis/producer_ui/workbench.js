@@ -204,6 +204,16 @@ function answeredWords(text) {
   return said.length ? "You answered: " + said.join("; ") : "Your answer reached it.";
 }
 
+// Who sent a message step: the step names it ("JP", "Artemis", "a session"); a step recorded before it did is Artemis's when its words are
+// those of Artemis's follow-through, turn check or overturn, else JP's. Only JP's draw as his bubble (the master's review of draft 4).
+const ARTEMIS_SAID = /^(Your group #|The checks of pull request #|Artemis checked your last turn|JP overturns Artemis's answer)/;
+const messageFrom = step => step.by || (ARTEMIS_SAID.test(step.text || "") ? "Artemis" : "JP");
+function sentWords(step) {
+  const from = messageFrom(step), text = String(step.text || "").replace(/\s+/g, " ").trim();
+  const lead = from === "a session" ? "A session told it: " : /^(Your group #|The checks of pull request #)/.test(text) ? "Artemis reminded the session: " : "Artemis told the session: ";
+  return lead + (text.length > 240 ? text.slice(0, 239) + "…" : text);
+}
+
 // A session's start or resume in words: who started or resumed it, for which issues, and why it was resumed when its prompt says so.
 function startedWords(text, issues) {
   const said = text || "";
@@ -397,7 +407,8 @@ class Conv {
       flush();
       // What the session wrote, as the service rendered it, made safe there (workspace.rendered); plain text when the service sent none.
       if (step.kind === "text") parts.push('<div class="a">' + (step.html != null ? step.html : plain(step.text)) + "</div>");
-      else if (step.kind === "message") parts.push('<div class="q">' + plain(step.text) + "</div>");
+      else if (step.kind === "message" && messageFrom(step) === "JP") parts.push('<div class="q">' + plain(step.text) + "</div>");
+      else if (step.kind === "message") parts.push('<p class="event sent" title="' + plain(step.text || "") + '"><span class="at">' + clock(step.at) + "</span>" + inWords(sentWords(step)) + "</p>");
       // The question itself is in the card while it waits; its line says only that it asked, and the answer once it has one (the master's
       // review of draft 4, fix 2).
       else if (step.kind === "question") parts.push('<p class="event" title="' + plain(step.text || "") + '"><span class="at">' + clock(step.at) + "</span>Asked you a question</p>");
@@ -503,7 +514,7 @@ class Conv {
     delete drafts[itemKey(this.item)];
     this.part(".send").disabled = true;
     const talk = this.talk;
-    const reply = await (talk ? send("/chat", { q: said, project: talk.project, tab: talk.tab || "" }) : send("/sessions/message", { id: this.item.id, words: said }));
+    const reply = await (talk ? send("/chat", { q: said, project: talk.project, tab: talk.tab || "" }) : send("/sessions/message", { id: this.item.id, words: said, by: "JP" }));
     if (!talk) this.said(reply.ok ? await reply.text() : "Not sent: " + (await reply.text()));
     refreshAll();
   }

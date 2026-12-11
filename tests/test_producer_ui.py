@@ -573,6 +573,28 @@ class PageCase(unittest.TestCase):
         self.assertEqual(self.page.evaluate("answeredWords(JSON.stringify({'Which name?': 'ModelPricing\\n\\n(Artemis: file it)'}))"), "You answered: ModelPricing")
         self.assertEqual(self.errors, [])
 
+    def test_known_bad_a_follow_through_message_never_draws_as_jps_own_and_his_typed_words_do(self):
+        # The master's review of draft 4, round 4. Known bad: Artemis's follow-through to a session drew as JP's right-aligned blue message.
+        # Only words JP typed in the window draw as his; Artemis's, a step recorded before steps named their sender among them, and another
+        # session's read as event lines that name who sent them.
+        running = self.running()
+        nudge = "Your group #3 of o/artemis is still open and its branch has no pull request. Carry on, push, and open the pull request into working that closes it."
+        self.assertTrue(running.send("s-3", nudge))
+        running.live["s-3"].steps.append({"at": producer.stamp(), "kind": "message", "text": "The checks of pull request #9 failed: test. Fix them, and push."})
+        self.assertTrue(running.send("s-3", "Rebase on working first.", by="a session"))
+        self.page.click("#list-body button.row[data-session='s-3']")
+        self.page.wait_for_function("document.querySelectorAll('#main .conv .log .event.sent').length === 3")
+        lines = self.page.locator(self.main(".log .event.sent")).all_inner_texts()
+        self.assertIn("Artemis reminded the session: Your group #3", lines[0])
+        self.assertIn("Artemis reminded the session: The checks of pull request #9 failed", lines[1])
+        self.assertIn("A session told it: Rebase on working first.", lines[2])
+        self.assertEqual(self.page.locator(self.main(".log .q")).count(), 0)
+        self.page.fill(self.main(".box"), "Push it now.")
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_function("[...document.querySelectorAll('#main .conv .log .q')].some(q => q.innerText === 'Push it now.')")
+        self.assertEqual(self.page.locator(self.main(".log .q")).all_inner_texts(), ["Push it now."])
+        self.assertEqual(self.errors, [])
+
     def test_jp_resumes_a_stopped_session_from_its_pane_and_a_resume_the_pace_holds_says_it_is_queued(self):
         # Issue 193: a session stopped on JP's word had no way back; Resume in its ... menu runs it again with the words he typed as its next turn.
         from artemis import coordinator, supervisor

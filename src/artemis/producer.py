@@ -1271,15 +1271,17 @@ def site(runner=None, port=None):
         return JSONResponse(live + sessions.stopped_views({one["id"] for one in live}), headers=fresh)
 
     async def session_message(request):
-        # JP's message to 1 session, sent as its next turn.
+        # A message to 1 session, sent as its next turn: JP's when the window's message box sends it ("by": "JP"), else another session's,
+        # through `artemis session message` (the master's review of draft 4: only words JP typed draw as his).
         from artemis import sessions
         given = await form(request)
+        by = "JP" if given.get("by") == "JP" else "a session"
         if not (given.get("id") or "").strip() or not (given.get("words") or "").strip():
             return PlainTextResponse("A message names the session's id and holds words.", 400)
         # A session no process runs any more is resumed with the words as its next turn, at the supervisor's pace, and a send that fails answers
         # its reason: the message never answers 500 (issue 193).
         try:
-            done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
+            done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip(), 30, by)
         except Exception as error:
             return PlainTextResponse(f"The message was not sent: {type(error).__name__}: {error}", 409)
         if done:
