@@ -141,8 +141,40 @@ def backoff_until(limit, reset):
 # turn with a line starting BLOCKED: waits on what it names, and resumes when that issue closes; the repository of that issue goes first (Kanban,
 # the expedite class).
 BLOCKED = re.compile(r"^\s*BLOCKED:\s*(.+)$", re.M)
-BLOCKER = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
+# Each issue a BLOCKED: line names, as "owner/repo#12", "repo #12" or "#12" (issue 107: "frappe-stack #1" was read as #1 of the session's own repository,
+# which was closed, so the session was resumed every pass with nothing changed). A bare "#12" belongs to the repository named last on the line, or the session's own.
+BLOCKER = re.compile(r"(?:\b([\w.-]+/[\w.-]+)|\b([A-Za-z][\w.-]*))?\s?#(\d+)")
+# Words before "#12" that name no repository.
+NOT_REPO = {"issue", "issues", "pr", "prs", "pull", "request", "requests", "and", "or", "group", "groups", "number", "item", "on", "of", "by", "in", "see", "milestone"}
 FAILED = ("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
+
+
+def blockers(reason, repo):
+    # The issues a BLOCKED: line names, as [repository, number] pairs in the order named, each once.
+    owner = repo.split("/")[0] if "/" in repo else ""
+    found, last = [], repo
+    for slug, name, number in BLOCKER.findall(reason):
+        if slug:
+            last = slug
+        elif name and name.lower() not in NOT_REPO and owner:
+            last = f"{owner}/{name}"
+        pair = [last, int(number)]
+        if pair not in found:
+            found.append(pair)
+    return found
+
+
+def blocked_on(entry):
+    # The issues a blocked entry waits on; a ledger written before issue 107 holds 1 pair, not a list of them.
+    on = entry.get("blocked_on") or []
+    return [on] if on and isinstance(on[0], str) else [list(pair) for pair in on]
+
+
+def ended_blocked(session_id):
+    # The BLOCKED: line of the session's last turn, from the journal, when no resume or start came after that turn; None otherwise.
+    # A restart loses the live session and its steps, so this is how a restart tells a blocked session from one that was working (issue 107).
+    last = producer.store().journal_last(session_id, ("session turn", "session resumed", "session started"))
+    return (last or {}).get("blocked") if (last or {}).get("kind") == "session turn" else None
 
 
 def pull_of(slug, branch):
@@ -186,6 +218,13 @@ def block(entry, running, reason, on=None):
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "blocked", "why": reason}
 
 
+def block_named(entry, running, reason, expedite):
+    # Blocks the item on the issues its BLOCKED: line names, whose repositories go first; with none named, the reason goes to JP.
+    on = blockers(reason, entry["repo"]) or None
+    expedite += [slug for slug, _ in on or []]
+    return block(entry, running, reason, on)
+
+
 def nudge(entry, running, text):
     # 1 attempt: sends the session what remains, or blocks the item once the attempts are spent.
     entry["attempts"] = int(entry.get("attempts") or 0) + 1
@@ -202,15 +241,23 @@ def follow(held, running, lister, puller):
         if not entry.get("sdk"):
             continue
         if entry.get("state") == "blocked" and entry.get("blocked_on"):
-            slug, number = entry["blocked_on"]
-            issues = lister(slug)
-            if issues is not None and number not in {issue["number"] for issue in issues}:
+            # It waits until 1 of the issues its BLOCKED: line names closes; an issue GitHub cannot be read about counts as unchanged (issue 107).
+            closed, still = None, []
+            for slug, number in blocked_on(entry):
+                issues = lister(slug)
+                if issues is None:
+                    continue
+                if number in {issue["number"] for issue in issues}:
+                    still.append(slug)
+                elif closed is None:
+                    closed = f"{slug}#{number}"
+            if closed:
                 entry["state"], entry["attempts"] = "running", 0
                 entry.pop("blocked", None), entry.pop("blocked_on", None)
-                running.resume(entry)
-                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"{slug}#{number} closed"})
-            elif issues is not None:
-                expedite.append(slug)
+                running.resume(entry, f"{closed}, which blocked it, is closed")
+                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"{closed} closed"})
+            else:
+                expedite += still
             continue
         session = running.live.get(entry["session_id"])
         # What JP or the archive set on the live session holds in the ledger, whatever an older copy of it said: a stop on his word is never resumed, and a new title is kept (issue 3).
@@ -226,19 +273,14 @@ def follow(held, running, lister, puller):
             if entry["attempts"] > SPEC["attempts"]:
                 done.append(block(entry, running, f"its session {state} {SPEC['attempts']} times"))
             else:
-                running.resume(entry)
+                running.resume(entry, f"its session {state}")
                 done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"its session {state}", "attempt": entry["attempts"]})
             continue
         if state != "idle":
             continue
         said = BLOCKED.search(last_turn(session))
         if said:
-            reason = said.group(1).strip()
-            found = BLOCKER.search(reason)
-            on = [(found.group(1) or entry["repo"]), int(found.group(2))] if found else None
-            done.append(block(entry, running, reason, on))
-            if on:
-                expedite.append(on[0])
+            done.append(block_named(entry, running, said.group(1).strip(), expedite))
             continue
         pull = puller(entry["repo"], entry.get("branch") or "")
         if pull and pull["state"] == "MERGED":
@@ -292,7 +334,8 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     elif limit.get("hold_until") and limit["hold_until"] <= stamp():
         limit["hits"], limit["hold_until"] = 0, None
 
-    # A session of Artemis whose program a restart ended resumes under its own id (T2).
+    # A session of Artemis whose program a restart ended resumes under its own id (T2), unless its last turn ended BLOCKED: then it is blocked on
+    # what that line names, and follow-through resumes it once 1 of those issues closes (issue 107).
     live = running.live
     for entry in held["started"]:
         if entry.get("sdk") and entry.get("state", "running") == "running" and entry["session_id"] not in live:
@@ -304,7 +347,11 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
                 entry["state"] = "done"
                 done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "done", "why": "its issues are closed"})
                 continue
-            running.resume(entry)
+            reason = ended_blocked(entry["session_id"])
+            if reason:
+                done.append(block_named(entry, running, reason, []))
+                continue
+            running.resume(entry, "the PC or its service restarted")
             done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "title": entry["title"]})
 
     followed, expedite = follow(held, running, lister, puller)
