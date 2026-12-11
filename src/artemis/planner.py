@@ -106,17 +106,24 @@ def open_gap(repo, slug, gap, runner=None):
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"gap-{datetime.datetime.now().strftime('%Y%m%dT%H%M%S%f')}.md")
     producer.write_atomic(path, body(gap))
+    # The issue opened, or the reason it was not, is journaled as it happens, ahead of the night's plan entry (issue 29).
     try:
-        code, out = (runner or coordinator.run_text)(command(slug, gap["title"], path, gap), cwd=repo)
-    finally:
         try:
-            os.remove(path)
-        except OSError:
-            pass
-    found = re.search(r"Opened: #(\d+)", out or "")
-    if code or not found:
-        raise RuntimeError(f"open_steps.py open exited {code}: {(out or '')[-300:]}")
-    return int(found.group(1))
+            code, out = (runner or coordinator.run_text)(command(slug, gap["title"], path, gap), cwd=repo)
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        found = re.search(r"Opened: #(\d+)", out or "")
+        if code or not found:
+            raise RuntimeError(f"open_steps.py open exited {code}: {(out or '')[-300:]}")
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "issue_open_failed", "repo": slug, "title": gap["title"], "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    number = int(found.group(1))
+    producer.journal([{"at": producer.stamp(), "kind": "issue opened", "repo": slug, "issue": number, "title": gap["title"], "by": "open_steps.py open", "gap": gap["kind"]}])
+    return number
 
 
 def plan_one(repo, slug, run=None, opener=None):

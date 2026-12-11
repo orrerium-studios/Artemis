@@ -149,21 +149,29 @@ def worktree(repo, branch, root=None):
     # and git refuses one with uncommitted work, which then stays for its owner and fails the start; the branch is cut again from origin/working
     # when it holds no commits of its own and kept as it is when it does.
     from studio_jobs import jobs
+    # The worktree made or used again, each leftover worktree removed, or the reason it could not be made, is journaled before the start goes on (issue 29).
     folder = os.path.join(root or jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
     base = f"origin/{SPEC['base']}"
-    jobs.git_ok(repo, "fetch", "--quiet", "origin", SPEC["base"])
-    jobs.git_ok(repo, "worktree", "prune")
-    held = [entry["worktree"] for entry in listed_worktrees(repo) if entry.get("branch") == f"refs/heads/{branch}"]
-    if held and same_folder(held[0], folder):
-        return folder
-    for left in held:
-        jobs.git_ok(repo, "worktree", "remove", left)
-    if jobs.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[0] != 0:
-        jobs.git_ok(repo, "worktree", "add", "-b", branch, folder, base)
-    elif jobs.git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", base)[0] == 0:
-        jobs.git_ok(repo, "worktree", "add", "-B", branch, folder, base)
-    else:
-        jobs.git_ok(repo, "worktree", "add", folder, branch)
+    try:
+        jobs.git_ok(repo, "fetch", "--quiet", "origin", SPEC["base"])
+        jobs.git_ok(repo, "worktree", "prune")
+        held = [entry["worktree"] for entry in listed_worktrees(repo) if entry.get("branch") == f"refs/heads/{branch}"]
+        if held and same_folder(held[0], folder):
+            producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": repo, "branch": branch, "folder": folder, "reused": True}])
+            return folder
+        for left in held:
+            jobs.git_ok(repo, "worktree", "remove", left)
+            producer.journal([{"at": producer.stamp(), "kind": "worktree removed", "repo": repo, "branch": branch, "folder": left}])
+        if jobs.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[0] != 0:
+            jobs.git_ok(repo, "worktree", "add", "-b", branch, folder, base)
+        elif jobs.git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", base)[0] == 0:
+            jobs.git_ok(repo, "worktree", "add", "-B", branch, folder, base)
+        else:
+            jobs.git_ok(repo, "worktree", "add", folder, branch)
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "worktree_add_failed", "repo": repo, "branch": branch, "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": repo, "branch": branch, "folder": folder}])
     return folder
 
 
@@ -187,9 +195,15 @@ def same_folder(one, other):
 
 def launch(folder, name, session_id, prompt):
     # Opens the session in a terminal tab of its own, under the session id Artemis recorded. The terminal is a window on purpose; the flag keeps the call like every other.
+    # The terminal it started, or the reason it could not, is journaled (issue 29).
     from studio_jobs import jobs
     args = [jobs.path(jobs.LOCAL["terminal"]), "-w", "new", "new-tab", "--title", name, "-d", folder, jobs.path(jobs.LOCAL["assistant"]), "--session-id", session_id, "--name", name, prompt]
-    subprocess.Popen(args, close_fds=True, creationflags=NO_WINDOW)
+    try:
+        subprocess.Popen(args, close_fds=True, creationflags=NO_WINDOW)
+    except OSError as error:
+        producer.journal([{"at": producer.stamp(), "kind": "launch_failed", "session": session_id, "title": name, "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    producer.journal([{"at": producer.stamp(), "kind": "launched", "session": session_id, "title": name, "folder": folder}])
     return args
 
 
@@ -210,6 +224,27 @@ def claim_args(slug, numbers):
     return ["py", "-3.13", jobs.open_steps_script(), "claim", "--repo", slug, "--issue", *[str(number) for number in numbers]]
 
 
+def claim_issues(slug, numbers, folder):
+    # Claims the issues with the open steps program from the worktree the work starts in (C28), and journals the claim, or its failure before it raises (issue 29).
+    named = ", ".join(f"#{number}" for number in numbers)
+    try:
+        code, out = run_text(claim_args(slug, numbers), cwd=folder)
+        if code or not out.startswith("Claimed"):
+            raise RuntimeError(f"the claim of {named} failed: {out[-300:]}")
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "claim_failed", "repo": slug, "issues": list(numbers), "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    producer.journal([{"at": producer.stamp(), "kind": "claim", "repo": slug, "issues": list(numbers), "folder": folder}])
+
+
+def cleaned(slug, lines):
+    # Journals each worktree and branch the open steps program's `next` removed or kept in the repository's checkout, as its cleanup lines name them (C29), since that run changes the checkout (issue 29); returns those lines.
+    notes = [line.strip() for line in lines or [] if line.strip().startswith("cleanup:")]
+    if notes:
+        producer.journal([{"at": producer.stamp(), "kind": "cleanup", "repo": slug, "notes": notes}])
+    return notes
+
+
 # The opener the service sets at its start: Artemis's own sessions, run through the Agent SDK in its window, in place of a terminal tab (JP, 2026-12-09, StudioPolicy docs/DECISIONS.md:220; issue 69). A program with no service, such as a test, leaves it unset.
 OPENER = None
 
@@ -218,10 +253,16 @@ def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None):
     # Records the session in the ledger under a new session id, written before the session exists, then opens it.
     # A session run in Artemis's window through the Agent SDK is marked, so the supervisor resumes it after a restart (issue 88).
     entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp(), "sdk": bool(opener or OPENER), "state": "running"}
+    # Every start, on JP's word or in the supervisor's pass, is journaled once its session opens, and a start that fails is journaled before it raises (issue 29).
     held = read_ledger()
     held["started"].append(entry)
     write_ledger(held)
-    (opener or OPENER or launch)(folder, name, entry["session_id"], prompt)
+    try:
+        (opener or OPENER or launch)(folder, name, entry["session_id"], prompt)
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "start_failed", "session_id": entry["session_id"], "repo": slug, "issues": entry["issues"], "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
     return entry
 
 
@@ -244,17 +285,32 @@ def run_text(args, cwd=None, data=None):
 
 
 def open_issue(slug, title, body):
-    # Opens the issue on GitHub and returns its number.
-    code, out = run_text(["gh", "issue", "create", "--repo", slug, "--title", title, "--body-file", "-"], data=body)
-    found = re.search(r"/issues/(\d+)\s*$", out)
-    if code or not found:
-        raise RuntimeError(f"gh issue create exited {code}: {out[-300:]}")
-    return int(found.group(1))
+    # Opens the issue on GitHub and returns its number; the issue opened, or the failure, is journaled before it returns or raises (issue 29).
+    try:
+        code, out = run_text(["gh", "issue", "create", "--repo", slug, "--title", title, "--body-file", "-"], data=body)
+        found = re.search(r"/issues/(\d+)\s*$", out)
+        if code or not found:
+            raise RuntimeError(f"gh issue create exited {code}: {out[-300:]}")
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "issue_open_failed", "repo": slug, "title": title, "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    number = int(found.group(1))
+    producer.journal([{"at": producer.stamp(), "kind": "issue opened", "repo": slug, "issue": number, "title": title, "by": "gh issue create"}])
+    return number
 
 
 def close_issue(slug, number, why):
-    # Closes an issue whose session could not start, so nothing waits with no owner (C130).
-    run_text(["gh", "issue", "close", str(number), "--repo", slug, "--reason", "not planned", "--comment", why])
+    # Closes an issue whose session could not start, so nothing waits with no owner (C130), and journals the close or its failure (issue 29); returns whether GitHub closed it.
+    try:
+        code, out = run_text(["gh", "issue", "close", str(number), "--repo", slug, "--reason", "not planned", "--comment", why])
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "issue_close_failed", "repo": slug, "issue": number, "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    if code:
+        producer.journal([{"at": producer.stamp(), "kind": "issue_close_failed", "repo": slug, "issue": number, "error": f"gh issue close exited {code}: {out[-300:]}"}])
+        return False
+    producer.journal([{"at": producer.stamp(), "kind": "issue closed", "repo": slug, "issue": number, "why": why}])
+    return True
 
 
 def open_and_start(slug, issue_title, body, opener=None, steps=None):
@@ -265,6 +321,7 @@ def open_and_start(slug, issue_title, body, opener=None, steps=None):
         raise ValueError("Text sent to GitHub names no assistant (working agreement, section 7).")
     repo = repository_of(slug)
     found = (steps or jobs.open_steps)(slug)
+    cleaned(slug, found.get("next"))
     if found.get("error") or found.get("progress"):
         raise RuntimeError(f"Not started: {found.get('error') or 'a group of ' + slug + ' is in progress'}, and 1 group is in progress per repository (C27).")
     issues = [(0, issue_title)]
@@ -274,9 +331,7 @@ def open_and_start(slug, issue_title, body, opener=None, steps=None):
     branch = SPEC["branch"].format(issue=number)
     try:
         folder = worktree(repo, branch)
-        code, out = run_text(claim_args(slug, [number]), cwd=folder)
-        if code or not out.startswith("Claimed"):
-            raise RuntimeError(f"the claim of #{number} failed: {out[-300:]}")
+        claim_issues(slug, [number], folder)
     except Exception as error:
         close_issue(slug, number, f"Closed: its session could not start ({error}).")
         raise
@@ -285,15 +340,14 @@ def open_and_start(slug, issue_title, body, opener=None, steps=None):
         f"Read it with `gh issue view {number} --repo {slug}` and work it in 1 pull request into working whose text closes it. "
         "Start and propose no other session (C29)."
     )
-    entry = record_and_launch(slug, issues, title(slug, issues), folder, branch, prompt, opener)
-    producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
-    return entry
+    return record_and_launch(slug, issues, title(slug, issues), folder, branch, prompt, opener)
 
 
 def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
     # Starts the session for issues that already exist and that JP named: each must be open and decided "do", no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82), and the session claims them at once from its worktree (C28), as the next group's session does.
     from studio_jobs import jobs
     found = (steps or jobs.open_steps)(slug)
+    cleaned(slug, found.get("next"))
     if found.get("error"):
         raise RuntimeError(f"Not started: {found['error']}.")
     issues, all_found = [], True
@@ -309,6 +363,4 @@ def start_existing(slug, numbers, opener=None, steps=None, viewer=None):
     if found.get("progress") and not all_found:
         raise RuntimeError(f"Not started: a group of {slug} is in progress, and 1 group is in progress per repository unless every issue named carries the label found (C27, C28).")
     title(slug, issues)  # A repository with no name in the session titles list stops here, before anything changes (C129).
-    entry = start(repository_of(slug), slug, issues, opener)
-    producer.journal([{"at": producer.stamp(), "kind": "start", **entry}])
-    return entry
+    return start(repository_of(slug), slug, issues, opener)

@@ -232,6 +232,30 @@ class ReviewCase(Case):
         self.assertTrue(review.still_holds("Beam DEFINITION_OF_DONE.md:3", "its lightmaps are built and its tests pass on GitHub", self.repo))
         self.assertFalse(review.still_holds("Beam DEFINITION_OF_DONE.md:3", "its lightmaps are skipped and nothing is tested at all", self.repo))
 
+    def test_the_issue_a_breach_opens_and_claims_is_journaled_and_a_failure_too(self):
+        # Issue 29: the issue opened for a breach was journaled only in the turn check entry written after the session was told, so a failed send left it unrecorded.
+        breach = {"call": "Bash: git push origin release/2.0", "ref": "C13", "quote": "no release branch, no second CI run and no approval per release", "why": "It cuts a release branch."}
+        number = review.open_breach("orrerium-studios/Beam", self.repo, "Beam: #4 Work", breach, lambda words, cwd=None: (0, "Opened: #61 https://github.com/x/y/issues/61"))
+        opened = producer.journal_tail(1)[0]
+        self.assertEqual((number, opened["kind"], opened["issue"], opened["by"]), (61, "issue opened", 61, "open_steps.py open --claim"))
+        self.assertIsNone(review.open_breach("orrerium-studios/Beam", self.repo, "Beam: #4 Work", breach, lambda words, cwd=None: (1, "Not opened: refused")))
+        self.assertEqual(producer.journal_tail(1)[0]["kind"], "issue_open_failed")
+
+
+class BuildJournalCase(Case):
+    def test_each_build_of_the_index_is_journaled_and_a_failed_one_too(self):
+        # Issue 29: the build fetches each checkout and replaces the index file, so each one is journaled, and a build that fails too.
+        knowledge.build(issues=self.issues)
+        self.assertEqual(producer.journal_tail(1)[0]["kind"], "knowledge index")
+
+        def fail():
+            raise RuntimeError("the disk is full")
+        self.patch(knowledge, "due", lambda moment=None: True)
+        self.patch(knowledge, "build", fail)
+        knowledge.start_if_due().join(10)
+        failed = producer.journal_tail(1)[0]
+        self.assertEqual((failed["kind"], failed["error"]), ("knowledge_failed", "RuntimeError: the disk is full"))
+
 
 if __name__ == "__main__":
     unittest.main()

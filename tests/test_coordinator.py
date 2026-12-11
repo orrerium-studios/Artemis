@@ -114,6 +114,13 @@ class PollCase(Case):
         with open(producer.POLL, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["polled"], producer.stamp(later))
 
+    def test_each_write_of_the_poll_record_is_journaled(self):
+        # Issue 29: the poll record changes what StudioPolicy's guard decides, so each write is journaled.
+        self.patch(supervisor, "supervise", lambda: [])
+        start = datetime.datetime(2026, 12, 9, 2, 30).astimezone()
+        producer.look_over(None, start)
+        self.assertEqual([(one["kind"], one["polled"]) for one in producer.journal_tail(5)], [("poll", producer.stamp(start))])
+
     def test_a_failed_poll_does_not_rewrite_the_poll_record(self):
         def fail():
             raise RuntimeError("GitHub gave no answer")
@@ -188,6 +195,18 @@ class StartCase(Case):
         self.assertEqual(self.calls[-1][0][:4], ["gh", "issue", "close", "140"])
         self.assertEqual((self.opened, coordinator.read_ledger()["started"]), ([], []))
 
+    def test_each_step_of_a_start_on_jps_word_is_journaled_in_order(self):
+        # Known bad (issue 29): an issue opened and closed again when its claim failed left no entry, since only the finished start was journaled.
+        self.steps = {"progress": [], "next": ["cleanup: deleted the branch group-139", "next: none (no issue is waiting)"], "error": ""}
+        entry = self.start()
+        self.assertEqual([one["kind"] for one in producer.journal_tail(10)], ["cleanup", "issue opened", "claim", "start"])
+        self.assertEqual(producer.journal_tail(1)[0]["session_id"], entry["session_id"])
+        self.claim_reply = (1, "Not claimed: #139 in progress.")
+        self.steps = {"progress": [], "next": [], "error": ""}
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.assertEqual([one["kind"] for one in producer.journal_tail(3)], ["issue opened", "claim_failed", "issue closed"])
+
     def test_nothing_reaches_github_while_a_group_is_in_progress_or_when_it_names_the_assistant(self):
         self.steps = {"progress": ["#139 Work"], "next": [], "error": ""}
         with self.assertRaises(RuntimeError):
@@ -224,6 +243,12 @@ class StartExistingCase(StartCase):
         folder, name, session_id, prompt = self.opened[0]
         self.assertIn("claim --repo orrerium-studios/StudioOperations --issue 181", prompt)
         self.assertEqual(coordinator.read_ledger()["started"], [entry])
+
+    def test_a_start_of_existing_issues_and_its_cleanup_are_journaled(self):
+        self.steps = {"progress": [], "next": ["cleanup: removed the worktree C:/w/StudioOperationsGroup180 of group-180", "next: #181 (new work)"], "error": ""}
+        entry = self.begin(181)
+        self.assertEqual([one["kind"] for one in producer.journal_tail(10)], ["cleanup", "start"])
+        self.assertEqual(producer.journal_tail(1)[0]["session_id"], entry["session_id"])
 
     def test_an_issue_not_decided_do_closed_or_missing_starts_nothing(self):
         self.issues[182] = {"state": "OPEN", "title": "Undecided", "labels": []}
@@ -273,6 +298,96 @@ class StartExistingCase(StartCase):
         self.assertEqual(str(refused.exception), "Not started: a group of x is in progress.")
 
 
+class JournalCase(Case):
+    # Issue 29 (JP's ruling of 2026-12-05, docs/DECISIONS.md:14): each action of the coordinator writes its journal
+    # entry before it reports done, and a failed one writes its `_failed` entry before it raises, with stand-ins for git, GitHub and the terminal.
+    def setUp(self):
+        super().setUp()
+        self.replies, self.calls = [], []
+        self.patch(coordinator, "run_text", lambda args, cwd=None, data=None: self.calls.append((args, cwd)) or self.replies.pop(0))
+
+    def last(self):
+        return producer.journal_tail(1)[0]
+
+    def test_a_worktree_made_and_one_that_fails_are_journaled(self):
+        made = []
+        self.patch(jobs, "git_ok", lambda repo, *args: made.append(args) or "")
+        self.patch(jobs, "git", lambda repo, *args, **kwargs: (1, ""))
+        folder = coordinator.worktree("C:/code/Beam", "group-7")
+        self.assertEqual([args[:2] for args in made], [("fetch", "--quiet"), ("worktree", "prune"), ("worktree", "list"), ("worktree", "add")])
+        self.assertEqual((self.last()["kind"], self.last()["branch"], self.last()["folder"]), ("worktree added", "group-7", folder))
+
+        def refuse(repo, *args):
+            raise RuntimeError("git worktree exited 128: already exists")
+        self.patch(jobs, "git_ok", refuse)
+        with self.assertRaises(RuntimeError):
+            coordinator.worktree("C:/code/Beam", "group-7")
+        self.assertEqual((self.last()["kind"], self.last()["error"]), ("worktree_add_failed", "RuntimeError: git worktree exited 128: already exists"))
+
+    def test_a_terminal_tab_launched_and_one_that_fails_are_journaled(self):
+        self.patch(jobs, "LOCAL", {"terminal": "wt.exe", "assistant": "tool.exe"})
+        self.patch(subprocess, "Popen", lambda args, **kwargs: None)
+        coordinator.launch("C:/w", "Beam: #7 Fix", "id-7", "Claim it.")
+        self.assertEqual((self.last()["kind"], self.last()["session"]), ("launched", "id-7"))
+
+        def missing(args, **kwargs):
+            raise FileNotFoundError("wt.exe")
+        self.patch(subprocess, "Popen", missing)
+        with self.assertRaises(OSError):
+            coordinator.launch("C:/w", "Beam: #7 Fix", "id-7", "Claim it.")
+        self.assertEqual(self.last()["kind"], "launch_failed")
+
+    def test_each_start_is_journaled_once_its_session_opens_and_a_failed_one_too(self):
+        # Known bad: a start of the supervisor's pass was journaled only in the pass's entry, written after every repository.
+        entry = coordinator.record_and_launch("orrerium-studios/Beam", [(7, "Fix")], "Beam: #7 Fix", "C:/w", "group-7", "Go.", lambda *args: None)
+        self.assertEqual((self.last()["kind"], self.last()["session_id"]), ("start", entry["session_id"]))
+
+        def broken(*args):
+            raise RuntimeError("the SDK did not start")
+        with self.assertRaises(RuntimeError):
+            coordinator.record_and_launch("orrerium-studios/Beam", [(8, "Next")], "Beam: #8 Next", "C:/w", "group-8", "Go.", broken)
+        self.assertEqual((self.last()["kind"], self.last()["issues"]), ("start_failed", [8]))
+
+    def test_the_supervisors_start_journals_its_worktree_and_its_start(self):
+        self.patch(jobs, "git_ok", lambda repo, *args: "")
+        self.patch(coordinator, "shared_milestone", lambda slug, issues: None)
+        self.patch(coordinator, "project_name", lambda slug: "Beam")
+        entry = coordinator.start("C:/code/Beam", "orrerium-studios/beam", [(7, "Fix")], lambda *args: None)
+        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["worktree added", "start"])
+        self.assertEqual(self.last()["session_id"], entry["session_id"])
+
+    def test_an_issue_opened_on_github_and_one_that_fails_are_journaled(self):
+        self.replies = [(0, "https://github.com/orrerium-studios/Beam/issues/140"), (1, "HTTP 403")]
+        self.assertEqual(coordinator.open_issue("orrerium-studios/Beam", "Build it", "What."), 140)
+        self.assertEqual((self.last()["kind"], self.last()["issue"]), ("issue opened", 140))
+        with self.assertRaises(RuntimeError):
+            coordinator.open_issue("orrerium-studios/Beam", "Build it", "What.")
+        self.assertEqual((self.last()["kind"], self.last()["title"]), ("issue_open_failed", "Build it"))
+
+    def test_an_issue_closed_on_github_and_one_that_fails_are_journaled(self):
+        # Known bad: the close of an issue whose session could not start left no entry.
+        self.replies = [(0, ""), (1, "HTTP 404")]
+        self.assertTrue(coordinator.close_issue("orrerium-studios/Beam", 140, "Closed: its session could not start."))
+        self.assertEqual((self.last()["kind"], self.last()["issue"]), ("issue closed", 140))
+        self.assertFalse(coordinator.close_issue("orrerium-studios/Beam", 140, "Closed: its session could not start."))
+        self.assertEqual(self.last()["kind"], "issue_close_failed")
+        self.assertIn("HTTP 404", self.last()["error"])
+
+    def test_a_claim_and_one_that_fails_are_journaled(self):
+        self.replies = [(0, "Claimed: #140 of orrerium-studios/Beam is in progress."), (1, "Not claimed: #139 in progress.")]
+        coordinator.claim_issues("orrerium-studios/Beam", [140], "C:/w")
+        self.assertEqual((self.last()["kind"], self.last()["issues"], self.calls[0][1]), ("claim", [140], "C:/w"))
+        with self.assertRaisesRegex(RuntimeError, "the claim of #140 failed"):
+            coordinator.claim_issues("orrerium-studios/Beam", [140], "C:/w")
+        self.assertEqual(self.last()["kind"], "claim_failed")
+
+    def test_the_cleanup_open_steps_next_names_is_journaled_and_no_cleanup_writes_nothing(self):
+        self.assertEqual(coordinator.cleaned("orrerium-studios/Beam", ["cleanup: deleted the branch group-7", "next: none"]), ["cleanup: deleted the branch group-7"])
+        self.assertEqual((self.last()["kind"], self.last()["notes"]), ("cleanup", ["cleanup: deleted the branch group-7"]))
+        coordinator.cleaned("orrerium-studios/Beam", ["next: none"])
+        self.assertEqual(len(producer.journal_tail(5)), 1)
+
+
 class TitleCase(Case):
     def test_a_group_is_titled_by_its_first_issue_or_its_milestone(self):
         self.patch(coordinator, "project_name", lambda slug: "Beam")
@@ -307,6 +422,10 @@ class WorktreeCase(unittest.TestCase):
     # The worktree a start makes, on real git repositories in a folder of their own: an origin with the base branch and a checkout of it (issue 111).
     def setUp(self):
         self.root = os.path.realpath(tempfile.mkdtemp())
+        # The journal entries the worktree writes (issue 29) go to a data folder of the test's own, never Artemis's real one.
+        self.addCleanup(setattr, producer, "DATA", producer.DATA)
+        producer.DATA = os.path.join(self.root, "data")
+        os.makedirs(producer.DATA)
         self.base = coordinator.SPEC["base"]
         origin, seed = os.path.join(self.root, "origin.git"), os.path.join(self.root, "seed")
         self.repo = os.path.join(self.root, "Repo")
@@ -354,6 +473,8 @@ class WorktreeCase(unittest.TestCase):
         self.assertFalse(os.path.exists(old))
         self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), tip)
+        kinds = [entry["kind"] for entry in producer.journal_tail(2)]
+        self.assertEqual(sorted(kinds), ["worktree added", "worktree removed"])
 
     def test_a_branch_left_with_a_commit_of_its_own_keeps_it(self):
         old, made = self.leftover("work")
@@ -373,6 +494,7 @@ class WorktreeCase(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             coordinator.worktree(self.repo, "group-2", root=self.root)
         self.assertTrue(os.path.isfile(os.path.join(old, "unsaved.txt")))
+        self.assertEqual(producer.journal_tail(1)[0]["kind"], "worktree_add_failed")
 
 
 if __name__ == "__main__":

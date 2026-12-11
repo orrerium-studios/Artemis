@@ -140,6 +140,10 @@ class ChangeCase(unittest.TestCase):
         self.assertEqual(number, 72)
         self.assertEqual(ran[0][-6:], ["--repo", "orrerium-studios/StudioOperations", "--issue", "72", "--as", "do"])
         self.assertIn("decide", ran[0])
+        self.assertEqual((producer.journal_tail(1)[0]["kind"], producer.journal_tail(1)[0]["issue"]), ("decided", 72))
+        with self.assertRaises(RuntimeError):
+            projects.queue_change("orrerium-studios/StudioOperations", "Park the project Beam", "body", runner=lambda args: (1, "refused"))
+        self.assertEqual(producer.journal_tail(1)[0]["kind"], "decide_failed")
 
 
 if __name__ == "__main__":

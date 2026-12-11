@@ -2,6 +2,7 @@ import datetime
 import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -103,6 +104,7 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("JP asks you, through your page: Where does Aimia stand?", runner.prompts[0])
         self.assertIn("with the record behind each statement", runner.prompts[0])
         self.assertEqual(producer.spend_today(), (1, 0.25))
+        self.assertEqual([entry["kind"] for entry in producer.journal_tail(5)], ["agent run", "ask"])
 
     def served(self, runner):
         server = producer.serve(runner, port=0)
@@ -494,6 +496,61 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual((run["kind"], run["error"], run["cost_usd"]), ("ask", "RuntimeError: limit reached", None))
         self.assertTrue(os.path.isfile(os.path.join(producer.file("runs"), run["id"], "prompt.md")))
 
+    def test_each_run_of_the_model_is_journaled_and_a_failed_one_too(self):
+        # Issue 29: a run of a kind no caller journals, such as the turn check's or a ruling's answer, left no journal entry.
+        answer = producer.run("review", "Check the turn.", Runner())
+        entry = producer.journal_tail(1)[0]
+        self.assertEqual((entry["kind"], entry["run"], entry["of"], entry["cost_usd"]), ("agent run", answer["run"], "review", 0.5))
+        with self.assertRaises(RuntimeError):
+            producer.run("answer", "Does a ruling answer it?", Runner(error=RuntimeError("limit reached")))
+        entry = producer.journal_tail(1)[0]
+        self.assertEqual((entry["kind"], entry["of"], entry["error"]), ("agent_run_failed", "answer", "RuntimeError: limit reached"))
+
+    def test_a_run_of_the_agent_journals_each_tool_call_and_the_run(self):
+        # Known bad (issue 29): a command the agent ran, a ruling's commit among them, left no journal entry.
+        kit = self.engine({"is_error": False, "result": ANSWER, "total_cost_usd": 0.25, "usage": {}, "num_turns": 1, "session_id": "run-1"})
+        plain = kit.query
+
+        async def query(prompt, options):
+            # The SDK calls the run's PreToolUse hook before each tool runs.
+            (matcher,) = options.given["hooks"]["PreToolUse"]
+            await matcher.hooks[0]({"tool_name": "Bash", "tool_input": {"command": "git -C C:/x commit -am ruling"}}, "t1", None)
+            async for message in plain(prompt, options):
+                yield message
+
+        kit.query = query
+        producer.run("plan", "You plan ahead.")
+        self.assertEqual([(one["kind"], one.get("input")) for one in producer.journal_tail(5)], [("agent tool call", "git -C C:/x commit -am ruling"), ("agent run", None)])
+
+    def test_a_model_run_with_no_tools_is_journaled(self):
+        # The turn check and the answers from rulings run the model with no tools through producer.run (issues 71 and 75).
+        from artemis import knowledge
+        self.engine({"is_error": False, "result": "{}", "total_cost_usd": 0.01, "usage": {}, "num_turns": 1, "session_id": "run-2"})
+        producer.run("answer", "Does a ruling answer it?", runner=lambda given: knowledge.ask_model(given))
+        entry = producer.journal_tail(1)[0]
+        self.assertEqual((entry["kind"], entry["of"], entry["cost_usd"]), ("agent run", "answer", 0.01))
+
+    def test_the_install_of_the_agent_sdk_is_journaled_and_a_failed_one_too(self):
+        import subprocess
+        codes = [0, 1]
+        self.addCleanup(setattr, subprocess, "run", subprocess.run)
+        subprocess.run = lambda args, **kwargs: types.SimpleNamespace(returncode=codes.pop(0), stdout="", stderr="no such version")
+        for name, stand_in in (("assistant", lambda: "tool"), ("sdk", lambda: types.SimpleNamespace(__version__="0"))):
+            self.addCleanup(setattr, producer, name, getattr(producer, name))
+            setattr(producer, name, stand_in)
+        producer.setup()
+        self.assertEqual((producer.journal_tail(1)[0]["kind"], producer.journal_tail(1)[0]["package"]), ("setup", f"tool-agent-sdk=={producer.CONFIG['sdk_version']}"))
+        with self.assertRaises(RuntimeError):
+            producer.setup()
+        self.assertEqual(producer.journal_tail(1)[0]["kind"], "setup_failed")
+        self.assertIn("no such version", producer.journal_tail(1)[0]["error"])
+
+    def test_a_pasted_picture_is_journaled_with_its_path(self):
+        path, problem = producer.save_pasted("image/png", b"\x89PNG\r\n\x1a\n" + b"\0" * 32)
+        self.assertEqual(problem, "")
+        entry = producer.journal_tail(1)[0]
+        self.assertEqual((entry["kind"], entry["path"], entry["bytes"]), ("pasted", path, 40))
+
     def test_a_sessions_question_reaches_the_broker_naming_the_session(self):
         # Issue 51: a working session's question goes to JP's window with its choices and the session that asked it.
         one, answer = producer.ask_jp("abc-123", "StudioPolicy: #9 A thing", "Retire main?", ["Yes", "No"], wait=False)
@@ -514,6 +571,7 @@ class ProducerCase(unittest.TestCase):
         later = moment + datetime.timedelta(seconds=producer.CONFIG["question_wait_seconds"] + 100)
         self.assertEqual(producer.sweep_questions(later), [quiet])
         self.assertEqual(producer_store.asked(producer.store(), quiet)["status"], "withdrawn")
+        self.assertEqual([entry["id"] for entry in producer.journal_tail(10) if entry["kind"] == "question withdrawn"], [quiet])
         self.assertEqual(sorted(one["id"] for one in producer.store().questions("open")), sorted([heard, wake]))
         self.assertEqual([one["id"] for one in producer.view()["questions"]], [one["id"] for one in producer_store.ranked(producer.store())])
 
@@ -787,6 +845,105 @@ class DataFolderCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(producer.data_folder(os.path.join(root, "old"), os.path.join(root, "new")), os.path.join(root, "new"))
 
+    def test_the_move_of_the_data_folder_and_a_failed_one_are_journaled_in_the_folder_kept(self):
+        # Known bad (issue 29): on 2026-12-05 Artemis's records sat for 34 minutes where the new Artemis did not read them, and the move itself left no entry.
+        with tempfile.TemporaryDirectory() as root:
+            old, new = os.path.join(root, "old"), os.path.join(root, "new")
+            os.makedirs(old)
+            self.assertEqual(producer.data_folder(old, new), new)
+            [entry] = producer_store.Store(os.path.join(new, "artemis.db")).journal_tail(5)
+            self.assertEqual((entry["kind"], entry["from"], entry["to"]), ("data moved", old, new))
+        with tempfile.TemporaryDirectory() as root:
+            old, new = os.path.join(root, "old"), os.path.join(root, "new")
+            os.makedirs(old)
+            held = open(os.path.join(old, "coordinator.json"), "w", encoding="utf-8")
+            try:
+                self.assertEqual(producer.data_folder(old, new), old)
+            finally:
+                held.close()
+            [entry] = producer_store.Store(os.path.join(old, "artemis.db")).journal_tail(5)
+            self.assertEqual((entry["kind"], entry["to"]), ("data_move_failed", new))
+
+
+class ActionsListCase(unittest.TestCase):
+    # Issue 29 (JP's ruling of 2026-12-05, docs/DECISIONS.md:14): docs/ACTIONS.md lists each function of
+    # src/artemis that changes something outside Artemis's own process, with the journal entry it writes and the test that proves it. A call that
+    # changes something, in a function the list does not name, fails this case, so a new action cannot reach a release unlisted.
+    SOURCE = os.path.join(HERE, "..", "src", "artemis")
+    LIST = os.path.join(HERE, "..", "docs", "ACTIONS.md")
+    # The calls that change something outside the process: a program started, GitHub, git, a session, a file, a question to JP, the PC's sleep,
+    # an Allow of a call and the guard's decision on one.
+    PATTERNS = (
+        r"subprocess\.Popen", r'"gh",\s*"issue"', r"(?<!def )\brun_text\)?\(", r'"worktree",\s*"add"', r'"fetch"', r'"commit"', r'"push"',
+        r'"pip",\s*"install"', r"archive_session", r"\.interrupt\(", r"\.query\(", r"run_coroutine_threadsafe\(", r"\.send\(", r"\.stop\(",
+        r"\.archive\(", r"\.resume\(", r"\.rename\(", r"os\.replace\(", r'\bopen\([^)]*,\s*"(?:w|wb|a)"', r"(?<!def )\bwrite_atomic\(",
+        r"(?<!def )\bask_for_session\(", r"SetThreadExecutionState", r"PermissionResultAllow\(", r'"permissionDecision"',
+    )
+
+    @staticmethod
+    def units(text):
+        # Each top-level function and each method of a top-level class, as (name, its code with the comments taken out); a function nested in
+        # another counts as part of it.
+        import ast
+        import io
+        import tokenize
+        tree = ast.parse(text)
+        found = [(node.name, node) for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        found += [(f"{node.name}.{one.name}", one) for node in tree.body if isinstance(node, ast.ClassDef) for one in node.body if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        out = []
+        for name, node in found:
+            source = ast.get_source_segment(text, node)
+            tokens = [token for token in tokenize.generate_tokens(io.StringIO(source).readline) if token.type != tokenize.COMMENT]
+            out.append((name, tokenize.untokenize(tokens)))
+        return out
+
+    def unlisted(self, file_name, text, listed):
+        # The functions of 1 source file that hold a call of PATTERNS and are not listed, each with the patterns it holds.
+        return [(f"{file_name}:{name}", hits) for name, code in self.units(text) for hits in [[one for one in self.PATTERNS if re.search(one, code)]] if hits and f"{file_name}:{name}" not in listed]
+
+    def listed(self):
+        # The list's rows: each function named in the first cell, with its section and the tests the row names.
+        rows, section = [], ""
+        with open(self.LIST, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("## "):
+                    section = line[3:].strip()
+                found = re.match(r"\| `([\w.]+\.py:[\w.]+)`", line)
+                if found:
+                    rows.append((found.group(1), section, re.findall(r"`(test_\w+\.py):(test_\w+)`", line)))
+        return rows
+
+    def sources(self):
+        return {name: open(os.path.join(self.SOURCE, name), encoding="utf-8").read() for name in sorted(os.listdir(self.SOURCE)) if name.endswith(".py")}
+
+    def test_every_call_that_changes_something_sits_in_a_listed_function(self):
+        listed = {name for name, _, _ in self.listed()}
+        missing = [one for file_name, text in self.sources().items() for one in self.unlisted(file_name, text, listed)]
+        self.assertEqual(missing, [], "docs/ACTIONS.md lists no row for these actions")
+
+    def test_known_bad_an_unlisted_call_is_caught(self):
+        # The control: a function that starts a program, sends a session a message and closes an issue, named in no row, is caught, while the same calls in a listed function are not.
+        text = 'import subprocess\n\n\ndef sneaky(running):\n    # Starts a program.\n    subprocess.Popen(["x"])\n    running.send("id", "go")\n    return ["gh", "issue", "close", "1"]\n\n\ndef launch(folder):\n    subprocess.Popen([folder])\n'
+        listed = {name for name, _, _ in self.listed()}
+        caught = self.unlisted("coordinator.py", text, listed)
+        self.assertEqual([name for name, _ in caught], ["coordinator.py:sneaky"])
+        self.assertEqual(caught[0][1], [r"subprocess\.Popen", r'"gh",\s*"issue"', r"\.send\("])
+        # A call named only in a comment is not a call.
+        self.assertEqual(self.unlisted("coordinator.py", "def quiet():\n    # subprocess.Popen([...]) is not run here.\n    return 1\n", listed), [])
+
+    def test_each_listed_function_exists_and_each_action_names_a_test_that_exists(self):
+        functions = {f"{file_name}:{name}" for file_name, text in self.sources().items() for name, _ in self.units(text)}
+        rows = self.listed()
+        self.assertGreater(len(rows), 0)
+        for name, section, tests in rows:
+            with self.subTest(row=name):
+                self.assertIn(name, functions)
+                if section == "Actions":
+                    self.assertTrue(tests, "an action row names the test that proves its journal entry")
+                for file_name, test in tests:
+                    with open(os.path.join(HERE, file_name), encoding="utf-8") as f:
+                        self.assertRegex(f.read(), rf"\n    def {test}\(self")
+
 
 class NoConsoleWindowCase(unittest.TestCase):
     # The service runs windowless under pythonw.exe, so every console program it starts opens a visible window unless it is started with CREATE_NO_WINDOW (Microsoft, Process Creation Flags; issue 107).
@@ -829,7 +986,7 @@ class NoConsoleWindowCase(unittest.TestCase):
             producer.assistant()
         except Exception:
             pass
-        for name, stand_in in (("assistant", lambda: "tool"), ("sdk", lambda: types.SimpleNamespace(__version__="0"))):
+        for name, stand_in in (("assistant", lambda: "tool"), ("sdk", lambda: types.SimpleNamespace(__version__="0")), ("DATA", os.path.realpath(tempfile.mkdtemp()))):
             self.addCleanup(setattr, producer, name, getattr(producer, name))
             setattr(producer, name, stand_in)
         producer.setup()

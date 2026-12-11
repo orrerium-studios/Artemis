@@ -86,15 +86,24 @@ def open_breach(slug, folder, title, breach, runner=None):
     path = os.path.join(work, f"breach-{threading.get_ident()}.md")
     producer.write_atomic(path, f"## Problem\n\nIn the session titled {title}, the call `{breach['call'][:500]}` breaks {breach['ref']}: \"{breach['quote']}\". {breach['why']}\n\n## Done when\n\n- The session's pull request undoes or corrects the call and closes this issue.\n")
     named = f"A step of {title.split(':', 1)[0]} breaks {breach['ref']}"
+    # The issue opened and claimed, or the reason it was not, is journaled before the session is told (issue 29).
     try:
         code, out = (runner or coordinator.run_text)(["py", "-3.13", "-I", jobs.open_steps_script(), "open", "--repo", slug, "--title", named, "--body-file", path, "--found-by", FINDER, "--claim"], cwd=folder)
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "issue_open_failed", "repo": slug, "title": named, "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
     finally:
         try:
             os.remove(path)
         except OSError:
             pass
     found = re.search(r"Opened: #(\d+)", out or "")
-    return int(found.group(1)) if found and not code else None
+    if not found or code:
+        producer.journal([{"at": producer.stamp(), "kind": "issue_open_failed", "repo": slug, "title": named, "error": f"open_steps.py open exited {code}: {(out or '')[-300:]}"}])
+        return None
+    number = int(found.group(1))
+    producer.journal([{"at": producer.stamp(), "kind": "issue opened", "repo": slug, "issue": number, "title": named, "by": "open_steps.py open --claim", "folder": folder}])
+    return number
 
 
 def check(session, running, run=None, opener=None):

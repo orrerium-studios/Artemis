@@ -37,13 +37,16 @@ POLL = os.path.join(NEW_DATA, "poll.json")
 
 def data_folder(old=None, new=None):
     # Moves the old data folder to the new place when only the old one exists, and keeps using the old one while a running program holds a file in it.
+    # The move, or the reason it failed, is journaled in the folder kept, the store that holds the journal from then on (issue 29).
     old, new = old or OLD_DATA, new or NEW_DATA
     if os.path.isdir(old) and not os.path.exists(new):
         try:
             os.makedirs(os.path.dirname(new), exist_ok=True)
             os.replace(old, new)
-        except OSError:
+        except OSError as error:
+            producer_store.Store(os.path.join(old, "artemis.db")).journal([{"at": stamp(), "kind": "data_move_failed", "from": old, "to": new, "error": f"{type(error).__name__}: {error}"[:500]}])
             return old
+        producer_store.Store(os.path.join(new, "artemis.db")).journal([{"at": stamp(), "kind": "data moved", "from": old, "to": new}])
     return new
 
 
@@ -215,10 +218,13 @@ def sdk():
 
 def setup():
     # Installs the Agent SDK at the version this program was tested with, into the Python that runs it.
+    # The install, or the reason it failed, is journaled (issue 29).
     package = f"{assistant()}-agent-sdk=={CONFIG['sdk_version']}"
     done = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", package], capture_output=True, text=True, creationflags=NO_WINDOW)
     if done.returncode:
+        journal([{"at": stamp(), "kind": "setup_failed", "package": package, "error": f"pip exited {done.returncode}: {(done.stderr or done.stdout)[-300:]}"}])
         raise RuntimeError(f"the Agent SDK did not install: {(done.stderr or done.stdout)[-300:]}")
+    journal([{"at": stamp(), "kind": "setup", "package": package}])
     return f"Agent SDK {sdk().__version__} is installed."
 
 
@@ -323,12 +329,14 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     write_atomic(os.path.join(folder, "prompt.md"), prompt)
     record = {"id": run_id, "at": stamp(started), "kind": kind, "resumed": resume}
     marks = TRACE.set(os.path.join(folder, "messages.jsonl")), STREAM.set(heard), APPROVE.set(kind in APPROVING)
+    # Each run of the model, whatever its kind, is journaled with its record's id, and so is a run that fails (issue 29); every tool call in it is journaled by the tool guard.
     try:
         answer = runner(prompt, resume=resume) if resume else runner(prompt)
     except Exception as error:
         record.update(seconds=round((now() - started).total_seconds(), 1), error=f"{type(error).__name__}: {error}"[:500])
         write_atomic(os.path.join(folder, "run.json"), json.dumps(record, indent=1, default=str))
         store().add_run(record)
+        journal([{"at": stamp(), "kind": "agent_run_failed", "run": run_id, "of": kind, "error": record["error"]}])
         raise
     finally:
         TRACE.reset(marks[0])
@@ -338,6 +346,7 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     write_atomic(os.path.join(folder, "answer.md"), answer.get("text") or "")
     write_atomic(os.path.join(folder, "run.json"), json.dumps(record, indent=1, default=str))
     store().add_run(record)
+    journal([{"at": stamp(), "kind": "agent run", "run": run_id, "of": kind, "cost_usd": answer.get("cost_usd"), "seconds": record["seconds"]}])
     return {**answer, "run": run_id}
 
 
@@ -906,6 +915,9 @@ def look_over(looked, moment=None):
         write_atomic(POLL, json.dumps({"polled": stamp(moment), "recorded": stamp()}) + "\n")
     except OSError as error:  # A poll record that cannot be written must not stop the service.
         journal([{"at": stamp(), "kind": "poll_record_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+        return moment
+    # The poll record changes what StudioPolicy's guard decides, so each write is journaled (issue 29).
+    journal([{"at": stamp(), "kind": "poll", "polled": stamp(moment)}])
     return moment
 
 

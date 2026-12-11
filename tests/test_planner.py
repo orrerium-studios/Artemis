@@ -91,6 +91,18 @@ class PlanCase(Case):
         with self.assertRaises(RuntimeError):
             planner.open_gap(self.repo, "orrerium-studios/Beam", gap, lambda words, cwd=None: (1, "Not opened: refused"))
 
+    def test_each_issue_a_gap_opens_is_journaled_and_a_failure_too(self):
+        # Issue 29: an issue the night's planning opened was journaled only in the plan entry written after its whole project, so a pass that ended early left it unrecorded.
+        gap = planner.gaps(ANSWER)[0]
+        planner.open_gap(self.repo, "orrerium-studios/Beam", gap, lambda words, cwd=None: (0, "Opened: #77 https://github.com/x/y/issues/77"))
+        opened = producer.journal_tail(1)[0]
+        self.assertEqual((opened["kind"], opened["repo"], opened["issue"], opened["gap"]), ("issue opened", "orrerium-studios/Beam", 77, "defect"))
+        with self.assertRaises(RuntimeError):
+            planner.open_gap(self.repo, "orrerium-studios/Beam", gap, lambda words, cwd=None: (1, "Not opened: refused"))
+        failed = producer.journal_tail(1)[0]
+        self.assertEqual((failed["kind"], failed["title"]), ("issue_open_failed", gap["title"]))
+        self.assertIn("Not opened: refused", failed["error"])
+
 
 class NightCase(Case):
     def test_planning_is_due_once_a_night_from_the_nightly_hour(self):

@@ -138,7 +138,9 @@ def queue_change(slug, title, body, runner=None):
     number = coordinator.open_issue(slug, title, body)
     code, out = (runner or coordinator.run_text)(["py", "-3.13", "-I", jobs.open_steps_script(), "decide", "--repo", slug, "--issue", str(number), "--as", "do"])
     if code:
+        producer.journal([{"at": producer.stamp(), "kind": "decide_failed", "repo": slug, "issue": number, "error": out[-300:]}])
         raise RuntimeError(f"#{number} of {slug} is opened, and open_steps.py decide exited {code}: {out[-300:]}")
+    producer.journal([{"at": producer.stamp(), "kind": "decided", "repo": slug, "issue": number, "as": "do"}])
     return number
 
 
