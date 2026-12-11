@@ -15,7 +15,7 @@ import urllib.request
 # Runs Artemis's working sessions (issue 69) against a stand-in for the Agent SDK, so no test starts a model: the stand-in client asks the permission callback as the SDK does, and the test answers in the broker as JP does in the window.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import producer, producer_store, sessions
+from artemis import producer, producer_store, screen, sessions
 
 
 class Allow:
@@ -89,6 +89,10 @@ class Base(unittest.TestCase):
         # No case asks GitHub whether an issue is closed: each issue is open unless a case closes it.
         self.addCleanup(setattr, sessions, "issue_closed", sessions.issue_closed)
         sessions.issue_closed = lambda slug, number: False
+        # The screen (issue 153) runs no model and reads no real repository here: nothing decides a question unless a case says so.
+        self.addCleanup(setattr, screen, "settle", screen.settle)
+        screen.settle = lambda question, choices, repos=None, run=None: self.decides.get(question) or screen.unsettled("no ruling or standard decides it here", ["ITIL 4"])
+        self.decides = {}
 
     def start(self, requests, prompt="Work on issue 7."):
         def factory(session):
@@ -125,7 +129,7 @@ class SessionsCase(Base):
         self.assertLess(seconds, 1.0)
         self.assertEqual(found["question"], "Artemis: #7 A session asks to run git push:\ngit push -u origin sessions-7")
         self.assertEqual(json.loads(found["choices"]) if isinstance(found["choices"], str) else found["choices"], ["Allow", "Deny"])
-        self.assertEqual(found["why"], "From the session Artemis: #7 A session")
+        self.assertEqual(found["why"].splitlines()[0], "From the session Artemis: #7 A session")
         self.assertEqual(running.live[one].state, "waiting on JP")
         producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
         self.settled(running, one)
@@ -414,21 +418,42 @@ class ResumeFolderCase(Base):
 
 class RulingCase(Base):
     def test_known_bad_a_question_a_ruling_answers_never_reaches_jp(self):
-        # Known bad: on 2026-12-10 every question of a session reached JP, those his rulings answer included (T4; issue 71).
-        from artemis import knowledge
-        self.addCleanup(setattr, knowledge, "answer_from_rulings", knowledge.answer_from_rulings)
-        knowledge.answer_from_rulings = lambda question, choices: {"answer": "Yes", "ref": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it"} if question == "Ship it?" else None
+        # Known bad: on 2026-12-10 every question of a session reached JP, those his rulings answer included (T4; issues 71 and 153).
+        self.decides["Ship it?"] = {"settled": True, "kind": "ruling", "answer": "Yes", "source": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it", "reason": "Releases ship on passing checks."}
         running, one = self.start([("AskUserQuestion", {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}, {"question": "Which color?", "options": [{"label": "Red"}]}]}, "")])
         found, _ = self.open_question()
         self.assertEqual(found["question"], "Which color?")
+        self.assertIn("Standards checked: ITIL 4.", found["why"])
         producer_store.answer(producer.store(), found["id"], "Red", producer.stamp())
         self.settled(running, one)
         answers = self.clients[0].results[0].updated_input["answers"]
-        self.assertTrue(answers["Ship it?"].startswith("Yes (answered by Artemis from Beam docs/DECISIONS.md:5"))
+        self.assertTrue(answers["Ship it?"].startswith('Yes (answered by Artemis from the ruling Beam docs/DECISIONS.md:5 ("No approval per release'))
         self.assertEqual(answers["Which color?"], f"Red\n\n(Artemis: {producer_store.FILE_RULING})")
-        self.assertEqual(len(producer.store().questions()), 1)
-        # The answer Artemis gave from the ruling is journaled with the ruling it quotes (issue 29).
-        self.assertEqual([(entry["question"], entry["ref"]) for entry in producer.journal_tail(20) if entry["kind"] == "answered from ruling"], [("Ship it?", "Beam docs/DECISIONS.md:5")])
+        # Artemis's answer is kept in the broker, closed and naming its ruling, and was never open to JP.
+        settled = [one for one in producer.store().questions() if one["question"] == "Ship it?"]
+        self.assertEqual([(one["status"], one["source"]) for one in settled], [("answered", "Beam docs/DECISIONS.md:5")])
+        # The answer Artemis gave is journaled with the ruling it quotes (issue 29), and JP reads it as 1 line in his conversation.
+        self.assertEqual([(entry["question"], entry["source"]) for entry in producer.journal_tail(30) if entry["kind"] == "answered by Artemis"], [("Ship it?", "Beam docs/DECISIONS.md:5")])
+        self.assertIn("overturn", producer.load(producer.chat_key(), {})["turns"][0]["a"])
+
+    def test_known_bad_a_permission_request_a_standard_decides_is_allowed_or_denied_by_artemis(self):
+        # Known bad: before issue 153 every permission request of a session reached JP, those a standard decides included.
+        asked = "Artemis: #7 A session asks to run git push:\ngit push -u origin sessions-7"
+        refused = "Artemis: #7 A session asks to run git push --force:\ngit push --force origin working"
+        self.decides[asked] = {"settled": True, "kind": "standard", "answer": "Allow", "source": "GitHub Flow, push the branch and open a pull request", "quote": "", "reason": "A feature branch is pushed for its pull request."}
+        self.decides[refused] = {"settled": True, "kind": "standard", "answer": "Deny", "source": "Git, never rewrite published history", "quote": "", "reason": "A force push rewrites the shared branch."}
+        running, one = self.start([("Bash", {"command": "git push -u origin sessions-7"}, "run git push"), ("Bash", {"command": "git push --force origin working"}, "run git push --force")])
+        self.settled(running, one)
+        allowed, denied = self.clients[0].results
+        self.assertIsInstance(allowed, Allow)
+        self.assertIsInstance(denied, Deny)
+        self.assertTrue(denied.message.startswith("Artemis denied this: Deny (answered by Artemis from the standard Git, never rewrite published history"))
+        self.assertEqual([(entry["allowed"], entry["by"]) for entry in producer.journal_tail(30) if entry["kind"] == "session permission"], [(True, "Artemis"), (False, "Artemis")])
+        self.assertEqual(producer.store().questions("open"), [])
+        # The control: a request nothing decides still waits for JP.
+        running, other = self.start([("Bash", {"command": "rm -r build"}, "run rm")])
+        found, _ = self.open_question()
+        self.assertEqual(found["question"], "Artemis: #7 A session asks to run rm:\nrm -r build")
 
 
 class ManageCase(Base):
