@@ -14,7 +14,9 @@ import sys
 
 CONFIG = json.loads((pathlib.Path(__file__).resolve().parent / "open_steps.json").read_text(encoding="utf-8"))
 OWNER = CONFIG["owner_login"].lower()
-SESSION = CONFIG["session_login"].lower()
+# The label a claim puts on each issue of its group: GitHub does not let an App's bot be an assignee (JP, 2026-12-05, studio-policy docs/DECISIONS.md; C28).
+PROGRESS = CONFIG["progress_label"]
+PROGRESS_COLOR = "fbca04"
 LIMIT = CONFIG["in_progress_limit"]
 DEFECT = CONFIG["defect_label"].lower()
 # A milestone title that marks a group, with the group's lowest issue number in it.
@@ -53,6 +55,10 @@ def logins(issue):
     return {assignee["login"].lower() for assignee in issue["assignees"]}
 
 
+def in_progress(issue):
+    return PROGRESS.lower() in {label["name"].lower() for label in issue.get("labels") or []}
+
+
 def is_defect(issue):
     return DEFECT in {label["name"].lower() for label in issue.get("labels") or []}
 
@@ -60,8 +66,8 @@ def is_defect(issue):
 def split(issues):
     # Splits open issues into the owner's, the ones in progress and the ones waiting, the waiting defects ahead of the waiting new work.
     owner = [issue for issue in issues if OWNER in logins(issue)]
-    progress = [issue for issue in issues if OWNER not in logins(issue) and SESSION in logins(issue)]
-    waiting = [issue for issue in issues if OWNER not in logins(issue) and SESSION not in logins(issue)]
+    progress = [issue for issue in issues if OWNER not in logins(issue) and in_progress(issue)]
+    waiting = [issue for issue in issues if OWNER not in logins(issue) and not in_progress(issue)]
     return owner, progress, sorted(waiting, key=lambda issue: (not is_defect(issue), issue["number"]))
 
 
@@ -109,9 +115,9 @@ def next_group(issues, blockers=lambda number: []):
 
 
 def claimed_at(repo, number):
-    # When the issue was last assigned to the session account, as GitHub's event time.
+    # When the in progress label was last put on the issue, as GitHub's event time.
     pages = json.loads(gh(["api", f"repos/{repo}/issues/{number}/events?per_page=100", "--paginate", "--slurp"]))
-    times = [event["created_at"] for page in pages for event in page if event.get("event") == "assigned" and ((event.get("assignee") or {}).get("login") or "").lower() == SESSION]
+    times = [event["created_at"] for page in pages for event in page if event.get("event") == "labeled" and ((event.get("label") or {}).get("name") or "").lower() == PROGRESS.lower()]
     return max(times) if times else ""
 
 
@@ -132,12 +138,12 @@ def mark_group(repo, number):
 
 
 def give_back(repo, issue):
-    # Takes the session account's assignment and the group milestone off the issue.
-    gh(["issue", "edit", str(issue["number"]), "--repo", repo, "--remove-assignee", CONFIG["session_login"]] + (["--remove-milestone"] if group_milestone(issue) else []))
+    # Takes the in progress label and the group milestone off the issue.
+    gh(["issue", "edit", str(issue["number"]), "--repo", repo, "--remove-label", PROGRESS] + (["--remove-milestone"] if group_milestone(issue) else []))
 
 
 def trim(repo, issues=None):
-    # Takes the session account's assignment back from every group in progress beyond the limit, keeping the groups claimed first.
+    # Takes the in progress label back from every group in progress beyond the limit, keeping the groups claimed first.
     _, progress, _ = split(open_issues(repo) if issues is None else issues)
     taken = claimed_groups(progress)
     if len(taken) <= LIMIT:
@@ -223,6 +229,13 @@ def started_here(repo):
     return ""
 
 
+def ensure_label(repo):
+    # Makes the in progress label when the repository lacks it, so the claim that adds it finds it.
+    present = {label["name"].lower() for label in json.loads(gh(["label", "list", "--repo", repo, "--limit", "1000", "--json", "name"]))}
+    if PROGRESS.lower() not in present:
+        gh(["label", "create", PROGRESS, "--repo", repo, "--color", PROGRESS_COLOR])
+
+
 def claim(repo, wanted):
     wanted = sorted(set(wanted))
     not_started = started_here(repo)
@@ -249,12 +262,13 @@ def claim(repo, wanted):
         return 1
     group = [issue for issue in issues if issue["number"] in wanted]
     marked = ["--milestone", mark_group(repo, wanted[0])] if len(wanted) > 1 else []
+    ensure_label(repo)
     try:
-        gh(["issue", "edit", *[str(number) for number in wanted], "--repo", repo, "--add-assignee", CONFIG["session_login"]] + marked)
+        gh(["issue", "edit", *[str(number) for number in wanted], "--repo", repo, "--add-label", PROGRESS] + marked)
     except GitHubError:
         # A claim that GitHub took only part of is given back whole before the failure is reported.
         for issue in open_issues(repo):
-            if issue["number"] in wanted and (SESSION in logins(issue) or group_milestone(issue)):
+            if issue["number"] in wanted and (in_progress(issue) or group_milestone(issue)):
                 give_back(repo, issue)
         close_finished(repo)
         raise
@@ -275,14 +289,15 @@ def join(repo, group, added):
     milestone = next((group_milestone(issue) for issue in group if group_milestone(issue)), None)
     title = milestone["title"] if milestone else mark_group(repo, min(issue["number"] for issue in group + added))
     unmarked = [] if milestone else [issue["number"] for issue in group]
+    ensure_label(repo)
     try:
-        gh(["issue", "edit", *[str(issue["number"]) for issue in added], "--repo", repo, "--add-assignee", CONFIG["session_login"], "--milestone", title])
+        gh(["issue", "edit", *[str(issue["number"]) for issue in added], "--repo", repo, "--add-label", PROGRESS, "--milestone", title])
         if unmarked:
             gh(["issue", "edit", *[str(number) for number in unmarked], "--repo", repo, "--milestone", title])
     except GitHubError:
         # An addition that GitHub took only part of is given back before the failure is reported; the group keeps its own issues.
         for issue in open_issues(repo):
-            if issue["number"] in {entry["number"] for entry in added} and (SESSION in logins(issue) or group_milestone(issue)):
+            if issue["number"] in {entry["number"] for entry in added} and (in_progress(issue) or group_milestone(issue)):
                 give_back(repo, issue)
             elif issue["number"] in unmarked and group_milestone(issue):
                 gh(["issue", "edit", str(issue["number"]), "--repo", repo, "--remove-milestone"])
@@ -329,7 +344,7 @@ def check_owner(repo, issues):
 def enforce(repo):
     issues = open_issues(repo)
     over, kept = trim(repo, issues)
-    print(f"Over the limit, assignment taken back: {numbers(over)}; kept: {numbers(kept)}." if over else f"Within the limit: {len(claimed_groups(kept))} in progress.")
+    print(f"Over the limit, claim taken back: {numbers(over)}; kept: {numbers(kept)}." if over else f"Within the limit: {len(claimed_groups(kept))} in progress.")
     closed = close_finished(repo)
     if closed:
         print(f"Closed, with no open issue left: {', '.join(closed)}.")

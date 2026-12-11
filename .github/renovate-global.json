@@ -4,5 +4,5 @@
  "requireConfig": "optional",
  "enabledManagers": ["copier"],
  "baseBranchPatterns": ["working"],
- "gitAuthor": "wren626 <356040702+wren626@users.noreply.github.com>"
+ "gitAuthor": "the-tellurion[bot] <365352596+the-tellurion[bot]@users.noreply.github.com>"
 }

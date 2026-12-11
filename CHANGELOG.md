@@ -69,4 +69,4 @@ All notable changes to Artemis are recorded here. The format follows Keep a Chan
 
 ### Added
 
-- 2026-12-04: Project started from `project-template`.
+- 2026-12-04: Project started from `ProjectTemplate`.

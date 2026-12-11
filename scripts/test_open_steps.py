@@ -20,7 +20,8 @@ CONFIG = json.loads((HERE / "open_steps.json").read_text(encoding="utf-8"))
 
 RESULTS = []
 OWNER = CONFIG["owner_login"]
-SESSION = CONFIG["session_login"]
+# The in progress label a claim puts on an issue; the stand-in issues below take it in the place of an assignee.
+SESSION = CONFIG["progress_label"]
 DEFECT = CONFIG["defect_label"]
 REPO = "owner/project"
 LIST_CALL = ["issue", "list", "--repo", REPO, "--state", "open", "--limit", "1000", "--json", "number,title,assignees,labels,milestone"]
@@ -63,16 +64,28 @@ elif args[:2] == ["issue", "edit"]:
             state["clock"] += 1
             issue["assignees"].append(flag("--add-assignee"))
             issue["events"].append(event(flag("--add-assignee"), state["clock"]))
+        if "--add-label" in args:
+            state["clock"] += 1
+            for name in flag("--add-label").split(","):
+                issue["labels"].append(name)
+                issue["events"].append({"event": "labeled", "label": {"name": name}, "created_at": "2026-01-01T00:00:%02dZ" % state["clock"]})
+        if "--remove-label" in args:
+            for name in flag("--remove-label").split(","):
+                issue["labels"].remove(name)
         if "--milestone" in args:
             issue["milestone"] = flag("--milestone")
         if "--remove-assignee" in args:
             issue["assignees"].remove(flag("--remove-assignee"))
         if "--remove-milestone" in args:
             issue["milestone"] = None
-    if "--add-assignee" in args and state.get("race"):
+    if "--add-label" in args and state.get("race"):
         other = by_number[state.pop("race")]
-        other["assignees"].append(flag("--add-assignee"))
-        other["events"].append(event(flag("--add-assignee"), 0))
+        other["labels"].append(flag("--add-label"))
+        other["events"].append({"event": "labeled", "label": {"name": flag("--add-label")}, "created_at": "2026-01-01T00:00:00Z"})
+elif args[:2] == ["label", "list"]:
+    print(json.dumps([{"name": name} for name in state["labels"]]))
+elif args[:2] == ["label", "create"]:
+    state["labels"].append(args[2])
 elif args[:2] == ["issue", "view"]:
     print(json.dumps({"body": by_number[int(args[2])].get("body", "")}))
 elif args[:2] == ["issue", "comment"]:
@@ -154,12 +167,16 @@ def case(label, ok, detail=""):
 
 
 def assigned(login, second):
+    # The event of a claim when the login is the in progress label, otherwise of an assignment.
+    if login == SESSION:
+        return {"event": "labeled", "label": {"name": SESSION}, "created_at": f"2026-01-01T00:00:{second:02d}Z"}
     return {"event": "assigned", "assignee": {"login": login}, "created_at": f"2026-01-01T00:00:{second:02d}Z"}
 
 
 def issue(number, *assignees, is_open=True, events=None, labels=(), milestone=None, blocked_by=()):
-    # An issue of the stand-in, assigned at the second its number names unless events are given.
-    return {"number": number, "title": f"Step {number}", "open": is_open, "assignees": list(assignees), "events": [assigned(login, number) for login in assignees] if events is None else events, "comments": [], "labels": list(labels), "milestone": milestone, "blocked_by": list(blocked_by)}
+    # An issue of the stand-in, assigned or claimed at the second its number names unless events are given; SESSION among the assignees is the in progress label.
+    claimed = [SESSION] if SESSION in assignees else []
+    return {"number": number, "title": f"Step {number}", "open": is_open, "assignees": [login for login in assignees if login != SESSION], "events": [assigned(login, number) for login in assignees] if events is None else events, "comments": [], "labels": list(labels) + claimed, "milestone": milestone, "blocked_by": list(blocked_by)}
 
 
 def blocker(repo, number, state="open"):
@@ -172,7 +189,7 @@ def mark(number, title, state="open"):
 
 
 def main():
-    case("the settings name 2 different accounts, a limit of 1 in progress, the defect label and a group milestone title that holds the issue number", OWNER.lower() != SESSION.lower() and CONFIG["in_progress_limit"] == 1 and DEFECT == "bug" and "{number}" in CONFIG["group_milestone"] and CONFIG["due_label_prefix"] == "due ", str(CONFIG))
+    case("the settings name the owner's account, the in progress label, a limit of 1 in progress, the defect label and a group milestone title that holds the issue number", OWNER == "kindaginga" and SESSION == "in progress" and CONFIG["in_progress_limit"] == 1 and DEFECT == "bug" and "{number}" in CONFIG["group_milestone"] and CONFIG["due_label_prefix"] == "due ", str(CONFIG))
 
     with run_folder(RUNS) as folder:
         fake, empty, state_file = folder / "bin", folder / "empty", folder / "state.json"
@@ -195,15 +212,16 @@ def main():
             (fake / "gh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake / "fake_gh.py"}" "$@"\n', encoding="utf-8")
             (fake / "gh").chmod((fake / "gh").stat().st_mode | stat.S_IEXEC)
 
-        def run(issues, *args, path=None, milestones=(), cwd=None, **extra):
+        def run(issues, *args, path=None, milestones=(), cwd=None, labels=(SESSION,), **extra):
             # Runs the program as a session does and returns its result with the stand-in's state afterwards.
-            state_file.write_text(json.dumps({"issues": list(issues), "milestones": list(milestones), "calls": [], "clock": 30, **extra}), encoding="utf-8")
+            state_file.write_text(json.dumps({"issues": list(issues), "milestones": list(milestones), "labels": list(labels), "calls": [], "clock": 30, **extra}), encoding="utf-8")
             env = dict(os.environ, FAKE_GH_STATE=str(state_file), PATH=str(fake) + os.pathsep + os.environ["PATH"] if path is None else path)
             done = subprocess.run([sys.executable, str(HERE / "open_steps.py"), *args, "--repo", REPO], capture_output=True, text=True, encoding="utf-8", env=env, cwd=str(cwd or started))
             return done, json.loads(state_file.read_text(encoding="utf-8"))
 
         def holders(state):
-            return {entry["number"]: entry["assignees"] for entry in state["issues"]}
+            # Each issue's assignees, with SESSION last when it carries the in progress label.
+            return {entry["number"]: entry["assignees"] + ([SESSION] if SESSION in entry["labels"] else []) for entry in state["issues"]}
 
         def marked(state):
             return {entry["number"]: entry["milestone"] for entry in state["issues"]}
@@ -221,7 +239,7 @@ def main():
 
         done, state = run([issue(1, OWNER), issue(2, SESSION), issue(3), issue(4, labels=[DEFECT]), issue(9, is_open=False)], "list")
         case("list prints the owner's issues, the ones in progress with their group count, the waiting defects and the waiting new work, and reads GitHub with 1 call of the GitHub CLI", done.returncode == 0 and done.stdout.splitlines() == [f"For {OWNER}: 1", "  #1 Step 1", "In progress: 1 issue in 1 group", "  #2 Step 2", "Waiting defects: 1", "  #4 Step 4", "Waiting new work: 1", "  #3 Step 3"] and state["calls"] == [LIST_CALL], done.stdout + done.stderr + str(state["calls"]))
-        done, state = run([issue(1, OWNER.upper()), issue(2, SESSION.upper()), issue(4, OWNER, SESSION), issue(5, "someone")], "list")
+        done, state = run([issue(1, OWNER.upper()), issue(2, labels=[SESSION.upper()]), issue(4, OWNER, SESSION), issue(5, "someone")], "list")
         case("list counts an issue as the owner's when both accounts hold it, whatever the letter case of the account, and an issue of any other account as waiting", done.stdout.splitlines() == [f"For {OWNER}: 2", "  #1 Step 1", "  #4 Step 4", "In progress: 1 issue in 1 group", "  #2 Step 2", "Waiting defects: 0", "Waiting new work: 1", "  #5 Step 5"], done.stdout + done.stderr)
         due = {stage: f"{CONFIG['due_label_prefix']}{stage}: {name}" for stage, name in ((1, "whole-game sheet"), (2, "slice"), (3, "store page"), (6, "after release"))}
         done, state = run([issue(1, OWNER, labels=[due[3]]), issue(2, OWNER, labels=[due[2]]), issue(3, OWNER, labels=["enhancement", due[2]]), issue(4, OWNER, labels=[due[6]]), issue(5, OWNER, labels=[due[3]]), issue(7, OWNER, labels=[due[1]], is_open=False), issue(8, labels=[due[1]])], "list")
@@ -256,9 +274,9 @@ def main():
         case("next names none when no issue waits", done.stdout.strip() == "next: none (no issue is waiting)", done.stdout + done.stderr)
 
         done, state = run([issue(1, OWNER), issue(3), issue(5)], "claim", "--issue", "3")
-        case("a waiting issue is claimed when none is in progress: it is assigned to the session account, with no milestone", done.returncode == 0 and holders(state) == {1: [OWNER], 3: [SESSION], 5: []} and writes(state) == [["issue", "edit", "3", "--repo", REPO, "--add-assignee", SESSION]] and "Claimed: #3 of owner/project is in progress." in done.stdout, done.stdout + done.stderr + str(state["calls"]))
+        case("a waiting issue is claimed when none is in progress: it gets the in progress label, with no milestone", done.returncode == 0 and holders(state) == {1: [OWNER], 3: [SESSION], 5: []} and writes(state) == [["issue", "edit", "3", "--repo", REPO, "--add-label", SESSION]] and "Claimed: #3 of owner/project is in progress." in done.stdout, done.stdout + done.stderr + str(state["calls"]))
         done, state = run([issue(1, OWNER), issue(3), issue(5, labels=[DEFECT]), issue(8), issue(9)], "claim", "--issue", "8", "3", "5", "3")
-        case("a group is claimed with 1 call that assigns each of its issues under 1 milestone named after its lowest number", done.returncode == 0 and holders(state) == {1: [OWNER], 3: [SESSION], 5: [SESSION], 8: [SESSION], 9: []} and marked(state) == {1: None, 3: group_of_3, 5: group_of_3, 8: group_of_3, 9: None} and edits(state) == [["issue", "edit", "3", "5", "8", "--repo", REPO, "--add-assignee", SESSION, "--milestone", group_of_3]] and [entry["title"] for entry in state["milestones"]] == [group_of_3] and "Claimed: #3, #5, #8 of owner/project are 1 group in progress." in done.stdout, done.stdout + done.stderr + str(state["calls"]))
+        case("a group is claimed with 1 call that labels each of its issues in progress under 1 milestone named after its lowest number", done.returncode == 0 and holders(state) == {1: [OWNER], 3: [SESSION], 5: [SESSION], 8: [SESSION], 9: []} and marked(state) == {1: None, 3: group_of_3, 5: group_of_3, 8: group_of_3, 9: None} and edits(state) == [["issue", "edit", "3", "5", "8", "--repo", REPO, "--add-label", SESSION, "--milestone", group_of_3]] and [entry["title"] for entry in state["milestones"]] == [group_of_3] and "Claimed: #3, #5, #8 of owner/project are 1 group in progress." in done.stdout, done.stdout + done.stderr + str(state["calls"]))
         done, state = run([issue(3), issue(5)], "claim", "--issue", "3", "5", milestones=[mark(100, group_of_3, "closed")])
         case("a group whose milestone exists closed opens it again and makes no second one", done.returncode == 0 and state["milestones"] == [mark(100, group_of_3)] and marked(state) == {3: group_of_3, 5: group_of_3}, done.stdout + done.stderr + str(state["milestones"]))
         done, state = run([issue(2, SESSION), issue(3), issue(5)], "claim", "--issue", "3", "5")
@@ -270,13 +288,13 @@ def main():
         done, state = run([issue(2, SESSION)], "claim", "--issue", "2")
         case("a claim of the issue already in progress is refused", done.returncode == 1 and "already in progress" in done.stdout and writes(state) == [], done.stdout + done.stderr)
         done, state = run([issue(3), issue(5)], "claim", "--issue", "3", race=5)
-        case("a claim that another session's claim beat gives its assignment back and is refused", done.returncode == 1 and holders(state) == {3: [], 5: [SESSION]} and "#5 was taken first" in done.stdout and len(state["issues"][0]["comments"]) == 1 and "#5" in state["issues"][0]["comments"][0], done.stdout + done.stderr + str(holders(state)))
+        case("a claim that another session's claim beat gives its in progress label back and is refused", done.returncode == 1 and holders(state) == {3: [], 5: [SESSION]} and "#5 was taken first" in done.stdout and len(state["issues"][0]["comments"]) == 1 and "#5" in state["issues"][0]["comments"][0], done.stdout + done.stderr + str(holders(state)))
         done, state = run([issue(3), issue(5), issue(8)], "claim", "--issue", "3", "5", race=8)
-        case("a group claim that another session's claim beat gives every assignment and its milestone back, closes the milestone and is refused", done.returncode == 1 and holders(state) == {3: [], 5: [], 8: [SESSION]} and marked(state) == {3: None, 5: None, 8: None} and state["milestones"] == [mark(100, group_of_3, "closed")] and "#8 was taken first" in done.stdout, done.stdout + done.stderr + str(holders(state)) + str(state["milestones"]))
+        case("a group claim that another session's claim beat gives every in progress label and its milestone back, closes the milestone and is refused", done.returncode == 1 and holders(state) == {3: [], 5: [], 8: [SESSION]} and marked(state) == {3: None, 5: None, 8: None} and state["milestones"] == [mark(100, group_of_3, "closed")] and "#8 was taken first" in done.stdout, done.stdout + done.stderr + str(holders(state)) + str(state["milestones"]))
         done, state = run([issue(3), issue(5)], "claim", "--issue", "3", "5", fail_on=5)
         case("a group claim that GitHub took only part of is given back whole, and no claim is reported", done.returncode != 0 and "Not read" in done.stderr and "Claimed" not in done.stdout and holders(state) == {3: [], 5: []} and marked(state) == {3: None, 5: None} and state["milestones"] == [mark(100, group_of_3, "closed")], done.stdout + done.stderr + str(holders(state)) + str(state["milestones"]))
         done, state = run([issue(2, SESSION, milestone=group_of_2), issue(3, SESSION, milestone=group_of_2), issue(10, labels=[DEFECT]), issue(11)], "claim", "--issue", "2", "3", "10", milestones=[mark(100, group_of_2)])
-        case("a claim that names the group in progress with a waiting issue adds that issue to the group under its milestone with 1 call", done.returncode == 0 and holders(state) == {2: [SESSION], 3: [SESSION], 10: [SESSION], 11: []} and marked(state) == {2: group_of_2, 3: group_of_2, 10: group_of_2, 11: None} and writes(state) == [["issue", "edit", "10", "--repo", REPO, "--add-assignee", SESSION, "--milestone", group_of_2]] and "Claimed: #10 of owner/project joined the group in progress, now #2, #3, #10." in done.stdout, done.stdout + done.stderr + str(state["calls"]))
+        case("a claim that names the group in progress with a waiting issue adds that issue to the group under its milestone with 1 call", done.returncode == 0 and holders(state) == {2: [SESSION], 3: [SESSION], 10: [SESSION], 11: []} and marked(state) == {2: group_of_2, 3: group_of_2, 10: group_of_2, 11: None} and writes(state) == [["issue", "edit", "10", "--repo", REPO, "--add-label", SESSION, "--milestone", group_of_2]] and "Claimed: #10 of owner/project joined the group in progress, now #2, #3, #10." in done.stdout, done.stdout + done.stderr + str(state["calls"]))
         done, state = run([issue(2, SESSION, milestone=group_of_2), issue(3, SESSION, milestone=group_of_2), issue(10), issue(11)], "claim", "--issue", "3", "10", "11", milestones=[mark(100, group_of_2)])
         case("1 issue of the group in progress is enough to add 2 waiting issues to it", done.returncode == 0 and holders(state) == {2: [SESSION], 3: [SESSION], 10: [SESSION], 11: [SESSION]} and marked(state) == {2: group_of_2, 3: group_of_2, 10: group_of_2, 11: group_of_2} and [entry["title"] for entry in state["milestones"]] == [group_of_2], done.stdout + done.stderr + str(state["calls"]))
         done, state = run([issue(5, SESSION), issue(8)], "claim", "--issue", "5", "8")
@@ -293,11 +311,11 @@ def main():
         done, state = run([issue(2, SESSION, milestone=group_of_2), issue(3, SESSION, milestone=group_of_2), issue(4, SESSION, milestone=group_of_2), issue(7)], "enforce", milestones=[mark(100, group_of_2)])
         case("enforce counts the 3 issues of 1 group as 1 in progress and takes nothing back", done.returncode == 0 and holders(state) == {2: [SESSION], 3: [SESSION], 4: [SESSION], 7: []} and writes(state) == [] and "Within the limit: 1 in progress." in done.stdout, done.stdout + done.stderr + str(holders(state)))
         done, state = run([issue(2, SESSION, milestone=group_of_2), issue(3, SESSION, milestone=group_of_2), issue(5, SESSION), issue(7)], "enforce", milestones=[mark(100, group_of_2)])
-        case("enforce takes the assignment back from the issue claimed after a group and says so on it", done.returncode == 0 and holders(state) == {2: [SESSION], 3: [SESSION], 5: [], 7: []} and len(state["issues"][2]["comments"]) == 1 and "#2, #3" in state["issues"][2]["comments"][0] and state["issues"][0]["comments"] == [], done.stdout + done.stderr + str(holders(state)))
+        case("enforce takes the in progress label back from the issue claimed after a group and says so on it", done.returncode == 0 and holders(state) == {2: [SESSION], 3: [SESSION], 5: [], 7: []} and len(state["issues"][2]["comments"]) == 1 and "#2, #3" in state["issues"][2]["comments"][0] and state["issues"][0]["comments"] == [], done.stdout + done.stderr + str(holders(state)))
         done, state = run([issue(2, SESSION, events=[assigned(SESSION, 40)], milestone=group_of_2), issue(3, SESSION, events=[assigned(SESSION, 41)], milestone=group_of_2), issue(6, SESSION, events=[assigned(SESSION, 20)], milestone=group_of_6), issue(8, SESSION, events=[assigned(SESSION, 21)], milestone=group_of_6)], "enforce", milestones=[mark(100, group_of_2), mark(101, group_of_6)])
-        case("enforce keeps the group claimed first even when its numbers are the higher ones, and the other group loses its assignments and its milestone, which is closed", done.returncode == 0 and holders(state) == {2: [], 3: [], 6: [SESSION], 8: [SESSION]} and marked(state) == {2: None, 3: None, 6: group_of_6, 8: group_of_6} and state["milestones"] == [mark(100, group_of_2, "closed"), mark(101, group_of_6)] and all(len(entry["comments"]) == 1 for entry in state["issues"][:2]), done.stdout + done.stderr + str(holders(state)) + str(state["milestones"]))
+        case("enforce keeps the group claimed first even when its numbers are the higher ones, and the other group loses its in progress labels and its milestone, which is closed", done.returncode == 0 and holders(state) == {2: [], 3: [], 6: [SESSION], 8: [SESSION]} and marked(state) == {2: None, 3: None, 6: group_of_6, 8: group_of_6} and state["milestones"] == [mark(100, group_of_2, "closed"), mark(101, group_of_6)] and all(len(entry["comments"]) == 1 for entry in state["issues"][:2]), done.stdout + done.stderr + str(holders(state)) + str(state["milestones"]))
         done, state = run([issue(2, SESSION, events=[assigned(SESSION, 10), assigned(SESSION, 50)]), issue(5, SESSION, events=[assigned(SESSION, 30)])], "enforce")
-        case("enforce counts an issue's newest assignment, not an earlier one that was given back", done.returncode == 0 and holders(state) == {2: [], 5: [SESSION]}, done.stdout + done.stderr + str(holders(state)))
+        case("enforce counts an issue's newest in progress label, not an earlier one that was given back", done.returncode == 0 and holders(state) == {2: [], 5: [SESSION]}, done.stdout + done.stderr + str(holders(state)))
         done, state = run([issue(1, OWNER), issue(2, SESSION), issue(4, OWNER), issue(6, OWNER, SESSION)], "enforce")
         case("enforce changes nothing with 1 in progress, however many issues the owner holds", done.returncode == 0 and state["calls"] == [LIST_CALL, OPEN_MARKS] and "Within the limit: 1 in progress." in done.stdout, done.stdout + done.stderr + str(state["calls"]))
         done, state = run([issue(2, is_open=False, milestone=group_of_2), issue(6, milestone=group_of_6), issue(7, is_open=False, milestone="Release 3")], "enforce", milestones=[mark(100, group_of_2), mark(101, group_of_6), mark(102, "Release 3")])
@@ -323,7 +341,7 @@ def main():
         done, state = run([dict(issue(5, OWNER), title="Rename the audit folder", body="")], "enforce", cwd=logged)
         case("enforce keeps the owner's assignment on an issue whose title no row holds, and reads no body", done.returncode == 0 and holders(state) == {5: [OWNER]} and writes(state) == [] and views(state) == [], done.stdout + done.stderr + str(state["calls"]))
         done, state = run([dict(issue(5, SESSION), title=asked, body="")], "enforce", cwd=logged)
-        case("enforce does not check an issue assigned to the session account", done.returncode == 0 and holders(state) == {5: [SESSION]} and views(state) == [], done.stdout + done.stderr + str(state["calls"]))
+        case("enforce does not check an issue that carries only the in progress label", done.returncode == 0 and holders(state) == {5: [SESSION]} and views(state) == [], done.stdout + done.stderr + str(state["calls"]))
 
         for label, where in (("a folder that is not a checkout", empty), ("a checkout on working", checkout("on-working", REPO, "working")), ("a checkout of another repository", checkout("elsewhere", "owner/other", "issue-3"))):
             done, state = run([issue(3)], "claim", "--issue", "3", cwd=where)
@@ -346,7 +364,11 @@ def main():
         case("a run stopped before its end leaves its folder, and the next run's sweep removes it and its lock file", held.name in left and removed == 1 and list(base.iterdir()) == [], f"left after the stop {left}, removed {removed}, still there {sorted(child.name for child in base.iterdir())}")
 
     workflow = (ROOT / ".github" / "workflows" / "open-steps.yml").read_text(encoding="utf-8")
+<<<<<<< before updating
     case("the workflow runs enforce on GitHub each time an issue is assigned or closed, with a token that may write issues and nothing else", re.search(r"^on:\n  issues:\n    types: \[assigned, closed\]\n", workflow, re.M) is not None and re.search(r"^permissions: \{\}$", workflow, re.M) is not None and re.search(r"^    permissions:\n      contents: read\n      issues: write\n", workflow, re.M) is not None and "python scripts/open_steps.py enforce --repo" in workflow, workflow)
+=======
+    case("the workflow runs enforce on GitHub each time an issue is assigned, labeled or closed, with a token that may write issues and nothing else", re.search(r"^on:\n  issues:\n    types: \[assigned, labeled, closed\]\n", workflow, re.M) is not None and re.search(r"^permissions: \{\}$", workflow, re.M) is not None and re.search(r"^    permissions:\n      contents: read\n      issues: write\n", workflow, re.M) is not None and "python scripts/open_steps.py enforce --repo" in workflow, workflow)
+>>>>>>> after updating
     # The cases on StudioPolicy's release package and standards run where that repository's standards file is.
     if not (ROOT / "standards.template.md").is_file():
         print(f"open steps: {sum(RESULTS)} of {len(RESULTS)} passed")

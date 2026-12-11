@@ -1,0 +1,6 @@
+{
+ "note": "Read by scripts/stamp_version.py, which the project's release workflow runs with the release's version before it builds (ProjectTemplate issue 109). `files` lists each file a build reads the version from, as a path from the repository root; its file name gives its kind: pyproject.toml, package.json or package-lock.json. A project lists here every such file it builds from, such as app/package.json and app/package-lock.json beside pyproject.toml.",
+ "files": [
+  "pyproject.toml"
+ ]
+}

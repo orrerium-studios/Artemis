@@ -1,5 +1,9 @@
 name: ship
+<<<<<<< before updating
 # Releases each merge into working whose required checks passed as a tag on working, with no release branch, no second CI run and no approval (GitHub Flow; JP, 2026-11-30 and 2026-12-09, StudioPolicy docs/DECISIONS.md:154, :214 and :221; ProjectTemplate docs/DECISIONS.md:8; issue 39); ProjectTemplate's template/scripts/ship.py takes 1 step per run, opens an issue when a step fails and runs this repository's scripts/release_issues.py for the pull request that made the merge. It acts with the ship App's token, so the release it publishes starts the workflow release and the runs a step starts start the next step (GitHub documentation, "Triggering a workflow from a workflow"; ProjectTemplate issue 73).
+=======
+# Releases each merge into working whose required checks passed as a tag on working, with no release branch, no second CI run and no approval (GitHub Flow; JP, 2026-11-30 and 2026-12-09, StudioPolicy docs/DECISIONS.md:154, :214 and :221; ProjectTemplate docs/DECISIONS.md:8); scripts/ship.py takes 1 step per run and acts with the ship App's token (ProjectTemplate issue 73).
+>>>>>>> after updating
 on:
   workflow_run:  # zizmor: ignore[dangerous-triggers]
     workflows:
@@ -8,10 +12,17 @@ on:
       - completed
     branches:
       - working
+<<<<<<< before updating
   # A release that open issues hold waits on an issue closing, so a closed issue starts the next step (JP, 2026-12-05, docs/DECISIONS.md; issue 22).
   issues:
     types: [closed]
   # The schedule is a best-effort backup for a step no event started: GitHub delays or drops scheduled runs under load, and ran this 15-minute schedule every 5 to 9 hours in ProjectTemplate (GitHub Docs, "Events that trigger workflows", schedule; issue 22).
+=======
+  # A release that open issues hold waits on an issue closing, so a closed issue starts the next step (issue 90).
+  issues:
+    types: [closed]
+  # The schedule is a best-effort backup for a step no event started: GitHub delays or drops scheduled runs under load, and ran this 15-minute schedule every 5 to 9 hours here (GitHub Docs, "Events that trigger workflows", schedule; issue 90).
+>>>>>>> after updating
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:

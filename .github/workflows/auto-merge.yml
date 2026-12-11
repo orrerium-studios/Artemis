@@ -1,5 +1,9 @@
 name: auto-merge
+<<<<<<< before updating
 # Turns on auto-merge with a merge commit for each pull request that is not a draft as it opens, so it merges once its required checks pass (StudioPolicy docs/DECISIONS.md:185; GitHub documentation, "Automatically merging a pull request"; ProjectTemplate issue 80). It acts with the ship App's token, so the merge starts the next workflows. A release pull request from release/<version> is left to ship, which tags the release as it merges.
+=======
+# Turns on auto-merge with a merge commit for each pull request that is not a draft as it opens, so it merges once its required checks pass (StudioPolicy docs/DECISIONS.md:185; GitHub documentation, "Automatically merging a pull request"; ProjectTemplate issue 80). It acts with the ship App's token, so the merge starts the next workflows, ship among them, which releases the merge (GitHub Flow; StudioPolicy docs/DECISIONS.md:221).
+>>>>>>> after updating
 on:
   pull_request:
     types:
@@ -14,7 +18,11 @@ jobs:
     runs-on: [self-hosted, ArtemisBuild]
     timeout-minutes: 5
     steps:
+<<<<<<< before updating
       # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, docs/DECISIONS.md). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+=======
+      # The runner has no bash on its PATH: put the bash of the Git on the PATH there when no Git bash is on it (JP, 2026-12-05, orrerium-studios/Artemis docs/DECISIONS.md; ProjectTemplate issue 86). It runs in cmd because bash is not on the PATH yet, and the line it writes comes from where git on the runner, never from the event.
+>>>>>>> after updating
       - name: Git bash on the job's PATH
         shell: cmd  # zizmor: ignore[misfeature]
         run: |
