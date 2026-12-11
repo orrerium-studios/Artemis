@@ -244,9 +244,26 @@ class Sessions:
     def resume(self, entry, why="the PC or its service restarted"):
         # Resumes 1 session the ledger records, under its own id, in its own folder, saying why: a restart that ended its program (T2), a stop or
         # failure, or the close of an issue that blocked it (issue 107: every resume said "restarted", which hid the real cause).
+        # A session whose issues are all closed is archived, never resumed, and one whose folder is gone resumes in the worktree made again from its
+        # branch on GitHub, or is blocked with the reason when it cannot be made (issue 156: both ended "failed" with WinError 267). The entry is
+        # the caller's ledger entry, which it writes, and its state says which came of it. Returns the session's id once resumed, else None.
+        named = ", ".join("#" + str(n) for n in entry.get("issues") or [])
+        if entry.get("repo") and entry.get("issues") and all(issue_closed(entry["repo"], number) for number in entry["issues"]):
+            why = f"issues {named} of {entry['repo']} are closed"
+            entry["state"] = "archived"
+            if not self.archive(entry["session_id"], why):
+                mark(entry["session_id"], state="archived")
+                producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": entry["session_id"], "title": entry.get("title"), "repo": entry["repo"], "issues": entry["issues"], "why": why}])
+            return None
+        if not os.path.isdir(entry["folder"]):
+            from artemis import coordinator, supervisor
+            reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
+            if reason:
+                supervisor.block(entry, self, reason)
+                return None
         prompt = (
             f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
-            f"{', '.join('#' + str(n) for n in entry['issues'])} of {entry['repo']} until its pull request merges or it is blocked."
+            f"{named} of {entry['repo']} until its pull request merges or it is blocked."
         )
         return self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
 
