@@ -228,7 +228,6 @@ def last_turn(session):
 
 def block(entry, running, reason, on=None):
     # Marks the item blocked with its reason, stops its session, and puts the reason in JP's window at once (T7).
-    from artemis import producer_store
     entry["state"], entry["blocked"] = "blocked", reason
     if on:
         entry["blocked_on"] = on
@@ -241,8 +240,7 @@ def block(entry, running, reason, on=None):
     if not on:
         # The reason put to JP is journaled as every question to him is (issue 29).
         question = f"{entry['title']} is blocked: {reason}"
-        one = producer_store.ask_for_session(producer.store(), entry["session_id"], entry["title"], question, ["Seen"], producer.stamp())
-        producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": entry["session_id"], "title": entry["title"], "question": question, "choices": ["Seen"]}])
+        producer.put_question(entry["session_id"], entry["title"], question, ["Seen"])
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "blocked", "why": reason}
 
 

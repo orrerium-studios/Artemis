@@ -630,11 +630,23 @@ def take_answer(one, words, skip=False):
     return key
 
 
+def put_question(session, title, question, choices, status="open"):
+    # Puts a working session's question into the broker and returns its id. It waits held until its `session question` entry is in the
+    # journal and only then enters the state asked, so no reader takes it from the broker before its entry is written (issue 160). A
+    # journal that fails still lets the question open, so the session's question reaches JP.
+    held = store()
+    one = producer_store.ask_for_session(held, session, title, question, choices, stamp(), status=producer_store.HELD)
+    try:
+        journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
+    finally:
+        held.move(one, producer_store.HELD, status)
+    return one
+
+
 def ask_jp(session, title, question, choices, wait=True, poll=2.0):
     # Puts a working session's question to JP in this window, ahead of Artemis's own, and with wait returns his words once he answers there, or None when he skipped it (issue 51). A session runs it in the background, so it keeps working and is told when the command ends.
     # The question waits for the service's screen, which answers it from a ruling or a standard that decides it, or opens it to JP (issue 153).
-    one = producer_store.ask_for_session(store(), session, title, question, choices, stamp(), status=producer_store.SCREENING)
-    journal([{"at": stamp(), "kind": "session question", "id": one, "session": session, "title": title, "question": question, "choices": choices}])
+    one = put_question(session, title, question, choices, producer_store.SCREENING)
     if not wait:
         return one, None
     return one, wait_jp(one, poll)
