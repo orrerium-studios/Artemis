@@ -718,7 +718,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.view()["meta"], f"Today: 3 runs, {spent} US dollars.")
 
     def test_the_status_line_names_the_last_pass_the_open_questions_and_the_days_spend(self):
-        # The install check prints it from the installed package (DEFINITION_OF_DONE.md, step 3).
+        # The install check prints it from the installed package (DEFINITION_OF_DONE.md, step 4 Install).
         self.assertEqual(producer.status(), "Last pass: none. Open questions: 0. Today: 0 runs, 0 US dollars.")
         producer.write_atomic(producer.POLL, json.dumps({"polled": "2026-12-10T09:00:00-08:00"}) + "\n")
         producer.ask_jp("s1", "", "Ship it?", [], wait=False)
