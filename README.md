@@ -2,6 +2,8 @@
 
 Orrerium Studios project, started 2026-12-04 from `ProjectTemplate`.
 
+Status: parked since 2026-12-11. The reason, and why every workflow under `.github\workflows` is turned off on GitHub, is JP's ruling in StudioPolicy `docs\DECISIONS.md:243`; while they are off, a pull request into `working` gets no checks and does not merge (issue 254).
+
 ## What Artemis is
 
 The associate producer, which JP named Artemis, is an agent that tracks the studio beside him (StudioOperations `docs\DECISIONS.md`, 2026-12-02; its own project since 2026-12-04, StudioOperations issue 116). It has 3 parts.
