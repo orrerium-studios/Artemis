@@ -186,7 +186,8 @@ class AppCase(unittest.TestCase):
 
         def listed():
             # The port can answer before the window's page exists, and a connection lists only the pages that existed when it was made, so each look connects anew.
-            browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug_port()}")
+            # The connection gets the same bound as the start: on the check's runner, under load, the browser engine took over Playwright's default of 30 s to answer it (issue 187).
+            browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug_port()}", timeout=START * 1000)
             if browser.contexts and browser.contexts[0].pages:
                 found.append(browser.contexts[0].pages[0])
                 return True
