@@ -93,6 +93,9 @@ class Case(unittest.TestCase):
         self.patch(coordinator, "group_pattern", lambda: re.compile(r"Group #\d+"))
         self.patch(sessions, "transcript", lambda folder, session_id: session_id in self.transcripts)
         self.transcripts = set()
+        # The session program's records of its live processes: a folder of the case's own, empty, so no session running on this PC holds an issue here (issue 212).
+        os.makedirs(os.path.join(self.root, "records"))
+        self.patch(sessions, "RECORDS", os.path.join(self.root, "records"))
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -892,6 +895,55 @@ class SplitCase(Case):
         self.supervise()
         self.assertEqual(self.running.resumed, ["a"])
         self.assertEqual(self.entries()["a"]["issues"], [99])
+
+
+PT = "orrerium-studios/ProjectTemplate"
+ON_111 = {"state": "blocked", "blocked": f"{PT}#111", "blocked_on": [[PT, 111]]}
+
+
+class TwinCase(Case):
+    # Issue 212: on 2026-12-11 at 02:30 PST, 2 sessions of Artemis #116, 1 the supervisor recorded under orrerium-studios/artemis and 1 a start on
+    # JP's word recorded under orrerium-studios/Artemis, were both blocked on ProjectTemplate#111; when it closed, follow-through resumed both, and
+    # they worked 1 worktree at once.
+    def setUp(self):
+        super().setUp()
+        self.issues.update({"orrerium-studios/Artemis": [issue(116, "in progress", "do")], "orrerium-studios/artemis": [issue(116, "in progress", "do")], PT: [issue(111, "do")]})
+
+    def ledger(self, *entries):
+        coordinator.write_ledger({"limit": {"value": 3}, "started": [{"session_id": name, "repo": repo, "issues": [116], "title": "Artemis: #116 Stamp", "folder": "C:/w/ArtemisGroup116",
+                                                                      "branch": "group-116", "sdk": True, "state": "running", **fields} for name, repo, fields in entries]})
+
+    def states(self):
+        return {entry["session_id"]: entry["state"] for entry in coordinator.read_ledger()["started"]}
+
+    def working(self):
+        return [name for name, live in self.running.live.items() if live.state in supervisor.ACTIVE]
+
+    def test_known_bad_when_the_blocker_of_2_sessions_of_1_group_closes_1_session_works_it_the_resumed_one(self):
+        self.ledger(("ef", "orrerium-studios/artemis", ON_111), ("b7", "orrerium-studios/Artemis", ON_111))
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.issues[PT] = []
+        done = self.supervise()
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.working()), (["ef"], ["ef"]))
+        self.assertEqual(self.states(), {"ef": "running", "b7": "archived"})
+        self.assertIn({"repo": "orrerium-studios/Artemis", "session": "b7", "did": "archived",
+                       "why": "its issues are worked by the session Artemis: #116 Stamp, which runs, and 1 session works a group (C27)"}, done)
+
+    def test_a_blocked_session_whose_group_another_session_runs_is_archived_when_its_blocker_closes(self):
+        self.ledger(("b7", "orrerium-studios/Artemis", {}), ("ef", "orrerium-studios/artemis", ON_111))
+        self.running.live["b7"] = Live()
+        self.issues[PT] = []
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.working()), ([], ["b7"]))
+        self.assertEqual(self.states(), {"b7": "running", "ef": "archived"})
+
+    def test_a_restart_resumes_1_of_2_sessions_of_1_group(self):
+        self.ledger(("ef", "orrerium-studios/Artemis", {}), ("b7", "orrerium-studios/Artemis", {}))
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.working()), (["ef"], ["ef"]))
+        self.assertEqual(self.states(), {"ef": "running", "b7": "archived"})
 
 
 class ItemStateCase(unittest.TestCase):

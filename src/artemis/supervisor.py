@@ -350,7 +350,7 @@ def join(entry, held, running, lister):
     if not marked:
         return None, []
     numbers = {number for number, _ in group}
-    others = [one for one in held["started"] if one is not entry and one.get("sdk") and one.get("repo") == entry["repo"]
+    others = [one for one in held["started"] if one is not entry and one.get("sdk") and same_repo(one, entry["repo"])
               and one.get("state", "running") not in ("archived", "done") and numbers & set(one.get("issues") or [])]
     live = [one for one in others if getattr(running.live.get(one["session_id"]), "state", None) in ACTIVE or running.held(one["session_id"])]
     if live:
@@ -362,12 +362,25 @@ def join(entry, held, running, lister):
     return None, [retire(one, running, f"its group, milestone {coordinator.number_of(marked)}, is worked by the session {entry['title']} (C27)") for one in others]
 
 
+def twin(entry, held, running):
+    # Another session of Artemis's that holds 1 of this session's issues and runs now, or None. The ledger records a repository's name in the
+    # case its start used, so it is read in any case (issue 212: orrerium-studios/artemis and orrerium-studios/Artemis).
+    mine = set(entry.get("issues") or [])
+    return next((one for one in (held or {}).get("started") or [] if one is not entry and one.get("sdk") and same_repo(one, entry["repo"])
+                 and mine & set(one.get("issues") or []) and one.get("state", "running") not in ("archived", "done") and runs(one, running)), None)
+
+
 def resumed(entry, running, why, held=None, lister=None, words=None, **more):
     # Resumes 1 session and reports what came of it: resumed, archived as its issues are closed, or blocked as its folder could not be made again (issue 156).
     # A session a live process still runs is passed over and not resumed, so it never runs in 2 processes at once (issue 172).
     still = running.held(entry["session_id"])
     if still:
         return {"repo": entry["repo"], "session": entry["session_id"], "did": "passed over", "why": f"it is not resumed: {still}"}
+    # A session whose issues another session of Artemis's works now is archived, never resumed beside it (issue 212: 2 sessions for #116, blocked
+    # on 1 issue, were both resumed in 1 pass when it closed, and worked 1 worktree at once).
+    other = twin(entry, held, running)
+    if other:
+        return retire(entry, running, f"its issues are worked by the session {other.get('title') or other['session_id']}, which runs, and 1 session works a group (C27)")
     # A session whose group in progress another session runs is set aside, never resumed beside it (issue 163: the session for #77 alone
     # resumed into Group #3 of Artemis). One whose group no other session runs is joined into the group's 1 session (issue 162).
     taken = taken_elsewhere(entry, lister) if held is not None else None
@@ -968,7 +981,7 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
         if not slug:
             continue
         # A session started for a handed-off issue is outside the 1-group limit (C130), so it holds the repository for no Ready group.
-        ours = [entry for entry in held["started"] if entry.get("repo") == slug and entry.get("sdk") and entry.get("state", "running") == "running" and not entry.get("handed_off")]
+        ours = [entry for entry in held["started"] if same_repo(entry, slug) and entry.get("sdk") and entry.get("state", "running") == "running" and not entry.get("handed_off")]
         if any(getattr(running.live.get(entry["session_id"]), "state", None) in ACTIVE for entry in ours):
             continue
         if ours:
@@ -981,7 +994,7 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
         others = held_by_another(issues, set())
         group = [] if others else ready(repo, slug)
         # A Ready group may name a handed-off issue this pass already started, whose claim its session makes only when it begins (C28).
-        taken = sorted({number for number, _ in group} & {number for entry in held["started"] if entry.get("repo") == slug and entry.get("state", "running") in ("running", "blocked") for number in entry.get("issues") or []})
+        taken = sorted({number for number, _ in group} & {number for entry in held["started"] if same_repo(entry, slug) and entry.get("state", "running") in ("running", "blocked") for number in entry.get("issues") or []})
         if taken:
             done.append({"repo": slug, "did": "passed over", "why": f"{', '.join('#' + str(n) for n in taken)} of its Ready group is held by a session Artemis started"})
             continue
