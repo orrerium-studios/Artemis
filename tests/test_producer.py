@@ -947,7 +947,8 @@ class ProducerCase(unittest.TestCase):
         stream = urllib.request.urlopen(base + "/events", timeout=10)
         self.addCleanup(stream.close)
         self.assertEqual(json.loads(stream.readline().decode("utf-8")[len("data: "):])["questions"], 0)
-        self.assertIsInstance(producer.reader(), producer_store.Kept)
+        kept = producer.reader()
+        self.assertIsInstance(kept, producer_store.Kept)
         opened, connect = [], producer_store.sqlite3.connect
 
         def counted(*args, **kwargs):
@@ -980,8 +981,9 @@ class ProducerCase(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(producer.KEPT, {})
         self.assertNotIsInstance(producer.reader(), producer_store.Kept)
-        # No connection holds the file any more, so Windows lets it be deleted.
-        os.remove(producer.file("artemis.db"))
+        # The kept connection is closed, so it holds the file no more. Deleting the file proves nothing here: on Windows another program may
+        # open a file for a moment just after it is closed, and the delete then fails with WinError 32 (issue 216, 2 of 10 full runs).
+        self.assertEqual((kept.closed, kept.db), (True, None))
 
     def test_the_kept_store_sees_each_write_and_reads_per_call_once_closed(self):
         path = producer.file("artemis.db")
@@ -992,7 +994,6 @@ class ProducerCase(unittest.TestCase):
         kept.close()
         self.assertEqual(producer_store.next_question(kept)["id"], one)
         self.assertIsNone(kept.db)
-        os.remove(path)
 
 class DataFolderCase(unittest.TestCase):
     # Artemis's data moves from the folder of StudioOperations to its own once (JP, 2026-12-04, docs/DECISIONS.md).
