@@ -922,7 +922,7 @@ def look_over(looked, moment=None):
 
 
 def status():
-    # The line the install check prints from the installed package (DEFINITION_OF_DONE.md, step 3): the supervisor's last pass, the open questions and the day's spend.
+    # The line the install check prints from the installed package (DEFINITION_OF_DONE.md, step 4 Install): the supervisor's last pass, the open questions and the day's spend.
     try:
         with open(POLL, encoding="utf-8") as f:
             polled = json.load(f).get("polled") or "none"
