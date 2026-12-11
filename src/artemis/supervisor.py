@@ -262,19 +262,65 @@ def nudge(entry, running, text):
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "sent", "attempt": entry["attempts"], "text": text}
 
 
+def group_of(entry, issues):
+    # The group milestone the session's open issues are under and every open issue under it, as (milestone, [(number, title)]), or (None, []).
+    mine = set(entry.get("issues") or [])
+    for one in issues:
+        marked = coordinator.group_milestone(one) if one["number"] in mine else None
+        if marked:
+            return marked, sorted((other["number"], other["title"]) for other in issues if (other.get("milestone") or {}).get("number") == marked["number"])
+    return None, []
+
+
+def retire(entry, running, why):
+    # Archives 1 session of Artemis's (C29): the live one through Sessions.archive, one no process runs in the ledger and the journal, as a resume archives one whose issues are closed.
+    entry["state"] = "archived"
+    entry.pop("blocked", None), entry.pop("blocked_on", None)
+    if not running.archive(entry["session_id"], why):
+        producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": entry["session_id"], "title": entry.get("title"), "repo": entry["repo"], "issues": entry.get("issues"), "why": why}])
+    return {"repo": entry["repo"], "session": entry["session_id"], "did": "archived", "why": why}
+
+
+def join(entry, held, running, lister):
+    # Issue 162: sessions a split start left on 1 issue each of 1 group milestone are joined before 1 of them resumes, so 1 session works the group (C27, C28).
+    # A session of the group that still runs keeps it, and this one is archived; else this one takes every open issue of the group, under the group's title,
+    # and the others are archived. Returns the result for this session when it is archived, else None, and it resumes, with the sessions archived for it.
+    issues = lister(entry["repo"]) if held else None
+    marked, group = group_of(entry, issues or [])
+    if not marked:
+        return None, []
+    numbers = {number for number, _ in group}
+    others = [one for one in held["started"] if one is not entry and one.get("sdk") and one.get("repo") == entry["repo"]
+              and one.get("state", "running") not in ("archived", "done") and numbers & set(one.get("issues") or [])]
+    live = [one for one in others if getattr(running.live.get(one["session_id"]), "state", None) in ACTIVE or running.held(one["session_id"])]
+    if live:
+        keeper = live[0]
+        keeper["issues"] = sorted(set(keeper.get("issues") or []) | set(entry.get("issues") or []))
+        return retire(entry, running, f"its group, milestone {coordinator.number_of(marked)}, is worked by the session {keeper.get('title') or keeper['session_id']} (C27)"), []
+    entry["issues"] = [number for number, _ in group]
+    entry["title"] = coordinator.title(entry["repo"], group, (marked["number"], marked["title"]))
+    return None, [retire(one, running, f"its group, milestone {coordinator.number_of(marked)}, is worked by the session {entry['title']} (C27)") for one in others]
+
+
 def resumed(entry, running, why, held=None, lister=None, **more):
     # Resumes 1 session and reports what came of it: resumed, archived as its issues are closed, or blocked as its folder could not be made again (issue 156).
     # A session a live process still runs is passed over and not resumed, so it never runs in 2 processes at once (issue 172).
     still = running.held(entry["session_id"])
     if still:
         return {"repo": entry["repo"], "session": entry["session_id"], "did": "passed over", "why": f"it is not resumed: {still}"}
-    # A session that holds only part of a group in progress is never resumed on that part (issue 163): a split one waits to be joined into the
-    # group's 1 session (issue 162), and one whose group is another's is set aside.
-    refused, split = refused_claim(entry, held, lister) if held is not None else (None, False)
-    if refused and split:
-        return {"repo": entry["repo"], "session": entry["session_id"], "did": "passed over", "why": f"it is not resumed: {refused}"}
-    if refused:
-        return set_aside(entry, running, f"{refused}, and another session holds the group")
+    # A session whose group in progress another session runs is set aside, never resumed beside it (issue 163: the session for #77 alone
+    # resumed into Group #3 of Artemis). One whose group no other session runs is joined into the group's 1 session (issue 162).
+    taken = taken_elsewhere(entry, lister) if held is not None else None
+    if taken:
+        return set_aside(entry, running, taken)
+    before = list(entry.get("issues") or [])
+    joined, archived = join(entry, held, running, lister)
+    if joined:
+        return joined
+    if archived:
+        more["archived"] = archived
+    if entry.get("issues") != before:
+        why += f", and the sessions of its group are joined in this one, which works {', '.join('#' + str(n) for n in entry['issues'])} in 1 pull request (C27)"
     running.resume(entry, why)
     did = entry.get("state") if entry.get("state") in ("archived", "blocked") else "resumed"
     return {"repo": entry["repo"], "session": entry["session_id"], "did": did, "why": entry.get("blocked") if did == "blocked" else why, **more}
@@ -405,20 +451,26 @@ def set_aside(entry, running, why):
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "archived", "why": why}
 
 
-def refused_claim(entry, held, lister):
-    # Why the session may not be resumed as it is, as (reason, split), or (None, False): its issues are only part of a group milestone in progress,
-    # so its own claim is refused (C27, C28), and resumed it would work part of a group beside the group's session (Group #3 of Artemis, whose
-    # session for #77 alone resumed when #146 closed). Split is True when other sessions Artemis started hold other parts of the group: a split
-    # start left them, and they are joined into 1 session (issue 162). Else the group is another's, and this session is set aside.
+# The titles of the session program's live processes in this pass, which supervise sets (issue 163); a test names its own.
+TITLES = None
+
+
+def taken_elsewhere(entry, lister):
+    # Why the session may not be resumed, or None: its issues are part of a group in progress that a live process of the session program runs
+    # under the group's title, a session outside Artemis's ledger, so resumed it would work the group beside that session (C27, C28).
+    from artemis import sessions as session_module
     mine = set(entry.get("issues") or [])
-    for marked, group in groups_in_progress((lister(entry["repo"]) if lister else None) or []):
+    groups = [(marked, group) for marked, group in groups_in_progress((lister(entry["repo"]) if lister else None) or []) if mine & {one["number"] for one in group}]
+    if not groups:
+        return None
+    titles = [name for name in (TITLES or session_module.live_names)() if name != entry.get("title")]
+    project = coordinator.project_name(entry["repo"])
+    for marked, group in groups:
         numbers = {one["number"] for one in group}
-        if not marked or not numbers & mine or numbers <= mine:
-            continue
-        split = any(other is not entry and other.get("sdk") and same_repo(other, entry["repo"]) and other.get("state", "running") in ("running", "blocked") and numbers & set(other.get("issues") or []) for other in held["started"])
-        named = ", ".join("#" + str(n) for n in sorted(mine))
-        return f"it holds {named}, only part of the group milestone {coordinator.number_of(marked)} in progress ({', '.join('#' + str(n) for n in sorted(numbers))}), so its own claim is refused (C27, C28)", split
-    return None, False
+        holder = next((name for name in titles if names_group(name, project, numbers, marked)), None)
+        if holder:
+            return f"its group {', '.join('#' + str(n) for n in sorted(numbers))} of {entry['repo']} is in progress in the session {holder}, so its own claim is refused (C27, C28)"
+    return None
 
 
 def orphans(slug, issues, held, running, names):
@@ -506,6 +558,8 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     elif limit.get("hold_until") and limit["hold_until"] <= stamp():
         limit["hits"], limit["hold_until"] = 0, None
 
+    global TITLES
+    TITLES = names
     looked = {}
 
     def look(slug):
