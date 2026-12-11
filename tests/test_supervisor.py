@@ -415,6 +415,53 @@ class FollowCase(Case):
         self.supervise()
         self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
 
+    def test_known_bad_a_session_whose_question_waits_for_jp_gets_no_nudge_until_he_answers(self):
+        # Known bad (issue 250): the session of #191 was nudged 5 times and blocked once while its question 179 waited open for JP.
+        one = producer.put_question("a", "Beam: #4 Work", "Which of the 2 do you want?", ["First", "Second"])
+        for _ in range(4):
+            self.supervise()
+        self.assertEqual(self.running.sent, [])
+        self.assertEqual((self.entry().get("attempts"), self.entry()["state"]), (None, "running"))
+        self.assertEqual([question["id"] for question in producer.store().questions("open")], [one])
+        producer.take_answer(one, "First")
+        self.supervise()
+        self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
+        self.assertEqual(self.entry()["attempts"], 1)
+
+    def test_a_session_whose_question_is_being_checked_gets_no_nudge(self):
+        # Its question waits for Artemis's own answer from a ruling or a standard before it opens to JP (issue 153).
+        for status in (producer_store.SCREENING, producer_store.CHECKING):
+            one = producer.put_question("a", "Beam: #4 Work", "Which of the 2 do you want?", ["First", "Second"], status)
+            self.supervise()
+            self.assertEqual(self.running.sent, [])
+            producer_store.withdraw(producer.store(), one, "its session asks no more", producer.stamp())
+
+    def test_a_session_whose_question_was_withdrawn_is_nudged_again(self):
+        one = producer.put_question("a", "Beam: #4 Work", "Which of the 2 do you want?", ["First", "Second"])
+        self.supervise()
+        self.assertEqual(self.running.sent, [])
+        self.assertTrue(producer_store.withdraw(producer.store(), one, "its session asks no more", producer.stamp()))
+        self.supervise()
+        self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
+
+    def test_the_question_of_another_session_holds_no_nudge(self):
+        producer.put_question("b", "Beam: #5 Work", "Which of the 2 do you want?", ["First", "Second"])
+        self.supervise()
+        self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
+
+    def test_the_notice_that_a_session_is_blocked_holds_no_nudge_once_it_runs_again(self):
+        # The notice is Artemis's, put to JP under the session's name: the session waits on no answer to it.
+        for _ in range(4):
+            self.running.live["a"].state = "idle"
+            self.supervise()
+        self.assertEqual(self.entry()["state"], "blocked")
+        held = coordinator.read_ledger()
+        held["started"][0].update(state="running", attempts=0)
+        coordinator.write_ledger(held)
+        self.running.live["a"].state = "idle"
+        self.supervise()
+        self.assertEqual(len(self.running.sent), 4)
+
     def test_known_bad_a_group_whose_pull_request_is_on_another_branch_is_not_told_to_open_one(self):
         # Known bad (issue 121): StudioPolicy group 333 was told twice to open a pull request while #329, on another branch, closed it.
         self.pulls["closes #4"] = {"number": 329, "state": "OPEN", "head": "h1", "checks": "pending", "failed": []}

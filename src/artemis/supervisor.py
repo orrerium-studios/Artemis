@@ -375,7 +375,8 @@ def block(entry, running, reason, on=None):
     if not on:
         # The reason put to JP is journaled as every question to him is (issue 29).
         question = f"{entry['title']} is blocked: {reason}"
-        producer.put_question(entry["session_id"], entry["title"], question, ["Seen"])
+        # Its id is kept, as a notice the session waits on no answer to (issue 250).
+        entry.setdefault("notices", []).append(producer.put_question(entry["session_id"], entry["title"], question, ["Seen"]))
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "blocked", "why": reason}
 
 
@@ -384,6 +385,15 @@ def block_named(entry, running, reason, expedite):
     on = blockers(reason, entry["repo"]) or None
     expedite += [slug for slug, _ in on or []]
     return block(entry, running, reason, on)
+
+
+def awaited(entry):
+    # The ids of the session's own questions that wait in the broker for an answer, JP's or Artemis's from a ruling or a standard. The notices
+    # that it is blocked, which Artemis put to JP under its name, are not among them: the session waits on no answer to those (issue 250).
+    from artemis import producer_store
+    marks = ", ".join("?" * len(producer_store.PENDING))
+    found = producer.store().rows(f"select id from questions where session = ? and status in ({marks}) order by id", (entry["session_id"], *producer_store.PENDING))
+    return [one["id"] for one in found if one["id"] not in (entry.get("notices") or [])]
 
 
 def nudge(entry, running, text):
@@ -529,6 +539,10 @@ def follow(held, running, lister, puller):
         said = BLOCKED.search(last_turn(session))
         if said:
             done.append(block_named(entry, running, said.group(1).strip(), expedite))
+            continue
+        if awaited(entry):
+            # It cannot move until its question is answered or withdrawn, so a nudge would spend a model turn and an attempt for nothing, and the
+            # third would block it and put a second question to JP on top of the first (issue 250: the session of #191 was nudged 5 times so).
             continue
         if not group_open(entry, lister):
             # Every issue of the group is closed, or GitHub cannot say: a nudge would only open a second pull request (issue 121).
