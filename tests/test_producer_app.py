@@ -26,6 +26,7 @@ user = ctypes.windll.user32
 user.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
 user.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+ctypes.windll.kernel32.OpenProcess.restype = ctypes.c_void_p
 # The setting that has the app put its window off the screen, out of the taskbar and the tray (issue 170): every start in this file carries it, so the
 # sessions that run the suite on JP's PC never show him a window.
 TEST_WINDOW = {"ARTEMIS_TEST_WINDOW": "offscreen"}
@@ -66,6 +67,26 @@ def window_of(pid):
 
     user.EnumWindows(WINDOWS(each), None)
     return found[0] if found else None
+
+
+def cpu_seconds(pid):
+    # The processor time a process has used, kernel and user, in seconds, or None when it cannot be read: near 0 while it waits, more while it works.
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    times = (ctypes.c_ulonglong * 4)()
+    try:
+        if not ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(handle), *[ctypes.byref(times, 8 * index) for index in range(4)]):
+            return None
+        return round((times[2] + times[3]) / 1e7, 2)
+    finally:
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def children(pid):
+    # The ids of the processes a process started, as Windows lists them now.
+    listed = subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"(Get-CimInstance Win32_Process -Filter 'ParentProcessId={int(pid)}').ProcessId"], capture_output=True, text=True)
+    return [line.strip() for line in listed.stdout.splitlines() if line.strip()]
 
 
 def on_screen(handle):
@@ -135,7 +156,7 @@ class AppCase(unittest.TestCase):
         for number, proc in enumerate(self.procs):
             with open(os.path.join(self.profile, f"output-{number}.txt"), "rb") as output:
                 lines = [line for line in output.read().decode("utf-8", "replace").splitlines() if line.strip()]
-            told.append(f"program {number}: exit {proc.poll()}, output: {' | '.join(lines[-5:])}")
+            told.append(f"program {number}: exit {proc.poll()}, processor seconds {cpu_seconds(proc.pid)}, processes under it {len(children(proc.pid))}, output: {' | '.join(lines[-5:])}")
         return "; ".join(told)
 
     def debug_port(self):
@@ -156,8 +177,11 @@ class AppCase(unittest.TestCase):
             except OSError:
                 return False
         started = time.monotonic()
-        opened = wait_for(ready)
-        self.assertTrue(opened, f"the app did not open its debugging port (it names {self.debug_port()}) in {time.monotonic() - started:.1f} s; {self.said()}")
+        if not wait_for(ready):
+            # Issue 187: the state at the 20 s mark, then how much longer the port takes, so a slow start and one that never ends are told apart.
+            at_limit = self.said()
+            late = wait_for(ready, 60)
+            self.fail(f"the app did not open its debugging port in 20 s; then: {at_limit}; it {'opened' if late else 'had not opened'} it after {time.monotonic() - started:.1f} s; {self.said()}")
         found = []
 
         def listed():
