@@ -4,19 +4,20 @@ The 1 page that says what each region of the window is for, what JP does there a
 
 ## The idea
 
-A session is a conversation, as the master chat is, so both live in 1 place, **Conversations**, the pattern of every chat product (Teams' Chat, Slack's sidebar of channels and direct messages): 1 list on the left, 1 conversation open beside it. Everything else is a place of its own that owns the whole main area while it is shown (Teams' app bar; Fluent 2, Navigation): **Portfolio** for his games, apps and tools, **Studio** for the studio's own repositories, **Report** for the morning report, **Settings**. No place shows the parts of another, and no region repeats what another shows. The look is Microsoft's Fluent 2 design system for Windows apps.
+A session is a conversation, as the master chat is, so both live in 1 place, **Conversations**, the pattern of every chat product (Teams' Chat, Slack's sidebar of channels and direct messages): 1 list on the left, 1 conversation open beside it. Everything else is a place of its own that owns the whole main area while it is shown (Teams' app bar; Fluent 2, Navigation): **Portfolio** for his games, apps and tools, **Studio** for the studio's own repositories, **Report** for the morning report, **Settings**. The master chat also docks on the right of every place as a panel that folds to a slim tab, so JP answers any question from it wherever he is. No place shows the parts of another, and no region repeats what another shows. The look is Microsoft's Fluent 2 design system for Windows apps.
 
 ```
-+------+--------------------+--------------------------------------------+
-| Conv.| Master chat        | 1 conversation: the master chat or a       |
-| Port.| ProtoZoa       v   | session, the same view for both; 2 side    |
-| Stud.|   o #211 ...       | by side when split                         |
-| Rep. |   ! #198 ...       |                                            |
-|      | Studio         v   |                                            |
-| Set. | Inactive       >   | [message box]                     [Send]   |
-+------+--------------------+--------------------------------------------+
-| Today $4.10 . Live, updated 03:41 . Commands (Ctrl+K) . Artemis 2.5.0  |
-+-------------------------------------------------------------------------+
++------+--------------------+----------------------------------+---------+
+| Conv.| Master chat        | 1 conversation: the master chat  | MASTER  |
+| Port.| ProtoZoa       v   | or a session, the same view for  | CHAT    |
+| Stud.|   o #211 ...       | both; 2 side by side when split  | panel:  |
+| Rep. |   ! #198 ...       |                                  | every   |
+|      | Studio         v   |                                  | question|
+| Set. | Inactive       >   | [message box]           [Send]   | (folds  |
+|      |                    |                                  | to a tab)|
++------+--------------------+----------------------------------+---------+
+| Today $4.10 . Live, updated 03:41 . Commands (Ctrl+K) . Artemis 2.5.0    |
++---------------------------------------------------------------------------+
 ```
 
 ## App bar
@@ -25,11 +26,15 @@ A strip at the far left, 64 px wide, each place an icon with its name under it (
 
 ## Conversations
 
-- **The list** (Slack, sidebar; Fluent 2, Tree): **Master chat** pinned at the top, Artemis's conversation about the whole studio, with JP's other chats with Artemis folded under it and **New chat**. Then each project **in focus** (one with a session that is not finished, or pinned with **Focus**) as a group that folds and unfolds with 1 click, any number open at once and remembered; a folded group shows its counts on its own line ("2 running, 1 blocked"). The studio's repositories form 1 group of their own, **Studio**, apart from his projects. Every other project folds into **Inactive**. A session's row is its state mark (running, asking, blocked, finished), its issue and title, and 1 second line of what it last did, with the time; no branch, no "waiting for you" section, no notice. A group shows its running and asking sessions; its **Blocked** and **Finished** sessions fold at its end, each with its count. A **Filter** box at the top narrows the list. The list updates itself as sessions start, step and end, and never moves a row JP is pointing at.
+- **The list** (Slack, sidebar; Fluent 2, Tree): **Master chat**, Artemis's conversation about the whole studio, as the fixed first row, always there, in a slightly different shade and with no icon; under it JP's other chats with Artemis, folded, with **New chat**. Then each project **in focus** (one with a session that is not finished, or pinned with **Focus**) as a group that folds and unfolds with 1 click, any number open at once and remembered; a folded group shows its counts on its own line ("2 running, 1 blocked"). The studio's repositories form 1 group of their own, **Studio**, apart from his projects. Every other project folds into **Inactive**. A session's row is its state mark (running, asking, blocked, finished), its issue and title, and 1 second line of what it last did, with the time; no branch, no "waiting for you" section, no notice. A group shows its running and asking sessions; its **Blocked** and **Finished** sessions fold at its end, each with its count. A **Filter** box at the top narrows the list. The list updates itself as sessions start, step and end, and never moves a row JP is pointing at.
 - **The conversation view**, the same for the master chat and a session: its title, renamed in place by a click; for a session, 1 line under it with its project, its pull request's state and its state; a **...** menu with Rename, Archive, Open the pull request, Open the issue and Show the project (Nielsen's heuristic 8, rare actions in a menu; the same menu on a right-click in the list). The questions it asks JP pinned in their own row at its top, 1 at a time with < and >, with **Answer**, **Reply** and **Skip** (#135); the master chat pins every question waiting, a session pins its own. Then the conversation: JP's messages and the answers, the projects' events as quiet 1-line entries in the master chat (#130), JP's answers with the sessions' responses (#137), each run of tool steps folded into 1 line that opens. The master chat opens with a **What changed** summary of at most 5 lines and a link to the Report (#127). The message box at the foot, whose **Send** becomes **Stop** only while an answer is being written; Escape stops, and Escape again takes back the last message (#136).
 - **Split**: **Open to the side** in a row's menu, or Ctrl+click, opens a 2nd conversation beside the 1st (VS Code, Editor Groups); each half has its own x. A split holds conversations only.
 - **Never holds**: a dashboard, a project page, the report.
 - **In and out**: the app bar or Ctrl+1; the window opens here, on the master chat. **Show the project** in a session's menu goes to that project's page in Portfolio or Studio; a project or session named in a conversation is a link to its place.
+
+## The master chat panel
+
+The master chat docks on the right side of the window in every place, Conversations, Portfolio, Studio and Report, so JP answers questions from it without going to each session (Teams' and Outlook's Copilot pane; VS Code, Secondary Side Bar). Collapsed, it is a slim tab on the right edge, **Master chat**, with the count of questions waiting in it; a click or **Ctrl+Alt+B** opens it. Open, it is the master chat itself: every waiting question pinned at its top, 1 at a time with < and >, with **Answer**, **Reply** and **Skip**; the conversation; and the message box. Its head has **Open in Conversations** and **Collapse**. Each session still pins its own question, so JP answers in the session or in the panel, as he chooses, and an answer given in 1 place clears the question in both. The panel does not show while the master chat is the conversation open in Conversations, so it never repeats it. It resizes by dragging its edge, and its width and whether it is open are kept.
 
 ## Portfolio
 
@@ -59,7 +64,7 @@ A project's place is the folder it sits in under Orrery: `Studio` goes to Studio
 
 ## Made to be arranged
 
-The list of Conversations and of Report resizes by dragging its edge or with the arrow keys on it, hides and shows with **Ctrl+B**, and moves to the right in Settings (VS Code, Primary Side Bar). **Ctrl+K** opens 1 box that reaches every place, conversation, project and command by typing (VS Code, Command Palette). The list's width, side and visibility, the place shown, each place's state, the split and the folded groups are kept between launches; **Reset layout** puts them back to the master chat alone (VS Code, workbench state). Below 760 px wide the list lies over the conversation while it is shown and hides once a row is picked.
+The list of Conversations and of Report resizes by dragging its edge or with the arrow keys on it, hides and shows with **Ctrl+B**, and moves to the right in Settings (VS Code, Primary Side Bar). The master chat panel resizes the same way and collapses to its tab with **Ctrl+Alt+B**. In the list, project groups reorder by dragging, and **Pin to top** in a session's menu keeps it first in its group. **Customize cards** in the Portfolio's **...** menu picks which 4 facts each card shows. **Ctrl+K** opens 1 box that reaches every place, conversation, project and command by typing (VS Code, Command Palette). The list's width, side and visibility, the panel's width and whether it is open, the place shown, each place's state, the split, the folded groups, their order, the pinned sessions and the card facts are kept between launches; **Reset layout** puts them back to the master chat alone (VS Code, workbench state). Below 760 px wide the list lies over the conversation while it is shown and hides once a row is picked.
 
 ## Status bar
 
@@ -78,16 +83,19 @@ Each statement JP made on the window on 2026-12-10, by its row in `docs/DECISION
 | `DECISIONS.md:40`, the list folds | Each project in the Conversations list folds and unfolds with 1 click, any number open at once, remembered (1, 2). |
 | `DECISIONS.md:40`, updates itself | The list, the conversation and the dashboards update as things happen; the status bar shows **Live** and the time of the last update (every view). |
 | `DECISIONS.md:40`, all pieces work together | 1 record behind every count; a session links to its project's page, a project to its sessions, and the master chat to the Report (1, 5). |
-| `DECISIONS.md:40`, no "waiting for you" in the list | No waiting section, notice, badge or count anywhere but the conversation; a question is pinned only in the master chat and in the session that asks (1, 2). |
+| `DECISIONS.md:40`, no "waiting for you" in the list | No waiting section, notice or badge in the list, the app bar or the status bar; a question is pinned only in the master chat, its panel, and the session that asks, and the panel's slim tab counts the questions in it (1, 2, 4, 9). |
 | `DECISIONS.md:40`, the left covers sessions and projects only | The list holds the master chat, then sessions grouped by project; nothing else (1, 2, 3). |
 | `DECISIONS.md:41`, no standing Stop, Archive or Rename | Stop shows only in place of Send while an answer is written; Rename is a click on the title; Archive is in the **...** menu (1, 2, 3). |
 | `DECISIONS.md:43`, the left column has a purpose | Each row shows what the session last did and its state, not titles and branches (1, 2). |
 | `DECISIONS.md:43`, only projects in focus, the rest under Inactive | In focus open, every other project folded into **Inactive** in the list and dimmed on the dashboard (1, 4). |
 | `DECISIONS.md:43`, a way to navigate sessions and the master chat | Conversations, the first place of the app bar, opens on the master chat with every session beside it (1). |
 | `DECISIONS.md:44`, professional and streamlined | 5 places, 1 list and 1 view each, Fluent 2 throughout, rare actions in menus (every view). |
-| `DECISIONS.md:44`, modular and customizable | The list resizes, hides and moves; 2 conversations split; layout kept and reset (3, and **Made to be arranged**). |
+| `DECISIONS.md:44`, modular and customizable | The list and the master chat panel resize, hide and keep their widths; the list moves sides; project groups reorder; sessions pin to the top of their group; Portfolio cards show the facts JP picks; 2 conversations split; layout kept and reset (3, 9, and **Made to be arranged**). |
 | `DECISIONS.md:44`, easily navigable, everything in sensible places | Named app bar icons, Ctrl+1 to Ctrl+4, Ctrl+K, breadcrumbs and Alt+Left (every view). |
 | `DECISIONS.md:46`, studio files apart from his portfolio | Studio is its own place, and its sessions are their own group in the list (1, 7). |
 | `DECISIONS.md:47`, real separation, no portfolio as a session tab | Portfolio, Studio and Report each own the main area; a project opens as a page, never beside a conversation (4, 5, 7, 8). |
 | `DECISIONS.md:48`, chat and sessions are 1 thing | 1 place and 1 view for the master chat and every session (1, 2, 3). |
-| No 2 views alike, no region repeated | Conversations is a list and a conversation; Portfolio cards; a project page of facts no other view shows; Studio tiles and a table; Report a document. The status bar repeats no count, and no place lists what its main area already shows. |
+| `DECISIONS.md:49`, the master chat's row a slightly different shade, locked there, no pin | The fixed first row of the list, shaded, with no icon (1, 2, 3, 9). |
+| `DECISIONS.md:49`, a collapsible master chat on the right, reached from each session | The master chat panel on the right in every place, collapsed to a slim tab or open (2, 3, 4, 5, 7, 8 collapsed; 9 open). |
+| `DECISIONS.md:49`, answer from the master or in each session | The panel pins every waiting question; each session pins its own; an answer in either clears both (2, 9). |
+| No 2 views alike, no region repeated | Conversations is a list and a conversation, with the master chat panel beside a session, never beside the master chat; Portfolio cards; a project page of facts no other view shows; Studio tiles and a table; Report a document. The status bar repeats no count, and no place lists what its main area already shows. |
