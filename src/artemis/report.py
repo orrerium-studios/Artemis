@@ -401,6 +401,17 @@ def days():
     return sorted((name[:-3] for name in names if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.md", name)), reverse=True)
 
 
+def listed_days():
+    # The days the Report place lists, newest first: each day kept, and the day of the newest report when it was written by a build that kept
+    # no day, as a release before issue 127 does (draft 4, Report).
+    found = days()
+    try:
+        newest = datetime.datetime.fromtimestamp(os.path.getmtime(path())).date().isoformat()
+    except OSError:
+        return found
+    return sorted(set(found) | {newest}, reverse=True)
+
+
 def of_day(day):
     # The report kept for 1 day, or the newest report when the day has none kept; "" when none is written.
     if day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):

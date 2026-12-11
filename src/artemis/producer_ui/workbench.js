@@ -95,7 +95,7 @@ function setStatus(pulse) {
     $("status-live").classList.remove("down");
     $("live-text").textContent = "Live, updated " + clock(new Date());
     $("status-github").textContent = pulse.places ? "GitHub read " + clock(pulse.places) : "GitHub not read yet";
-    if (pulse.cost != null) $("status-cost").textContent = "Today $" + Number(pulse.cost).toFixed(2);
+    if (pulse.cost != null) showCost(pulse.cost);
   }
 }
 
@@ -131,6 +131,46 @@ const drafts = {};
 const itemKey = item => item.kind === "session" ? "session:" + item.id : item.kind === "master" ? "master" : "talk:" + item.project + ":" + item.tab;
 // The steps a session takes with tools, folded into 1 line between its messages.
 const TOOL_STEPS = ["tool", "allowed", "denied", "permission", "ruling"];
+
+// Today's cost, labeled for what it is: the SDK prices each turn at the API's per-token prices, and runs on a subscription plan are not billed
+// per token, so the figure is what the day would cost at API prices, not a charge (docs/DECISIONS.md:23).
+function showCost(cost) {
+  $("status-cost").textContent = "Today: $" + Number(cost).toFixed(2) + " at API prices";
+  $("status-cost").title = "What today's runs and sessions would cost at the API's per-token prices, as the SDK counts them. Runs on a subscription plan are not billed per token, so this is not a charge.";
+}
+
+// A run of a session's steps in plain words, as draft 4 draws it ("Ran 6 commands, read 4 files"): each tool's calls counted under what they
+// did; 1 search names what it looked for. The steps themselves stay inside the fold.
+const STEP_WORDS = {
+  Read: ["read 1 file", "read N files"], Edit: ["edited 1 file", "edited N files"], MultiEdit: ["edited 1 file", "edited N files"], Write: ["wrote 1 file", "wrote N files"],
+  NotebookEdit: ["edited 1 notebook", "edited N notebooks"], Bash: ["ran 1 command", "ran N commands"], PowerShell: ["ran 1 command", "ran N commands"],
+  Glob: ["listed files once", "listed files N times"], Grep: ["searched once", "searched N times"], WebSearch: ["searched the web once", "searched the web N times"],
+  WebFetch: ["read 1 web page", "read N web pages"], Agent: ["handed 1 task to a helper", "handed N tasks to helpers"], Task: ["handed 1 task to a helper", "handed N tasks to helpers"],
+};
+function stepsSummary(steps) {
+  const counts = new Map();
+  let refused = 0, asked = 0;
+  for (const step of steps) {
+    if (step.kind === "denied") { refused++; continue; }
+    if (step.kind === "permission") { asked++; continue; }
+    if (step.kind !== "tool") continue;
+    const text = step.text || "", name = text.split(":")[0].trim() || "a tool";
+    const one = counts.get(name) || { count: 0, text };
+    one.count++;
+    counts.set(name, one);
+  }
+  const said = [];
+  for (const [name, one] of counts) {
+    if (name === "Grep" && one.count === 1) { said.push("searched for " + text60(one.text.slice(5))); continue; }
+    const words = STEP_WORDS[name] || ["used " + name + " once", "used " + name + " N times"];
+    said.push(one.count === 1 ? words[0] : words[1].replace("N", one.count));
+  }
+  if (asked) said.push(asked === 1 ? "asked 1 permission" : "asked " + asked + " permissions");
+  if (refused) said.push(refused === 1 ? "1 call refused" : refused + " calls refused");
+  const line = said.join(", ") || plural(steps.length, "step", "steps");
+  return line.charAt(0).toUpperCase() + line.slice(1);
+}
+const text60 = text => { const one = text.replace(/\s+/g, " ").trim(); return one.length > 60 ? one.slice(0, 59) + "…" : one; };
 
 function drawTurn(t) {
   // 1 item of a chat, made safe by the service: an event in a project (#130), JP's message to a session's question with the session's response
@@ -224,7 +264,7 @@ class Conv {
     known.questions = s.questions || [];
     known.flight = !!s.busy;
     if (s.master) known.master = s.master;
-    $("status-cost").textContent = "Today $" + Number(s.cost || 0).toFixed(2);
+    showCost(s.cost || 0);
     const scroll = this.part(".scroll");
     const stay = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
     if (this.item.kind === "session") this.drawSession(one);
@@ -245,7 +285,8 @@ class Conv {
     this.part(".log").innerHTML = (s.turns.length || s.working ? "" : '<p class="note">No message yet. Ask or tell ' + plain(NAME) + " below.</p>") + s.turns.map(drawTurn).join("") +
       (s.working ? '<div class="q">' + s.working + '</div><div class="a wait writing">' + (s.partial || "Reading the records.") + "</div>" : "");
     this.setWorking(!!s.working, !!s.busy && !s.working);
-    this.part(".box").placeholder = "Ask or tell " + NAME + ". Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message.";
+    // The placeholder is short, as draft 4 draws it, so it fits the narrow window and the panel; the keys are in the box's tooltip.
+    this.keys("Ask or tell " + NAME, "Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message.");
   }
 
   drawSession(s) {
@@ -272,7 +313,7 @@ class Conv {
     let tools = [];
     const flush = () => {
       if (!tools.length) return;
-      parts.push('<details class="steps"><summary>' + tools.length + (tools.length === 1 ? " step: " : " steps: ") + plain(tools.slice(0, 2).map(t => (t.text || "").slice(0, 60)).join("; ")) + "</summary><ol>" + tools.map(t => "<li><b>" + plain(t.kind) + "</b> " + plain((t.text || "").slice(0, 400)) + "</li>").join("") + "</ol></details>");
+      parts.push('<details class="steps"><summary>' + plain(stepsSummary(tools)) + "</summary><ol>" + tools.map(t => "<li><b>" + plain(t.kind) + "</b> " + plain((t.text || "").slice(0, 400)) + "</li>").join("") + "</ol></details>");
       tools = [];
     };
     for (const step of s.steps) {
@@ -294,7 +335,14 @@ class Conv {
     const folds = log.querySelectorAll("details");
     for (const n of opened) if (folds[n]) folds[n].open = true;
     this.setWorking(!!s.working, !s.live);
-    this.part(".box").placeholder = s.live ? "Message this session. Enter sends; Escape stops its turn." : "This session is not running, so it takes no message.";
+    this.keys(s.live ? "Message this session" : "This session is not running", s.live ? "Enter sends, Shift+Enter makes a new line, Escape stops its turn." : "This session is not running, so it takes no message.");
+  }
+
+  keys(placeholder, help) {
+    const box = this.part(".box");
+    box.placeholder = placeholder;
+    box.title = help;
+    box.setAttribute("aria-description", help);
   }
 
   setWorking(working, off) {
@@ -433,8 +481,9 @@ async function loadList() {
 }
 
 function inFocus(g) {
-  // A project is in focus while it has a session that is not finished, or once JP pins it with Focus (JP, 2026-12-10, docs/DECISIONS.md:43).
-  return g.active && (g.sessions.length > 0 || layout.focus.includes(g.name));
+  // A project is in focus while it is active, has a session that is not finished, or is pinned with Focus; only a parked one folds into
+  // Inactive ("currently active/in focus projects", JP, 2026-12-10, docs/DECISIONS.md:43; draft 4).
+  return g.active || g.sessions.length > 0 || layout.focus.includes(g.name);
 }
 
 function ordered(groups) {
@@ -664,7 +713,7 @@ function menuFor(item, session, conv) {
     const pinned = layout.pinned.includes(item.id);
     items.push([pinned ? "Unpin" : "Pin to top", () => { layout.pinned = pinned ? layout.pinned.filter(id => id !== item.id) : layout.pinned.concat(item.id); keep(); listSeen = ""; drawList(); }]);
     items.push(["Rename", () => { if (conv) conv.startRename(); else { openMain(item); setTimeout(() => convs.main && convs.main.startRename(), 300); } }]);
-    items.push(["Archive", () => send("/sessions/archive", { id: item.id, why: "JP archived it in the window" }).then(refreshAll)]);
+    items.push(["Archive", () => send("/sessions/archive", { id: item.id, why: "Archived in the window" }).then(refreshAll)]);
     if (session && session.pull) items.push(["Open the pull request", () => window.open(session.pull.url)]);
     if (session && session.repo) for (const n of session.issues || []) items.push(["Open issue #" + n, () => window.open("https://github.com/" + session.repo + "/issues/" + n)]);
     if (session && session.project) items.push(["Show the project", () => showProject(session.project)]);
@@ -733,12 +782,12 @@ const FACTS = {
   progress: ["Group in progress", p => p.progress == null ? unread(p) : p.progress.length ? plain("In progress: #" + p.progress[0].number + " " + p.progress[0].title) : "Nothing in progress"],
   sessions: ["Sessions", p => p.working + p.blocked ? plural(p.working + p.blocked, "session", "sessions") + ": " + p.working + " working, " + p.blocked + " blocked" : "No session running"],
   decisions: ["Waiting for your decision", p => p.decisions == null ? unread(p) : p.decisions ? plural(p.decisions, "issue waits", "issues wait") + " for your decision" : "Nothing waits for your decision"],
-  merged: ["Last merge", p => p.merged ? plain("Last merge " + ago(p.merged.at)) : "No merge in the checkout on this PC"],
+  merged: ["Last merge", p => p.merged ? plain("Last merge " + ago(p.merged.at)) : p.here === false ? "Not on this computer" : "No merge in the checkout here"],
   pulls: ["Open pull requests", p => p.pulls == null ? unread(p) : plural(p.pulls.length, "open pull request", "open pull requests")],
   ready: ["Ready issues", p => p.ready == null ? unread(p) : plural(p.ready, "issue", "issues") + " Ready"],
   check: ["Checks", p => p.check ? "Checks " + ({ success: "pass", failure: "fail" }[p.check.conclusion] || plain(p.check.status || "")) + " on working" : "No checks run on working"],
 };
-const inFocusCard = p => p.active && (p.working + p.blocked > 0 || layout.focus.includes(p.name));
+const inFocusCard = p => p.active || p.working + p.blocked > 0 || layout.focus.includes(p.name);
 
 async function drawPortfolio() {
   if (layout.portfolioPage) return drawProject(layout.portfolioPage, "portfolio");
@@ -816,16 +865,17 @@ async function drawProject(name, place) {
   const focused = layout.focus.includes(p.name);
   const fact = (label, value, detail) => '<div class="fact"><dt>' + label + "</dt><dd><span>" + value + '</span><span class="fs">' + (detail || "") + "</span></dd></div>";
   const pulls = p.pulls == null ? unread(p) : p.pulls.length ? "<ul>" + p.pulls.slice(0, 5).map(one => '<li><a href="' + plain(one.url) + '" target="_blank" rel="noopener">' + plain(one.title) + "</a>" + (one.isDraft ? ' <span class="note">draft</span>' : "") + "</li>").join("") + "</ul>" : "None open";
-  const body = '<div class="page-head"><h1>' + plain(p.name) + "</h1>" + (p.type ? '<span class="chip">' + plain(p.type) + "</span>" : "") + '<span class="chip">' + dot(p.working ? "running" : "idle") + " " + (p.active ? "Active" : "Parked") + "</span>" +
+  const body = '<div class="page-head"><h1>' + plain(p.name) + "</h1>" + (p.type ? '<span class="chip">' + plain(p.type) + "</span>" : "") + (p.here === false ? '<span class="chip">Not on this computer</span>' : "") + '<span class="chip">' + dot(p.working ? "running" : "idle") + " " + (p.active ? "Active" : "Parked") + "</span>" +
     '<span class="grow"></span>' + (place === "portfolio" ? '<button type="button" id="focus-toggle" aria-pressed="' + focused + '">' + icon("pin", 16) + (focused ? " Focused" : " Focus") + "</button>" : "") +
-    '<button type="button" class="subtle icon-button" id="project-more" aria-haspopup="menu" aria-label="More actions" title="More actions">' + icon("more", 20) + "</button></div>" + readAt(p.read_at) +
+    '<button type="button" class="subtle icon-button" id="project-more" aria-haspopup="menu" aria-label="More actions" title="More actions">' + icon("more", 20) + "</button></div>" +
+    (p.description ? '<p class="note description">' + plain(p.description) + "</p>" : "") + readAt(p.read_at) +
     '<dl class="facts">' +
     fact("In progress", p.progress == null ? unread(p) : p.progress.length ? p.progress.map(one => plain("#" + one.number + " " + one.title)).join("<br>") : "No group in progress") +
     fact("Ready", p.ready == null ? unread(p) : plural(p.ready, "issue", "issues") + " decided \"do\" wait to start") +
     fact("Waiting for your decision", p.decisions == null ? unread(p) : p.decisions ? plural(p.decisions, "issue is", "issues are") + " assigned to you" : "Nothing waits for you", p.slug ? '<a href="https://github.com/' + plain(p.slug) + '/issues" target="_blank" rel="noopener">Its issues on GitHub &#x2197;</a>' : "") +
     fact("Sessions", p.sessions ? plural(p.sessions, "session", "sessions") + ": " + p.working + " working, " + p.blocked + " blocked, " + (p.sessions - p.working - p.blocked) + " finished" : "No session", p.sessions ? '<button type="button" class="linkish" id="to-sessions">Open in Conversations &#x2197;</button>' : "") +
     fact("Open pull requests", pulls) +
-    fact("Last merge", p.merged ? plain(p.merged.title) : "No merge in the checkout on this PC", p.merged ? plain(ago(p.merged.at)) + ", from the checkout on this PC" : "") +
+    fact("Last merge", p.merged ? plain(p.merged.title) : p.here === false ? "Not on this computer" : "No merge in the checkout here", p.merged ? plain(ago(p.merged.at)) + ", from the checkout on this computer" : p.here === false ? "No checkout of it is in your project folders; Settings names them." : "") +
     fact("Last release", p.release ? plain(p.release.tagName) : "No release yet", p.release ? plain(new Date(p.release.publishedAt).toLocaleDateString("en-US", { month: "long", day: "numeric" })) : "") +
     fact("Morning report", p.report ? '<details class="steps"><summary>Its part of the newest morning report</summary>' + p.report + "</details>" : "The morning report has no part for it yet") +
     "</dl>";
@@ -888,8 +938,11 @@ async function drawStudio() {
 
 // The Report: the days kept as a short list beside 1 day's report, each project a section opening with its summary line (docs/WINDOW.md, Report).
 let reportDays = [];
+// Today's date on this computer, as an ISO date.
+const localDay = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+
 function drawReportList() {
-  $("list-body").innerHTML = '<h2 class="list-head">Morning reports</h2><ul class="rows">' + (reportDays.length ? reportDays : [""]).map(day => '<li><button type="button" class="row" data-day="' + plain(day) + '" aria-current="' + ((layout.reportDay || reportDays[0] || "") === day) + '"><span></span><span class="name">' + (day ? new Date(day + "T12:00:00").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "The newest report") + '</span><span class="when">' + (day && day === new Date().toISOString().slice(0, 10) ? "today" : "") + "</span></button></li>").join("") + "</ul>";
+  $("list-body").innerHTML = '<h2 class="list-head">Morning reports</h2><ul class="rows">' + (reportDays.length ? reportDays : [""]).map(day => '<li><button type="button" class="row" data-day="' + plain(day) + '" aria-current="' + ((layout.reportDay || reportDays[0] || "") === day) + '"><span></span><span class="name">' + (day ? new Date(day + "T12:00:00").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "The newest report") + '</span><span class="when">' + (day && day === localDay() ? "today" : "") + "</span></button></li>").join("") + "</ul>";
 }
 
 function openDay(day) {
@@ -915,18 +968,31 @@ async function drawReport() {
     current.nodes.push(node);
   }
   const shown = sections.filter(one => one.title && !/^morning report$/i.test(one.title.trim()));
-  const summary = one => {
-    // Counted from the section's list items, each starting with its kind, as report.py writes them.
-    const lines = one.nodes.flatMap(n => n.querySelectorAll ? [...n.querySelectorAll("li")].map(li => li.textContent.trim()) : []);
-    const count = (word, none) => lines.filter(line => line.startsWith(word + ":") && !line.startsWith(word + ": " + none)).length;
-    const merged = count("Merged", "no pull request"), blocked = count("Blocked", "nothing"), found = count("Found", "no problem"), drift = count("Drift", "none");
-    return [merged ? merged + " merged" : "", blocked ? blocked + " blocked" : "", found ? plural(found, "problem found", "problems found") : "", drift ? drift + " drifted" : ""].filter(Boolean).join(", ") || "Nothing new";
+  // Each line of a section as report.py writes it, "**Label:** what it says (its record)", read once.
+  const linesOf = one => one.nodes.flatMap(n => n.querySelectorAll ? [...n.querySelectorAll("li")] : []).map(li => {
+    const strong = li.querySelector("strong"), label = strong ? strong.textContent.replace(/:$/, "").trim() : "";
+    const text = li.textContent.trim(), rest = strong ? text.slice(strong.textContent.length).trim() : text;
+    return { label, rest, text };
+  });
+  // 1 short line per project, as draft 4 draws it ("3 merged; 2 blocked"): the lines that say something changed or needs you, counted by kind.
+  const COUNTED = [["Merged", "merged", /^no pull request/], ["Running", "running", /^nothing/], ["Blocked", "blocked", /^nothing/], ["Found", "found", /^no problem/], ["Drift", "drifted", /^none/]];
+  const summary = lines => {
+    const said = COUNTED.map(([label, word, none]) => [lines.filter(line => line.label === label && !none.test(line.rest) && !/could not be read/.test(line.rest)).length, word]).filter(([n]) => n).map(([n, word]) => n + " " + word);
+    return said.join("; ") || "Nothing new";
   };
-  const day = r.day ? new Date(r.day + "T12:00:00").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "The newest report";
-  const body = "<h1>" + plain(day) + '</h1><p class="note">The morning report</p>' + (shown.length ? shown.map((one, n) => {
-    const inner = document.createElement("div");
-    for (const node of one.nodes) inner.appendChild(node.cloneNode(true));
-    return '<details class="rsec"' + (n === 0 ? " open" : "") + "><summary>" + chevron() + plain(one.title) + '</summary><p class="rsum">' + plain(summary(one)) + '</p><div class="rbody">' + inner.innerHTML + "</div></details>";
+  // A line in plain words: a merge by its pull request's title; any other line by its label and its first clause, the whole of it in its tooltip.
+  const plainLine = line => {
+    const title = line.label === "Merged" && /"(.+?)"/.exec(line.rest);
+    if (title) return '<li title="' + plain(line.text) + '">' + plain(title[1]) + "</li>";
+    const first = line.rest.split(/; | \(/)[0].replace(/[.:]$/, "");
+    return '<li title="' + plain(line.text) + '">' + (line.label ? "<strong>" + plain(line.label) + ":</strong> " : "") + plain(first.length > 160 ? first.slice(0, 159) + "…" : first) + "</li>";
+  };
+  const built = /Built at (\S+)/.exec(holder.textContent);
+  const written = built ? "The morning report, written at " + clock(built[1]) : "The morning report";
+  const day = r.day ? new Date(r.day + "T12:00:00").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "No report yet";
+  const body = "<h1>" + plain(day) + '</h1><p class="note">' + plain(written) + "</p>" + (shown.length ? shown.map((one, n) => {
+    const lines = linesOf(one);
+    return '<details class="rsec"' + (n === 0 ? " open" : "") + "><summary>" + chevron() + plain(one.title) + '</summary><p class="rsum">' + plain(summary(lines)) + '</p><ul class="rbody">' + lines.map(plainLine).join("") + "</ul></details>";
   }).join("") : r.html);
   setPage([["Report"]], body);
 }
@@ -936,6 +1002,11 @@ async function drawSettings() {
   setPage([["Settings"]], '<h1>Settings</h1><form class="settings-form fields" id="settings-form"><h2>The model of ' + plain(NAME) + "'s own runs</h2>" +
     '<label>Model<select id="model" name="model"><option value="">The default of your plan</option></select></label><label>Or another model, by its exact name<input id="model-other" name="model_other" type="text" autocomplete="off"></label>' +
     '<label>Effort<select id="effort" name="effort"><option value="">The default of the model</option></select></label><p><button class="primary">Save</button> <span class="note" id="saved" role="status"></span></p></form>' +
+    // The GitHub sign-in (issue 177) fills its own section, ahead of the folders, as the folders are found by the accounts it links.
+    '<section id="settings-github"></section>' +
+    '<h2>Project folders</h2><form class="fields" id="folders-form"><p class="note">' + plain(NAME) + " reads your projects from your own git checkouts in these folders; it keeps no copy of them. A project of yours on GitHub with no checkout here shows as not on this computer.</p>" +
+    '<label>1 folder a line, by its full path<textarea id="folders" name="folders" rows="5" spellcheck="false"></textarea></label><p class="note" id="folders-how"></p>' +
+    '<p><button class="primary">Save</button> <button type="button" id="folders-find">Find again</button> <span class="note" id="folders-saved" role="status"></span></p></form>' +
     '<h2>Layout</h2><div class="fields"><label>The list sits on the<select id="list-side"><option value="left">left</option><option value="right">right</option></select></label>' +
     '<p><button type="button" id="reset-layout">Reset layout</button> <span class="note">The master chat alone in Conversations, every width, fold and pin back to its start.</span></p></div>');
   const s = await getJson("/settings");
@@ -948,6 +1019,29 @@ async function drawSettings() {
   $("list-side").value = layout.listRight ? "right" : "left";
   $("list-side").addEventListener("change", () => { layout.listRight = $("list-side").value === "right"; keep(); applyLayout(); });
   $("reset-layout").addEventListener("click", resetLayout);
+  const showFolders = held => {
+    $("folders").value = held.folders.join("\n");
+    $("folders-how").textContent = !held.at ? "Not found yet: Find again looks for them." : (held.found ? "Found from your checkouts of " : "Chosen by you; your projects are those of ") + (held.owners.join(", ") || "no GitHub account yet") + ".";
+  };
+  getJson("/folders").then(showFolders).catch(error => { $("folders-saved").textContent = error.message; });
+  $("folders-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const reply = await send("/folders", { folders: $("folders").value });
+    if (!reply.ok) { $("folders-saved").textContent = await reply.text(); return; }
+    showFolders(await reply.json());
+    $("folders-saved").textContent = "Saved.";
+    listSeen = "";
+    loadList();
+  });
+  $("folders-find").addEventListener("click", async () => {
+    $("folders-saved").textContent = "Looking for your checkouts.";
+    const reply = await send("/folders/find");
+    if (!reply.ok) { $("folders-saved").textContent = await reply.text(); return; }
+    showFolders(await reply.json());
+    $("folders-saved").textContent = "Found again.";
+    listSeen = "";
+    loadList();
+  });
   $("settings-form").addEventListener("submit", async event => {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(event.target));

@@ -139,7 +139,7 @@ button.title:disabled { opacity: 1; cursor: default; }
 .scroll > * { max-width: 56rem; margin-left: auto; margin-right: auto; }
 .page-body { max-width: 72rem; }
 .card { background: var(--bg1); border: 1px solid var(--stroke2); border-radius: 8px; padding: 12px 16px; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-.asked { flex: none; margin: 12px 20px 0; max-height: 34vh; overflow-y: auto; background: var(--warn-soft); border-color: var(--warn-stroke); }
+.asked { margin: 12px 0; background: var(--warn-soft); border-color: var(--warn-stroke); }
 .card-head { display: flex; align-items: center; gap: 8px; }
 .card-head h2 { flex: 1; margin: 0; }
 .moves { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -329,7 +329,8 @@ table.grid tbody tr.link:hover { background: var(--bg-hover); }
 .rsec > summary::-webkit-details-marker { display: none; }
 .rsec:not([open]) > summary .chevron { transform: rotate(-90deg); }
 .rsum { color: var(--fg2); margin: 0 0 8px 20px; }
-.rsec .rbody { margin-left: 20px; }
+.rsec .rbody { margin: 0 0 8px 20px; padding-left: 20px; }
+.rsec .rbody li { margin: 2px 0; overflow-wrap: anywhere; }
 .list-head { padding: 12px 16px 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--fg2); font-weight: 600; margin: 0; }
 .status-item.live { gap: 6px; }
 .status-item.live .dot { background: var(--ok); }
@@ -339,3 +340,5 @@ table.grid tbody tr.link:hover { background: var(--bg-hover); }
 .dialog label { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
 .status-item { white-space: nowrap; display: inline-flex; align-items: center; }
 @media (max-width: 760px) { .status-item.wide { display: none; } }
+/* A step's own lines, as its "You see:" line, under it inside its list item (C131). */
+li > .more { display: block; color: var(--fg2); }

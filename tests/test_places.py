@@ -12,7 +12,7 @@ import unittest
 # the local checkout, what lives only on GitHub from the snapshot, and a stale snapshot is refreshed in the background (RFC 5861).
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import company, coordinator, places, producer, projects, report, supervisor, workspace
+from artemis import company, coordinator, folders, places, producer, projects, report, supervisor, workspace
 
 LEDGER = {"started": [{"session_id": "s-1", "repo": "o/beam", "issues": [15], "title": "Beam: #15 A crash", "branch": "group-15", "state": "running"},
                       {"session_id": "s-2", "repo": "o/user-folder", "issues": [3], "title": "UserFolder: #3 Hooks", "branch": "group-3", "state": "blocked", "blocked": "waits"}]}
@@ -38,9 +38,11 @@ class Case(unittest.TestCase):
             os.makedirs(folder)
             git(folder, "init", "-q", "-b", report.BASE)
             git(folder, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", title)
-        catalog = [{"name": "Beam", "folder": self.beam, "active": True}, {"name": "Artemis", "folder": self.artemis, "active": True}]
-        self.patch(projects, "catalog", lambda repos=None, parked=None: [dict(one) for one in catalog])
-        self.patch(workspace, "slug_of", lambda folder: "o/" + os.path.basename(folder).lower() if folder else None)
+            git(folder, "remote", "add", "origin", f"https://github.com/o/{os.path.basename(folder)}.git")
+        # The user's project folders (C10), as Settings keeps them, and no project parked.
+        folders.LISTED.clear()
+        folders.keep([os.path.dirname(self.beam), os.path.dirname(self.artemis)], ["o"])
+        self.patch(folders, "parked", lambda: set())
         self.patch(coordinator, "read_ledger", lambda: json.loads(json.dumps(LEDGER)))
         self.patch(projects, "section", lambda name, text=None: "")
         places.MERGES.clear()
@@ -180,6 +182,80 @@ class PlacesCase(Case):
         self.assertEqual(sorted(found["repos"]), ["o/artemis", "o/beam", "o/user-folder"])
         self.assertEqual(sum(1 for call in self.github if call[0] == "open_issues"), 3)
         self.assertEqual(places.snapshot()["at"], producer.load(places.READ_AT, None))
+
+
+class FoldersCase(Case):
+    # C10 (docs/DECISIONS.md:53): Artemis works for any user's setup. Its projects are the user's own checkouts, in folders the user's setting
+    # names, found by default from the checkouts whose origin is a repository of the user's GitHub owners; nothing assumes this studio's folders.
+    def checkout(self, *parts, origin=None):
+        folder = os.path.join(self.home, *parts)
+        os.makedirs(folder)
+        git(folder, "init", "-q", "-b", report.BASE)
+        if origin:
+            git(folder, "remote", "add", "origin", origin)
+        return folder
+
+    def setUp(self):
+        super().setUp()
+        # A user who has not run setup yet.
+        producer.save(folders.SETTING, {})
+        self.home = os.path.join(self.root, "home")
+        # A user with no Orrery folder: checkouts in 2 other folders, 1 of them 2 levels down, by HTTPS and by SSH.
+        self.alpha = self.checkout("Code", "Alpha", origin="https://github.com/o/Alpha.git")
+        self.beta = self.checkout("Work", "Games", "Beta", origin="git@github.com:o/Beta.git")
+        # Not the user's projects: a checkout of another owner, a checkout in a folder never searched, and a worktree, whose .git is a file.
+        self.checkout("Code", "Fork", origin="https://github.com/someone/Fork.git")
+        self.checkout("AppData", "Cached", origin="https://github.com/o/Cached.git")
+        os.makedirs(os.path.join(self.home, "Code", "Alpha-worktree"))
+        with open(os.path.join(self.home, "Code", "Alpha-worktree", ".git"), "w", encoding="utf-8") as f:
+            f.write("gitdir: elsewhere\n")
+        # A project not yet on GitHub, in a folder beside 1 of the user's.
+        self.checkout("Work", "Tools", "Delta")
+        self.patch(os.path, "expanduser", lambda path: self.home if path == "~" else path)
+
+    def test_known_bad_a_user_with_no_orrery_folder_has_their_own_folders_found_and_listed(self):
+        # Known bad: until C10 the projects came from the studio's routine, which reads the folders under Orrery on 1 PC, so any other user
+        # saw no project at all.
+        found = folders.find(["o"])
+        self.assertEqual(sorted(found[:2]), [os.path.join(self.home, "Code"), os.path.join(self.home, "Work", "Games")])
+        self.assertEqual(found[2:], [os.path.join(self.home, "Work", "Tools")])
+        folders.keep(found, ["o"], found=True)
+        rows = {row["name"]: row for row in folders.projects()}
+        self.assertEqual(sorted(rows), ["Alpha", "Beta", "Delta"])
+        self.assertEqual((rows["Beta"]["slug"], rows["Beta"]["type"], rows["Beta"]["place"]), ("o/beta", "Game", "Portfolio"))
+        self.assertEqual((rows["Delta"]["slug"], rows["Delta"]["type"]), (None, "Tool"))
+        self.assertEqual(rows["Alpha"]["folder"], self.alpha)
+
+    def test_setup_finds_the_folders_once_and_keeps_a_choice_the_user_made(self):
+        # `artemis setup` finds the folders from the owners GitHub's sign-in names; the user's own choice, made in Settings, is kept as it is.
+        producer.save(folders.SPEC["owners_key"], ["O"])
+        kept = folders.setup()
+        self.assertTrue(kept["found"])
+        self.assertEqual(kept["owners"], ["o"])
+        self.assertIn(os.path.join(self.home, "Code"), kept["folders"])
+        folders.keep([os.path.join(self.home, "Work", "Games")])
+        self.assertEqual(folders.setup()["folders"], [os.path.join(self.home, "Work", "Games")])
+        self.assertIn(os.path.join(self.home, "Code"), folders.find_again()["folders"])
+        with self.assertRaises(ValueError):
+            folders.keep(["not a full path"])
+        self.assertEqual(producer.journal_tail(1)[0]["kind"], "project folders")
+        self.assertIn("Settings, Project folders", folders.told(folders.held()))
+
+    def test_a_project_with_no_checkout_here_shows_in_full_from_github_marked_not_on_this_computer(self):
+        folders.keep([os.path.join(self.home, "Code")], ["o"])
+        producer.save(places.SNAPSHOT, {"at": producer.stamp(), "listed": {"o/Alpha": "", "o/Gamma": "The gamma app."}, "decisions": {"o/gamma": 1},
+                                        "repos": {"o/gamma": {"issues": [{"number": 4, "title": "Start", "labels": ["do"]}], "pulls": [], "check": None, "release": None}}})
+        shown = places.page("Gamma", starter=lambda: None)
+        self.assertEqual((shown["here"], shown["description"], shown["ready"], shown["decisions"], shown["merged"]), (False, "The gamma app.", 1, 1, None))
+        self.assertTrue(places.page("Alpha", starter=lambda: None)["here"])
+        self.assertEqual(self.github, [], "a page called GitHub while it opened")
+
+    def test_the_refresh_lists_the_owners_repositories_with_their_descriptions(self):
+        listed = [{"nameWithOwner": "o/Alpha", "description": "First.", "isArchived": False, "isFork": False},
+                  {"nameWithOwner": "o/Old", "description": "", "isArchived": True, "isFork": False},
+                  {"nameWithOwner": "o/Copy", "description": "", "isArchived": False, "isFork": True}]
+        self.assertEqual(places.listing(["o"], lambda *words: listed), {"o/Alpha": "First."})
+        self.assertIsNone(places.listing(["o"], lambda *words: None), "an unread list must not empty the projects")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # The Workspace of the window (issues 139 and 140; JP, 2026-12-10, docs/DECISIONS.md, the Workspace picture, "Approve (Recommended)"): 1 list of
-# every project with its conversations and its sessions, the studio first and then each project the routine covers, Beam first, the parked ones
-# last, beside 1 pane that holds the conversation or session picked. Everything is read from its record when asked: the projects from the routine
-# (projects.catalog), the conversations from the store, the sessions from the ledger coordinator.json, the sessions Artemis runs now and each
+# every project with its conversations and its sessions, the studio first and then each project of the user, the active ones first, beside 1
+# pane that holds the conversation or session picked. Everything is read from its record when asked: the projects from the user's folders and
+# GitHub (places.repositories; C10, docs/DECISIONS.md:53), the conversations from the store, the sessions from the ledger coordinator.json, the sessions Artemis runs now and each
 # session's own record sessions/<id>.jsonl, so nothing is copied (C78).
 import functools
 import json
@@ -138,18 +138,6 @@ def sessions_by_repo():
     return found
 
 
-# The studio's repositories outside the project roots, placed in Studio by name (docs/WINDOW.md, A project's place).
-STUDIO_BY_NAME = ("user-folder", "userfolder")
-
-
-def place_of(kind, slug=None):
-    # A project's place in the window: the studio's own repositories in Studio, apart from JP's portfolio of games, apps and tools (JP, 2026-12-10,
-    # docs/DECISIONS.md:46); a project's place is the folder it sits in under Orrery, and a repository outside them is placed by its name.
-    if kind:
-        return "Studio" if kind == "Studio" else "Portfolio"
-    return "Studio" if (slug or "").split("/")[-1].lower() in STUDIO_BY_NAME else "Portfolio"
-
-
 def conversations(project):
     # A project's conversations, newest first, each with its title and the time of its last item.
     held = producer.talks(project)
@@ -157,21 +145,23 @@ def conversations(project):
 
 
 def tree():
-    # The Workspace's list: the studio, then each project of the routine, each with its conversations and its sessions, the done sessions apart.
+    # The Workspace's list: the studio, then each project of the user (places.repositories; C10), each with its conversations and its sessions,
+    # the done sessions apart.
+    from artemis import places
     by_repo = sessions_by_repo()
-    from artemis import company
     groups = [{"name": "", "title": "Studio", "active": True, "place": "", "master": producer.master_tab(), "conversations": conversations(""), "sessions": [], "done": []}]
     placed = set()
-    for one in projects.catalog():
-        slug = slug_of(one["folder"])
+    for one in places.repositories():
+        slug = one["slug"]
         held = by_repo.get((slug or "").lower(), [])
         placed.add((slug or "").lower())
-        groups.append({"name": one["name"], "title": one["name"], "active": one["active"], "slug": slug, "place": place_of(company.kind_of(one["folder"])), "conversations": conversations(one["name"]),
+        groups.append({"name": one["name"], "title": one["name"], "active": one["active"], "slug": slug, "place": one["place"], "here": bool(one["folder"]), "conversations": conversations(one["name"]),
                        "sessions": [s for s in held if s["mark"] != "done"], "done": [s for s in held if s["mark"] == "done"]})
-    # A session of a repository the routine does not cover, as one a hand-off started elsewhere, is listed under its repository, so none is hidden.
+    # A session of a repository none of the user's projects names, as one a hand-off started elsewhere, is listed under its repository, so none
+    # is hidden.
     for slug, held in by_repo.items():
         if slug and slug not in placed:
-            groups.insert(len([g for g in groups if g["active"]]), {"name": slug, "title": slug.split("/")[-1], "active": True, "slug": slug, "place": place_of(None, slug), "conversations": conversations(slug),
+            groups.insert(len([g for g in groups if g["active"]]), {"name": slug, "title": slug.split("/")[-1], "active": True, "slug": slug, "place": "Portfolio", "here": False, "conversations": conversations(slug),
                                                                     "sessions": [s for s in held if s["mark"] != "done"], "done": [s for s in held if s["mark"] == "done"]})
     return groups
 
@@ -220,7 +210,8 @@ def session(session_id, reader=None, starter=None):
     entry = entry or {"session_id": session_id, "repo": live.get("slug"), "issues": live.get("issues"), "title": live.get("name")}
     key = f"{producer_store.SESSION}{producer_store.norm_key(session_id)}"
     steps = live["steps"] if live else record(session_id, 200)
-    name = next((one["name"] for one in projects.catalog() if (slug_of(one["folder"]) or "").lower() == (entry.get("repo") or "").lower()), entry.get("repo") or "")
+    from artemis import places
+    name = next((one["name"] for one in places.repositories() if (one["slug"] or "") == (entry.get("repo") or "").lower()), entry.get("repo") or "")
     return {
         "id": session_id, "title": (live or {}).get("name") or entry.get("title") or session_id, "project": name, "repo": entry.get("repo"),
         "issues": entry.get("issues") or [], "branch": entry.get("branch"), "pull": pull_of(entry.get("repo"), entry.get("branch"), reader=reader, starter=starter),

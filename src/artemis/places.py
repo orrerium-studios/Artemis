@@ -1,9 +1,10 @@
-# The places of the window that show projects (docs/WINDOW.md; JP, 2026-12-10, docs/DECISIONS.md:46 to 51): Portfolio, the dashboard of JP's
-# games, apps and tools, with each project's page; and Studio, the studio's own repositories, apart from his portfolio.
-# No view waits on GitHub (JP, 2026-12-10, docs/DECISIONS.md:51; stale-while-revalidate, RFC 5861): what git holds, the last merge, is read from
-# JP's local checkouts under Orrery; what lives only on GitHub (issues, pull requests, checks, releases, the issues assigned to JP) comes from a
-# snapshot that the service refreshes in the background on its poll, and that a view asks to refresh, without waiting, when it is older than
-# SPEC["refresh_minutes"]. The view shows when the snapshot was read. Nothing is copied by hand (C78): the snapshot is a cache of GitHub's record.
+# The places of the window that show projects (docs/WINDOW.md; JP, 2026-12-10, docs/DECISIONS.md:46 to 53): Portfolio, the dashboard of the
+# user's games, apps and tools, with each project's page; and Studio, the studio's own repositories, apart from the portfolio.
+# No view waits on GitHub (docs/DECISIONS.md:51; stale-while-revalidate, RFC 5861): what git holds, the last merge, is read from the user's own
+# checkouts in the folders of their setting (folders.py; C10, docs/DECISIONS.md:53); what lives only on GitHub (the owners' repositories, their
+# issues, pull requests, checks and releases, what waits for the user's decision) comes from a snapshot that the service refreshes in the
+# background on its poll, and that a view asks to refresh, without waiting, when it is older than SPEC["refresh_minutes"]. The view shows when the
+# snapshot was read. Nothing is copied by hand (C78): the snapshot is a cache of GitHub's record.
 import concurrent.futures
 import os
 import re
@@ -12,7 +13,7 @@ import sys
 import threading
 import time
 
-from artemis import company, coordinator, producer, projects, report, supervisor, workspace
+from artemis import company, coordinator, folders, producer, projects, report, supervisor, workspace
 
 SPEC = producer.AUDIT["places"]
 SNAPSHOT = "places snapshot"
@@ -21,26 +22,33 @@ READ_AT = "places read at"
 REFRESHING = threading.Lock()
 # The last merge of each checkout as last read, with when.
 MERGES = {}
-# A project's type as a card names it, from the folder it sits in.
-TYPES = {"Games": "Game", "Apps": "App", "Tools": "Tool", "Studio": "Studio"}
 
 
-def repositories(slug_of=None):
-    # Every project of the catalog, with its slug, place and type, and each studio repository outside the project roots that the ledger names.
-    listed = []
-    for one in projects.catalog():
-        kind = company.kind_of(one["folder"])
-        listed.append({"name": one["name"], "folder": one["folder"], "active": one["active"], "slug": (slug_of or workspace.slug_of)(one["folder"]) if one["folder"] else None,
-                       "place": workspace.place_of(kind), "type": TYPES.get(kind, kind)})
-    known = {(one["slug"] or "").lower() for one in listed}
+def repositories(listed=None):
+    # Every project of the user (folders.projects): each checkout in the user's folders and each repository of the owners on GitHub with none
+    # here, as the snapshot last listed them; then each studio repository a session of the ledger worked in that neither names.
+    rows = folders.projects((snapshot() or {}).get("listed") if listed is None else listed)
+    known = {(one["slug"] or "").lower() for one in rows}
     for slug in sorted({(entry.get("repo") or "").lower() for entry in coordinator.read_ledger().get("started", [])}):
-        if slug and slug not in known and workspace.place_of(None, slug) == "Studio":
-            listed.append({"name": slug.split("/")[-1], "folder": None, "active": True, "slug": slug, "place": "Studio", "type": "Studio"})
-    return listed
+        if slug and slug not in known and slug.split("/")[-1] in folders.STUDIO_BY_NAME:
+            rows.append({"name": slug.split("/")[-1], "folder": None, "active": True, "slug": slug, "place": "Studio", "type": "Studio"})
+    return rows
+
+
+def listing(owned, reader=None):
+    # The repositories of the owners on GitHub, not archived and not forks, as {owner/name in GitHub's case: its 1-line description}; None when
+    # GitHub cannot be read.
+    ask, found = reader or producer.gh_json, {}
+    for owner in owned:
+        got = ask("repo", "list", owner, "--limit", str(SPEC["listed_limit"]), "--json", "nameWithOwner,description,isArchived,isFork")
+        if not isinstance(got, list):
+            return None
+        found.update({one["nameWithOwner"]: one.get("description") or "" for one in got if not one.get("isArchived") and not one.get("isFork")})
+    return dict(sorted(found.items(), key=lambda item: item[0].lower()))
 
 
 def last_merge(folder, starter=None):
-    # The last commit on the base branch of JP's local checkout, as git holds it, with no GitHub call; None when the folder is not a checkout. A
+    # The last commit on the base branch of the user's local checkout, as git holds it, with no GitHub call; None when the folder is not a checkout. A
     # read is kept, and once older than git_keep_seconds it is still returned while git reads it again in the background (RFC 5861), so only
     # the first read of a checkout, which warm makes at the service's start, waits on git.
     held = MERGES.get(folder)
@@ -66,9 +74,12 @@ def merge_again(folder):
 
 
 def warm():
-    # Reads what the places need from this PC, the catalog, each repository's slug and each checkout's last merge, so the first view JP opens
+    # Reads what the places need from this computer, the user's projects and each checkout's last merge, so the first view the user opens
     # after the service starts does not wait on it (docs/DECISIONS.md:51). The service runs it in the background at its start.
     try:
+        # A user with no project folders yet, as on the service's first start before `artemis setup`, has them found now (C10).
+        if not folders.held()["at"]:
+            folders.setup()
         merges([row for row in repositories() if row["folder"]])
         # The sessions' records, read once into their cache, so a place's counts of sessions are read from it.
         workspace.sessions_by_repo()
@@ -93,7 +104,7 @@ def read_merge(folder):
 
 def merge_title(subject, body):
     # A merge commit GitHub makes says "Merge pull request #N from <branch>", and the pull request's title is the first line of its body: the
-    # title, with its number, is what JP knows the merge by.
+    # title, with its number, is what the user knows the merge by.
     found = re.match(r"Merge pull request #(\d+) from \S+$", subject.strip())
     title = next((line.strip() for line in body.splitlines() if line.strip()), "")
     return f"{title} (#{found.group(1)})" if found and title else subject
@@ -123,13 +134,17 @@ def read_repository(slug, reader=None, lister=None):
             "release": released[0] if isinstance(released, list) and released else None}
 
 
-def refresh(reader=None, lister=None, slug_of=None):
-    # Reads GitHub for every repository of both places, side by side, and keeps it as the snapshot the views read; 1 refresh at a time, and a
-    # second asked while one runs returns at once with None.
+def refresh(reader=None, lister=None, owned=None):
+    # Lists the owners' repositories on GitHub, then reads GitHub for every repository of both places, side by side, and keeps both as the
+    # snapshot the views read; 1 refresh at a time, and a second asked while one runs returns at once with None. A list GitHub does not give
+    # keeps the one the snapshot held.
     if not REFRESHING.acquire(blocking=False):
         return None
     try:
-        rows = [row for row in repositories(slug_of) if row["slug"]]
+        listed = listing(folders.held()["owners"] if owned is None else owned, reader)
+        if listed is None:
+            listed = (snapshot() or {}).get("listed") or []
+        rows = [row for row in repositories(listed) if row["slug"]]
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             waited = pool.submit(company.waiting, report.owner_login(), reader)
             read = dict(zip([row["slug"].lower() for row in rows], pool.map(lambda row: read_repository(row["slug"], reader, lister), rows)))
@@ -139,7 +154,7 @@ def refresh(reader=None, lister=None, slug_of=None):
             decided = {}
             for issue in assigned:
                 decided[issue["repo"].lower()] = decided.get(issue["repo"].lower(), 0) + 1
-        held = {"at": producer.stamp(), "repos": read, "decisions": decided}
+        held = {"at": producer.stamp(), "listed": listed, "repos": read, "decisions": decided}
         producer.save(SNAPSHOT, held)
         producer.save(READ_AT, held["at"])
         return held
@@ -175,7 +190,7 @@ CHILD = {}
 
 def refresh_apart(opener=None):
     # Starts the refresh in a process of its own, `python -m artemis places`, and returns at once. Its reads of GitHub run apart from the
-    # service's: on a thread of the service they held its interpreter lock, and a view opened during a refresh on JP's records took up to 2.3
+    # service's: on a thread of the service they held its interpreter lock, and a view opened during a refresh on a studio's records took up to 2.3
     # seconds (docs/DECISIONS.md:51). 1 such process at a time; False while one runs.
     running = CHILD.get("process")
     if running is not None and running.poll() is None:
@@ -199,7 +214,7 @@ def refresh_quietly():
 
 
 def counts(held):
-    # A project's sessions as the list counts them: working (running or asking JP) and blocked.
+    # A project's sessions as the list counts them: working (running or asking the user) and blocked.
     return {"working": sum(one["mark"] in ("running", "asks") for one in held), "blocked": sum(one["mark"] == "blocked" for one in held)}
 
 
@@ -209,7 +224,11 @@ def facts(row, held, merged, by_repo):
     got = ((held or {}).get("repos") or {}).get(slug) or {}
     found = got.get("issues")
     decided = (held or {}).get("decisions")
-    return {"name": row["name"], "type": row["type"], "active": row["active"], "slug": row["slug"], "merged": merged, **counts(by_repo.get(slug, [])),
+    listed = (held or {}).get("listed")
+    described = {name.lower(): text for name, text in listed.items()} if isinstance(listed, dict) else {}
+    # here: whether the project has a checkout in the user's folders; a project with none shows in full from GitHub, marked not on this computer.
+    return {"name": row["name"], "type": row["type"], "active": row["active"], "slug": row["slug"], "here": bool(row["folder"]), "description": described.get(slug, ""),
+            "merged": merged, **counts(by_repo.get(slug, [])),
             "read": bool(got), "progress": None if found is None else [{"number": one["number"], "title": one["title"]} for one in found if supervisor.PROGRESS in one["labels"]],
             "ready": None if found is None else sum("do" in one["labels"] and supervisor.PROGRESS not in one["labels"] for one in found),
             "decisions": None if decided is None else decided.get(slug, 0), "pulls": got.get("pulls"), "check": got.get("check"), "release": got.get("release")}
@@ -225,7 +244,7 @@ def place(name, starter=None):
 
 
 def portfolio(starter=None):
-    # The Portfolio dashboard: JP's games, apps and tools, each as a card (docs/WINDOW.md, Portfolio).
+    # The Portfolio dashboard: the user's games, apps and tools, each as a card (docs/WINDOW.md, Portfolio).
     rows, at = place("Portfolio", starter)
     return {"projects": rows, "read_at": at}
 
@@ -237,7 +256,7 @@ def lately(names, count):
 
 
 def studio(starter=None):
-    # The Studio's Overview: the studio's own repositories, apart from JP's portfolio (docs/WINDOW.md, Studio).
+    # The Studio's Overview: the studio's own repositories, apart from the user's portfolio (docs/WINDOW.md, Studio).
     rows, at = place("Studio", starter)
     return {"repositories": rows, "lately": lately({row["name"] for row in rows}, SPEC["lately"]), "read_at": at}
 

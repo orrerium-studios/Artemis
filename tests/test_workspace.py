@@ -10,7 +10,7 @@ import unittest
 # routine's folders, the ledger and GitHub.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import company, coordinator, producer, producer_store, projects, workspace
+from artemis import company, coordinator, folders, producer, producer_store, projects, workspace
 
 ROOT = "C:/Users/jp/Orrery"
 REPOS = [ROOT + "/Studio/StudioPolicy", ROOT + "/Games/Beam", ROOT + "/Studio/Artemis", ROOT + "/Games/SlowLight"]
@@ -37,6 +37,9 @@ class Case(unittest.TestCase):
         for owner, name, value in ((jobs, "routine_repositories", lambda repos=None: [repo for repo in (repos or REPOS) if "SlowLight" not in repo]),
                                    (projects, "catalog", lambda repos=None, parked=None: real(REPOS, PARKED)),
                                    (workspace, "slug_of", lambda folder: "o/" + os.path.basename(folder).lower() if folder else None),
+                                   # The user's checkouts and the parked projects (C10, folders.py), as stand-ins.
+                                   (folders, "checkouts", lambda folders=None, owned=None: [("o/" + os.path.basename(repo).lower(), repo) for repo in REPOS]),
+                                   (folders, "parked", lambda: {one.lower() for one in PARKED}),
                                    (coordinator, "read_ledger", lambda: json.loads(json.dumps(LEDGER)))):
             self.addCleanup(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
@@ -50,13 +53,13 @@ class WorkspaceCase(Case):
         producer.new_conversation("Beam")
         producer_store.ask_for_session(producer.store(), "s-4", "Beam: #16 A question", "Which lane?", ["A"], producer.stamp())
         groups = workspace.tree()
-        self.assertEqual([(g["title"], g["active"]) for g in groups], [("Studio", True), ("Beam", True), ("StudioPolicy", True), ("Artemis", True), ("SlowLight", False)])
+        self.assertEqual([(g["title"], g["active"]) for g in groups], [("Studio", True), ("Beam", True), ("Artemis", True), ("StudioPolicy", True), ("SlowLight", False)])
         beam = groups[1]
         self.assertEqual([c["title"] for c in beam["conversations"]][1], "Where is Beam?")
         self.assertEqual(len(beam["conversations"]), 2)
         self.assertEqual([(s["title"], s["mark"]) for s in beam["sessions"]], [("Beam: #16 A question", "asks"), ("Beam: #15 A crash", "running")])
         self.assertEqual([(s["title"], s["mark"]) for s in beam["done"]], [("Beam: #12 Old work", "done")])
-        self.assertEqual([(s["title"], s["mark"]) for s in groups[3]["sessions"]], [("Artemis: #7 Window", "blocked")])
+        self.assertEqual([(s["title"], s["mark"]) for s in groups[2]["sessions"]], [("Artemis: #7 Window", "blocked")])
         self.assertEqual(groups[0]["sessions"], [])
         # The control: every session of the ledger is in the list once, under its own project.
         placed = [s["id"] for g in groups for s in g["sessions"] + g["done"]]

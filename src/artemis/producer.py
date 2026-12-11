@@ -430,6 +430,12 @@ def to_html(markdown):
             close("ul")
             out.append(("" if block else "<ul>") + f"<li>{item.group(1)}</li>")
             block = "ul"
+        elif block in ("ol", "ul") and not text.strip():
+            # A blank line inside a list keeps it open, so a step's own lines after it stay in its item (CommonMark, list items).
+            continue
+        elif block in ("ol", "ul") and (line[:1].isspace() or text.startswith("You see:")):
+            # A step's indented line, or its "You see:" line (C131), is part of its list item, on a line of its own.
+            out[-1] = out[-1][: -len("</li>")] + f'<span class="more">{text.strip()}</span></li>'
         else:
             close()
             if head:
@@ -1067,7 +1073,7 @@ def site(runner=None, port=None):
         from artemis import report
         day = request.query_params.get("day") or ""
         text = await run_in_threadpool(report.of_day, day)
-        days = await run_in_threadpool(report.days)
+        days = await run_in_threadpool(report.listed_days)
         return JSONResponse({"html": to_html(text or "The morning report is not written yet: the service writes it after its first pass."), "day": day if day in days else (days[0] if days else ""), "days": days}, headers=fresh)
 
     async def portfolio_page(request):
@@ -1237,6 +1243,23 @@ def site(runner=None, port=None):
         problem = await run_in_threadpool(set_settings, await form(request))
         return PlainTextResponse(problem, 400) if problem else PlainTextResponse("Saved. It holds from the next message.")
 
+    async def folders_page(request):
+        # The user's project folders (C10): GET reads the setting; POST keeps the folders given, 1 full path a line, as the user's choice.
+        from artemis import folders
+        if request.method == "GET":
+            return JSONResponse(await run_in_threadpool(folders.held), headers=fresh)
+        given = [line for line in ((await form(request)).get("folders") or "").splitlines() if line.strip()]
+        try:
+            kept = await run_in_threadpool(folders.keep, given)
+        except ValueError as error:
+            return PlainTextResponse(str(error), 400)
+        return JSONResponse(kept, headers=fresh)
+
+    async def folders_find(request):
+        # Finds the user's project folders again, as `artemis setup` does, in place of the ones kept.
+        from artemis import folders
+        return JSONResponse(await run_in_threadpool(folders.find_again), headers=fresh)
+
     async def events(request):
         async def stream():
             last, quiet = None, 0
@@ -1289,7 +1312,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/interrupt", session_interrupt, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/interrupt", session_interrupt, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]), Route("/folders", folders_page, methods=["GET", "POST"]), Route("/folders/find", folders_find, methods=["POST"]),
         Route("/workspace", workspace_list), Route("/workspace/session", workspace_session), Route("/report", report_page), Route("/company", company_page), Route("/portfolio", portfolio_page), Route("/studio", studio_page), Route("/place/project", place_project), Route("/tab", tab_open, methods=["POST"]), Route("/tab/rename", tab_open, methods=["POST"]), Route("/stop", stop, methods=["POST"]), Route("/takeback", take, methods=["POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
@@ -1589,6 +1612,9 @@ def main(args=None):
         report.show()
     elif job == "setup":
         print(setup())
+        # The GitHub sign-in (issue 177) takes its step here, before the folders, as the folders are found by the accounts it links.
+        from artemis import folders
+        print(folders.told(folders.setup()))
     else:
         sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|stop|archive|rename ... | status | report | setup")
 

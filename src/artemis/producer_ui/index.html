@@ -54,10 +54,11 @@
       <form class="rename" hidden><label class="grow"><span class="hide">New title</span><input class="rename-to" type="text" autocomplete="off"></label><button>Rename</button><button type="button" class="subtle rename-cancel">Cancel</button><span role="status" class="note rename-status"></span></form>
       <p class="chips"></p></div>
       <span class="head-actions"></span></div>
-    <article class="card asked" aria-label="Questions waiting for you" hidden></article>
     <div class="scroll" tabindex="0" role="region" aria-label="Conversation">
       <article class="card opening-card" aria-label="What changed" hidden><div class="opening"></div><p><button type="button" class="subtle to-report">Open the morning report</button></p></article>
       <div class="log" aria-live="polite"></div>
+      <!-- The question card sits under the newest message, inside the conversation's scroll: it grows to fit and the pane scrolls, never the card alone, so its answer box and buttons are never hidden in a narrow place. -->
+      <article class="card asked" aria-label="Questions waiting for you" hidden></article>
     </div>
     <form class="composer"><label class="grow"><span class="hide">Message</span><textarea class="box" rows="2"></textarea></label><button class="send primary">Send</button></form>
   </div>

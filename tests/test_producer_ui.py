@@ -110,6 +110,10 @@ class PageCase(unittest.TestCase):
                         {"name": "Artemis", "folder": "C:/o/Studio/Artemis", "active": True}]
         self.patch(projects, "catalog", lambda repos=None, parked=None: [dict(one) for one in self.catalog])
         self.patch(workspace, "slug_of", lambda folder: "o/" + folder.rsplit("/", 1)[-1].lower() if folder else None)
+        # The user's checkouts and the parked projects (C10, folders.py), from the same stand-ins.
+        from artemis import folders
+        self.patch(folders, "checkouts", lambda folders=None, owned=None: [(workspace.slug_of(one["folder"]), one["folder"]) for one in self.catalog])
+        self.patch(folders, "parked", lambda: {one["name"].lower() for one in self.catalog if not one["active"]})
         self.patch(workspace, "pull_of", lambda repo, branch, **given: None)
         self.github = []
         self.patch(producer, "gh_json", lambda *words, **given: self.github.append(words))
@@ -176,9 +180,23 @@ class PageCase(unittest.TestCase):
         self.assertIn("gone", self.page.get_attribute("#panel", "class"))
         self.page.click(self.main(".to-report"))
         self.page.wait_for_function("document.querySelector('#main .page-body') && document.querySelector('#main .page-body').innerText.includes('change 59 of the day')")
-        for part in ("Beam", "60 merged, 1 blocked", "the rig waits on JP", "Next: the Moth"):
+        for part in ("Beam", "60 merged; 1 blocked", "the rig waits on JP", "Next: the Moth"):
             self.assertIn(part, self.page.inner_text("#main .page-body"))
+        # The reports are listed by their day, today's first, even when the build that wrote the newest kept no day (draft 4, Report).
+        self.assertIn("today", self.page.inner_text("#list-body .row[data-day]"))
+        self.assertNotIn("The newest report", self.page.inner_text("#main .page-body"))
         self.assertEqual(self.page.get_attribute(".place[data-place='report']", "aria-current"), "true")
+        # The message box says only "Ask or tell Artemis"; its keys are in its tooltip (the master's review of draft 4, fix 3).
+        self.place("conversations")
+        self.page.wait_for_selector(self.main(".box"))
+        self.assertEqual(self.page.get_attribute(self.main(".box"), "placeholder"), "Ask or tell " + producer.TITLE)
+        self.assertIn("Shift+Enter", self.page.get_attribute(self.main(".box"), "title"))
+        # The question card sits inside the conversation's scroll, so it grows to fit and its buttons are never hidden (fix 2).
+        self.assertTrue(self.page.evaluate("!!document.querySelector('#main .conv .scroll .asked')"))
+        # A session's run of tool calls reads in plain words, as draft 4 draws it (fix 1).
+        said = self.page.evaluate("""stepsSummary([{kind: "tool", text: "Bash: git status"}, {kind: "allowed", text: "Bash: git status"}, {kind: "tool", text: "Bash: ls"},
+                                                    {kind: "tool", text: "Read: a.py"}, {kind: "tool", text: "Grep: Open in"}, {kind: "denied", text: "Bash: rm"}])""")
+        self.assertEqual(said, "Ran 2 commands, read 1 file, searched for Open in, 1 call refused")
         self.assertEqual(self.errors, [])
 
     def test_the_message_box_stays_inside_the_window_at_every_size_and_nothing_scrolls_sideways(self):
@@ -294,7 +312,9 @@ class PageCase(unittest.TestCase):
         # Every run of the day counts toward its spend (issue 46).
         self.assertEqual(days.locator("tbody tr").first.locator("td").all_inner_texts()[1:], ["1", "1.25"])
         self.assertEqual(days.locator("tbody tr").count(), 7)
-        self.assertEqual(self.page.inner_text("#status-cost"), "Today $1.25")
+        # The figure is what the day costs at API prices, not a charge on a subscription plan, and says so (the master's review of draft 4, fix 9).
+        self.assertEqual(self.page.inner_text("#status-cost"), "Today: $1.25 at API prices")
+        self.assertIn("not billed per token", self.page.get_attribute("#status-cost", "title"))
         # The page picked is kept: the Studio opens on it again after a reload.
         self.page.reload()
         self.page.wait_for_selector("#main .pv[data-tab='usage'][aria-selected='true']")
@@ -385,8 +405,8 @@ class PageCase(unittest.TestCase):
         beam = self.page.inner_text("#main .pcard[data-project='Beam']")
         for words in ("Game", "In progress: #15 A crash", "2 issues wait for your decision"):
             self.assertIn(words, beam)
-        # The studio's repositories are not in his portfolio (docs/DECISIONS.md:46), and a parked project is under Inactive.
-        self.assertEqual(self.page.locator("#main .pcard[data-project]").evaluate_all("cards => cards.map(c => c.dataset.project)"), ["Beam", "SlowLight", "Notes"])
+        # The studio's repositories are not in the portfolio (docs/DECISIONS.md:46), and the parked projects are under Inactive, by name.
+        self.assertEqual(self.page.locator("#main .pcard[data-project]").evaluate_all("cards => cards.map(c => c.dataset.project)"), ["Beam", "Notes", "SlowLight"])
         self.assertIn("No repository on GitHub", self.page.inner_text("#main .pcard[data-project='Notes']"))
         self.assertNotIn("not read yet", self.page.inner_text("#main .pcard[data-project='Notes']"))
         self.assertIn("GitHub read at", self.page.inner_text("#main .read-at"))
