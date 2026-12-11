@@ -251,6 +251,23 @@ class ToolGuardTest(unittest.TestCase):
         self.assertEqual(tool_guard.ruling_folder(MAIN, BRANCH), expected)
         self.assertNotIn(tool_guard.path(DEV), tool_guard.worktrees_folders(HOME, NAMES))
 
+    def test_with_an_older_studio_jobs_the_guard_still_files_ruling_worktrees_in_the_folder_the_setting_names(self):
+        # Issue 203: a studio_jobs installed before it had new_worktrees_folder and worktrees_folders failed each call of the agent with AttributeError.
+        from studio_jobs import jobs
+        for name in ("new_worktrees_folder", "worktrees_folders"):
+            if hasattr(jobs, name):
+                self.addCleanup(setattr, jobs, name, getattr(jobs, name))
+                delattr(jobs, name)
+        self.setting(DEV)
+        self.assertEqual(tool_guard.ruling_folder(MAIN, BRANCH), tool_guard.path(DEV + "/ArtemisRuling20261209Scope"))
+        add = f'git -C "{MAIN}" worktree add -b {BRANCH} "{{}}" origin/working'
+        self.assertIsNone(tool_guard.refusal("Bash", {"command": add.format(DEV + "/ArtemisRuling20261209Scope")}, HOME, NAMES))
+        self.assertIsNotNone(tool_guard.refusal("Bash", {"command": add.format("D:/DevDrive/ArtemisRuling20261209Scope")}, HOME, NAMES))
+        for folder in (DEV + "/ArtemisRuling20261209Scope", RULING):
+            with self.subTest(folder=folder):
+                self.assertIsNone(tool_guard.refusal("Edit", {"file_path": folder + "/docs/DECISIONS.md"}, HOME, NAMES))
+                self.assertIsNone(tool_guard.refusal("Bash", {"command": f'git -C "{folder}" push -u origin {BRANCH}'}, HOME, NAMES))
+
     def test_the_hook_reads_the_roots_from_the_settings(self):
         home = os.path.expanduser("~")
         ruling = os.path.join(home, producer.CONFIG["roots"][0], "Worktrees", "ArtemisRuling20261209Scope")
