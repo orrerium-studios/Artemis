@@ -532,6 +532,15 @@ class WorktreeCase(unittest.TestCase):
         self.assertEqual(folder, os.path.join(self.trees, "RepoGroup2"))
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), self.git(self.repo, "rev-parse", f"origin/{self.base}"))
 
+    def test_known_bad_a_checkout_outside_the_roots_gets_its_worktree_under_its_repository_name(self):
+        # Known bad (issue 169): the folder was named from the checkout's folder name, so UserFolder's checkout, whose folder starts with a
+        # dot, got `Worktrees\.<folder name>Group2` in place of `Worktrees\UserFolderGroup2`.
+        from studio_jobs import jobs
+        self.addCleanup(setattr, jobs, "checkouts", jobs.checkouts)
+        jobs.checkouts = lambda: {self.repo: "UserFolder"}
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
+        self.assertEqual(folder, os.path.join(self.trees, "UserFolderGroup2"))
+
     def test_a_branch_left_with_no_commits_of_its_own_is_cut_again_from_the_base(self):
         old, _ = self.leftover()
         tip = self.advance_origin()

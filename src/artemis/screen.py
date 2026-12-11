@@ -52,7 +52,7 @@ def branch_rows(text, repos):
     words = keywords(text)
     found, seen = [], set()
     for repo in repos:
-        name = os.path.basename(os.path.normpath(repo))
+        name = producer.project_of(repo)
         merged = set(knowledge.record_lines(repo, "docs/DECISIONS.md"))
         for short, commit in branches(repo):
             for number, row in enumerate(branch_lines(repo, commit), 1):
@@ -72,7 +72,7 @@ def current(ref, repos):
     if not on:
         return knowledge.current_text(ref, repos)
     for repo in repos:
-        if os.path.basename(os.path.normpath(repo)).lower() == on.group(1).lower():
+        if producer.project_of(repo).lower() == on.group(1).lower():
             commit = dict(branches(repo)).get(on.group(3))
             lines = branch_lines(repo, commit) if commit else []
             number = int(on.group(2))
