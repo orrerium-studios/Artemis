@@ -604,22 +604,25 @@ def adopt(repo, slug, marked, group, held, running, starter=None):
 
 
 # Issue 193: a session stopped on JP's word resumes on his word, through `session resume`, a message to it or the window's Resume, at the pace
-# adoptions keep (issue 163). The requests wait in the store, oldest first; each pass, and each request between passes, resumes them while fewer
-# than adoptions_per_pass sessions were resumed or given a group since the pass began, and none while the processors are at or over cpu_load_max.
+# adoptions keep (issue 163). Issue 217: a start on JP's word, from `artemis start`, waits in the same queue under the same pace, so neither
+# goes ahead of the other because of how it was asked for. Each pass, and each request between passes, runs them defects (`bug`) first, then in
+# the order asked, while fewer than adoptions_per_pass sessions were resumed, started or given a group since the pass began and the processors
+# are under cpu_load_max; a request that has waited queue_max_passes passes runs whatever the load and the pace (aging, so no request waits
+# forever). The store keeps the key it had before starts joined it, so the requests queued before stay queued.
 ASKED = "resume_asked"
 QUEUE = threading.Lock()
-# Held through each pass, so a resume between passes never writes the ledger beside the older copy a pass holds.
+# Held through each pass, so a request between passes never writes the ledger beside the older copy a pass holds.
 PASS = threading.Lock()
-# The sessions resumed or given a group since the last pass began.
+# The sessions resumed, started or given a group since the last pass began.
 PACE = {"count": 0}
-# The reason a resume on JP's word gives the session, and the answer for a session Artemis never started.
+# The reason a request on JP's word gives the session, and the answer for a session Artemis never started.
 ASKED_WHY, UNKNOWN = "JP asked for it", "Artemis started no session by that id"
 
 
 def pace(cpu=None, measured=None):
-    # Why a resume waits now, or None, with the processors' load measured for it, which 1 drain of the queue measures once.
+    # Why a request waits now, or None, with the processors' load measured for it, which 1 drain of the queue measures once.
     if PACE["count"] >= SPEC["adoptions_per_pass"]:
-        return f"{PACE['count']} session was resumed or given a group since this pass began, the most 1 pass gives", measured
+        return f"{PACE['count']} session was resumed, started or given a group since this pass began, the most 1 pass gives", measured
     measured = (cpu or cpu_load)() if measured is None else measured
     if measured >= SPEC["cpu_load_max"]:
         return f"the PC's processors are {measured}% in use, at or over {SPEC['cpu_load_max']}%", measured
@@ -653,47 +656,143 @@ def refused(entry, running):
     return running.held(entry["session_id"])
 
 
-def ask_resume(session_id, words=None):
-    # Queues 1 resume on JP's word; a second request for the same session adds its words to the first one's.
+def is_start(one):
+    # A request in the queue is a start when it says so, and a resume otherwise, as every request queued before issue 217 is.
+    return one.get("kind") == "start"
+
+
+def ask(one):
+    # Queues 1 request on JP's word; a second request for the same session or the same start adds its words to the first one's.
     with QUEUE:
         asked = producer.load(ASKED, [])
-        mine = next((one for one in asked if one["id"] == session_id), None)
+        mine = next((each for each in asked if each["id"] == one["id"]), None)
         if mine:
-            mine["words"] = "\n\n".join(part for part in (mine.get("words"), words) if part) or None
+            mine["words"] = "\n\n".join(part for part in (mine.get("words"), one.get("words")) if part) or None
         else:
-            asked.append({"id": session_id, "words": words or None, "at": producer.stamp()})
+            asked.append({**one, "words": one.get("words") or None, "at": producer.stamp(), "passes": 0})
         producer.save(ASKED, asked)
+
+
+def ask_resume(session_id, words=None):
+    # Queues 1 resume on JP's word.
+    ask({"id": session_id, "words": words})
     producer.journal([{"at": producer.stamp(), "kind": "session resume asked", "session": session_id, "words": (words or "")[:2000]}])
 
 
-def resume_asked(held, running, lister=None, cpu=None):
-    # Resumes the sessions JP asked to resume, oldest first, while the pace allows, clearing the stop his word held, and keeps the rest queued.
-    # Returns what came of each request.
-    done, measured = [], None
+def queued_starts():
+    # The issues the starts in the queue name, as (repository, number): no step of a pass starts them beside the queued start (issue 217).
+    return {(one["slug"].lower(), number) for one in producer.load(ASKED, []) if is_start(one) for number in one.get("issues") or []}
+
+
+def defect(one, entry, issues_of):
+    # Whether the request is for a defect: 1 of the issues of its start, or of the session it resumes, is open and labeled bug (issue 217).
+    slug, numbers = (one.get("slug"), one.get("issues")) if is_start(one) else ((entry or {}).get("repo"), (entry or {}).get("issues"))
+    if not slug or not numbers:
+        return False
+    return any(issue["number"] in numbers and BUG in labels(issue) for issue in issues_of(slug) or [])
+
+
+def started_asked(one, held):
+    # Runs 1 start on JP's word from the queue, checked again now, and reads the ledger it wrote back into held. Returns what came of it.
+    numbers = one.get("issues") or []
+    coordinator.write_ledger(held)
+    try:
+        entry = coordinator.start_existing(one["slug"], numbers) if numbers else coordinator.open_and_start(one["slug"], one["title"], one.get("body") or "")
+        result = {"repo": one["slug"], "did": "started", "issues": entry.get("issues") or numbers, "session": entry["session_id"], "title": entry["title"], "why": ASKED_WHY}
+    except Exception as error:  # 1 start that fails now leaves the queue going, and the command or the journal gives its reason.
+        result = {"repo": one["slug"], "did": "start failed", "issues": numbers, "error": f"{type(error).__name__}: {error}"[:500]}
+    held.clear()
+    held.update(coordinator.read_ledger())
+    return result
+
+
+def resume_asked(held, running, lister=None, cpu=None, passed=False):
+    # Runs the starts and resumes JP asked for, defects first, then in the order asked, while the pace allows, clearing the stop his word held,
+    # and keeps the rest queued. On a pass (`passed`) each request it keeps has waited 1 pass more, and 1 that has waited queue_max_passes runs
+    # whatever the load and the pace (issue 217). Returns what came of each request, a start's with its request's id as `asked`.
+    done, measured, read = [], None, {}
+
+    def issues_of(slug):
+        if slug.lower() not in read:
+            read[slug.lower()] = lister(slug) if lister else None
+        return read[slug.lower()]
     with QUEUE:
+        asked = producer.load(ASKED, [])
+        first = [defect(one, None if is_start(one) else found_again(one["id"], held), issues_of) for one in asked]
         left = []
-        for one in producer.load(ASKED, []):
-            entry = found_again(one["id"], held)
-            why = refused(entry, running)
+        for index in sorted(range(len(asked)), key=lambda index: (not first[index], index)):
+            one = asked[index]
+            # Found again on each request, as a start before it reads the ledger back into held.
+            entry = None if is_start(one) else found_again(one["id"], held)
+            why = None if is_start(one) else refused(entry, running)
             if why:
                 done.append({"repo": (entry or {}).get("repo"), "session": one["id"], "did": "not resumed", "why": why})
                 continue
-            wait, measured = pace(cpu, measured)
+            waited = int(one.get("passes") or 0)
+            overdue = waited >= SPEC["queue_max_passes"]
+            wait, measured = (None, measured) if overdue else pace(cpu, measured)
             if wait:
-                left.append(one)
-                done.append({"repo": entry["repo"], "session": one["id"], "did": "queued", "why": wait})
+                one["passes"] = waited + (1 if passed else 0)
+                left.append(index)
+                named = {"issues": one.get("issues") or [], "title": one.get("title"), "asked": one["id"]} if is_start(one) else {"session": one["id"]}
+                done.append({"repo": one["slug"] if is_start(one) else entry["repo"], **named, "did": "queued", "why": wait})
                 continue
-            before = dict(entry)
-            entry.update(state="running", attempts=0)
-            entry.pop("blocked", None), entry.pop("blocked_on", None)
-            result = resumed(entry, running, ASKED_WHY, held, lister, words=one.get("words"))
-            if result["did"] == "passed over":
-                entry.clear(), entry.update(before)
-            if result["did"] == "resumed":
+            if is_start(one):
+                result = started_asked(one, held)
+            else:
+                before = dict(entry)
+                entry.update(state="running", attempts=0)
+                entry.pop("blocked", None), entry.pop("blocked_on", None)
+                result = resumed(entry, running, ASKED_WHY, held, lister, words=one.get("words"))
+                if result["did"] == "passed over":
+                    entry.clear(), entry.update(before)
+            if result["did"] in ("resumed", "started"):
                 PACE["count"] += 1
-            done.append(result)
-        producer.save(ASKED, left)
+                if overdue:
+                    result["overdue"] = f"it waited {waited} passes, the most a request waits (queue_max_passes), so neither the load nor the pace held it"
+            done.append({**result, "asked": one["id"]} if is_start(one) else result)
+        producer.save(ASKED, [asked[index] for index in sorted(left)])
     return done
+
+
+def drain_now(key, running, lister=None, cpu=None):
+    # Runs the queue between passes for 1 request just asked, and returns what came of it; it stays queued while a pass runs, which runs it.
+    if not PASS.acquire(blocking=False):
+        return {"did": "queued", "why": "a pass of the supervisor runs now"}
+    try:
+        held = coordinator.read_ledger()
+        done = resume_asked(held, running, lister or open_issues, cpu)
+        coordinator.write_ledger(held)
+    finally:
+        PASS.release()
+    if done:
+        producer.journal([{"at": producer.stamp(), "kind": "supervise", **one} for one in done])
+    return next((one for one in done if one.get("asked", one.get("session")) == key), None) or {"did": "queued", "why": "the pace holds it"}
+
+
+def start_now(slug, numbers=None, title=None, body=None, running=None, lister=None, cpu=None):
+    # JP's start of a session from `artemis start`, of existing issues by number or of a new issue by its title and body (issue 217). It is
+    # checked at once, so a start that may not run is refused at once, then waits in the queue with the resumes under the same pace. Returns the
+    # HTTP status and the answer: 200 with the ledger entry of the session started, 202 queued for a later pass, 409 with why it did not start.
+    from artemis import sessions as session_module
+    try:
+        if numbers:
+            coordinator.existing_issues(slug, numbers)
+        else:
+            coordinator.new_issue_allowed(slug, title, body or "")
+    except (RuntimeError, ValueError) as error:
+        return 409, str(error)
+    numbers = sorted(dict.fromkeys(numbers or []))
+    key = f"start {slug} " + (" ".join(f"#{number}" for number in numbers) if numbers else title)
+    ask({"id": key, "kind": "start", "slug": slug, **({"issues": numbers} if numbers else {"title": title, "body": body or ""})})
+    producer.journal([{"at": producer.stamp(), "kind": "session start asked", "repo": slug, "issues": numbers, "title": title or ""}])
+    mine = drain_now(key, running or session_module.running(), lister, cpu)
+    if mine["did"] == "started":
+        entry = next((one for one in coordinator.read_ledger()["started"] if one.get("session_id") == mine["session"]), None)
+        return 200, entry or {"session_id": mine["session"], "title": mine["title"]}
+    if mine["did"] == "queued":
+        return 202, f"Queued: {mine['why']}, so it starts on a later pass."
+    return 409, mine.get("error") or f"It did not start: it was {mine['did']}."
 
 
 def resume_now(session_id, words=None, running=None, lister=None, cpu=None):
@@ -706,17 +805,7 @@ def resume_now(session_id, words=None, running=None, lister=None, cpu=None):
     if why:
         return (404, f"{UNKNOWN}.") if why == UNKNOWN else (409, f"It is not resumed: {why}.")
     ask_resume(session_id, words)
-    if not PASS.acquire(blocking=False):
-        return 202, "Queued: a pass of the supervisor runs now, and the session is resumed in it or a later one."
-    try:
-        held = coordinator.read_ledger()
-        done = resume_asked(held, running, lister or open_issues, cpu)
-        coordinator.write_ledger(held)
-    finally:
-        PASS.release()
-    if done:
-        producer.journal([{"at": producer.stamp(), "kind": "supervise", **one} for one in done])
-    mine = next((one for one in done if one.get("session") == session_id), None) or {"did": "queued", "why": "the pace holds it"}
+    mine = drain_now(session_id, running, lister, cpu)
     if mine["did"] == "resumed":
         return 200, "Resumed."
     if mine["did"] == "queued":
@@ -780,9 +869,11 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             looked[slug.lower()] = lister(slug)
         return looked[slug.lower()]
 
-    # The sessions JP asked to resume go first, and count toward this pass's pace with the groups given a session below (issue 193).
+    # The sessions JP asked to start or resume go first, and count toward this pass's pace with the groups given a session below (issues 193 and 217).
     PACE["count"] = 0
-    done += resume_asked(held, running, look, cpu)
+    done += resume_asked(held, running, look, cpu, passed=True)
+    # A start still queued holds its issues, so no step below starts them beside it (issue 217).
+    elsewhere |= queued_starts()
 
     # A session of Artemis whose program a restart ended resumes under its own id (T2), unless its last turn ended BLOCKED: then it is blocked on
     # what that line names, and follow-through resumes it once every one of those issues is closed (issues 107 and 181).
@@ -837,7 +928,7 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
                 continue
             # They start at a pace the PC allows: at most adoptions_per_pass in 1 pass, and none while its processors are busy (issue 163).
             if adopted >= SPEC["adoptions_per_pass"]:
-                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{adopted} session was resumed or given a group in this pass, the most 1 pass gives"})
+                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{adopted} session was resumed, started or given a group in this pass, the most 1 pass gives"})
                 continue
             busy_cpu = (cpu or cpu_load)() if busy_cpu is None else busy_cpu
             if busy_cpu >= SPEC["cpu_load_max"]:

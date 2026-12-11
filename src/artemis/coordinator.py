@@ -445,19 +445,26 @@ def close_issue(slug, number, why):
     return True
 
 
-def open_and_start(slug, issue_title, body, opener=None, steps=None):
-    # Opens the issue, then its worktree, its claim and its session, as 1 command; an issue whose worktree or claim fails is closed again and the reason raised.
+def new_issue_allowed(slug, issue_title, body, steps=None):
+    # Raises the reason a new issue may not be opened and started, before anything reaches GitHub: its text names the assistant, the repository
+    # is not one Artemis knows, a group of it is in progress (C27) or it has no name in the session titles list (C129). A start is checked when
+    # it is asked and again when the queue runs it (issue 217).
     from studio_jobs import jobs
     named = re.compile(r"\b" + re.escape(producer.assistant()) + r"\b", re.I)
     if named.search(issue_title) or named.search(body):
         raise ValueError("Text sent to GitHub names no assistant (working agreement, section 7).")
-    repo = repository_of(slug)
+    repository_of(slug)
     found = (steps or jobs.open_steps)(slug)
     cleaned(slug, found.get("next"))
     if found.get("error") or found.get("progress"):
         raise RuntimeError(f"Not started: {found.get('error') or 'a group of ' + slug + ' is in progress'}, and 1 group is in progress per repository (C27).")
-    issues = [(0, issue_title)]
-    title(slug, issues)  # A repository with no name in the session titles list stops here, before anything reaches GitHub (C129).
+    title(slug, [(0, issue_title)])
+
+
+def open_and_start(slug, issue_title, body, opener=None, steps=None):
+    # Opens the issue, then its worktree, its claim and its session, as 1 command; an issue whose worktree or claim fails is closed again and the reason raised.
+    new_issue_allowed(slug, issue_title, body, steps)
+    repo = repository_of(slug)
     number = open_issue(slug, issue_title, body)
     issues = [(number, issue_title)]
     branch = SPEC["branch"].format(issue=number)
@@ -506,7 +513,13 @@ def milestone_issues(slug, name):
 
 
 def start_existing(slug, numbers, opener=None, steps=None, viewer=None, lister=None):
-    # Starts the session for issues that already exist and that JP named: each must be open and decided "do", none may be in progress already or held by a session Artemis started (C28; issue 146), a group milestone's issues start as 1 session for the whole group (C27, C129; issue 146), no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82), and the session claims them at once from its worktree (C28), as the next group's session does.
+    # Starts the session for issues that already exist and that JP named, once existing_issues allows it, and the session claims them at once from its worktree (C28), as the next group's session does.
+    issues = existing_issues(slug, numbers, steps, viewer, lister)
+    return start(repository_of(slug), slug, [(number, name) for number, name, _ in issues], opener)
+
+
+def existing_issues(slug, numbers, steps=None, viewer=None, lister=None):
+    # The issues a start of existing issues starts, as (number, title, labels), or the reason it may not, raised: each must be open and decided "do", none may be in progress already or held by a session Artemis started (C28; issue 146), a group milestone's issues start as 1 session for the whole group (C27, C129; issue 146), and no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82). A start is checked when it is asked and again when the queue runs it (issue 217).
     from studio_jobs import jobs
     found = (steps or jobs.open_steps)(slug)
     cleaned(slug, found.get("next"))
@@ -547,8 +560,8 @@ def start_existing(slug, numbers, opener=None, steps=None, viewer=None, lister=N
         if "do" not in labels:
             raise RuntimeError(f"Not started: #{number} of {slug} is not decided \"do\" (C130).")
         all_found = all_found and "found" in labels
-        issues.append((number, listed[number]["title"]))
+        issues.append((number, listed[number]["title"], labels))
     if found.get("progress") and not all_found:
         raise RuntimeError(f"Not started: a group of {slug} is in progress, and 1 group is in progress per repository unless every issue named carries the label found (C27, C28).")
-    title(slug, issues)  # A repository with no name in the session titles list stops here, before anything changes (C129).
-    return start(repository_of(slug), slug, issues, opener)
+    title(slug, [(number, name) for number, name, _ in issues])  # A repository with no name in the session titles list stops here, before anything changes (C129).
+    return issues
