@@ -31,6 +31,11 @@ class Running:
     # The sessions Artemis runs, as the supervisor uses them: the live ones, the usage limit and the resume of 1 session.
     def __init__(self):
         self.live, self.resumed, self.hit, self.sent, self.stopped = {}, [], None, [], []
+        # The sessions a live process still runs, with the reason Sessions.held gives (issue 172).
+        self.holding = {}
+
+    def held(self, session_id):
+        return self.holding.get(session_id)
 
     def send(self, session_id, text):
         self.sent.append((session_id, text))
@@ -162,6 +167,28 @@ class RestartCase(Case):
         states = {entry["session_id"]: entry.get("state") for entry in coordinator.read_ledger()["started"]}
         self.assertEqual(states, {"a": "running", "b": "done", "c": None})
         self.assertIn("resumed", [one["did"] for one in done])
+
+    def test_known_bad_a_session_a_live_process_still_runs_is_not_resumed_and_spends_no_attempt(self):
+        # Known bad (issue 172): session 5787df25 failed at 21:33:45 while its process 47360 ran on, and follow-through resumed it at 21:35:16 in
+        # process 48920, so 1 session ran in 2 processes in 1 worktree.
+        coordinator.write_ledger({"started": [
+            {"session_id": "a", "repo": "orrerium-studios/Beam", "issues": [4], "title": "Beam: #4 Work", "folder": "C:/w", "sdk": True, "state": "running", "attempts": 1},
+            {"session_id": "b", "repo": "orrerium-studios/ProtoZoa", "issues": [5], "title": "ProtoZoa: #5 Work", "folder": "C:/v", "sdk": True, "state": "running"},
+        ]})
+        self.issues["orrerium-studios/Beam"] = [issue(4, "in progress", "do")]
+        self.issues["orrerium-studios/ProtoZoa"] = [issue(5, "in progress", "do")]
+        self.running.live["a"] = Live("failed")
+        self.running.holding = {"a": "process 47360 still runs it", "b": "process 48920 still runs it"}
+        done = self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        passed = {one["session"]: one["why"] for one in done if one.get("did") == "passed over" and one.get("session")}
+        self.assertEqual(passed, {"a": "it is not resumed: process 47360 still runs it", "b": "it is not resumed: process 48920 still runs it"})
+        self.assertEqual(coordinator.read_ledger()["started"][0]["attempts"], 1)
+        # Once the process has ended, the next pass resumes the session and counts the attempt.
+        self.running.holding = {}
+        self.supervise()
+        self.assertEqual(sorted(self.running.resumed), ["a", "b"])
+        self.assertEqual(coordinator.read_ledger()["started"][0]["attempts"], 2)
 
     def test_a_stopped_session_of_its_own_holds_its_repository_for_follow_through(self):
         coordinator.write_ledger({"started": [{"session_id": "a", "repo": "orrerium-studios/Beam", "issues": [4], "title": "Beam: #4 Work", "folder": "C:/w", "sdk": True, "state": "running"}]})

@@ -5,6 +5,7 @@
 # The sessions run in 1 event loop on a thread of their own, so the service's page and its passes go on while a session waits for JP.
 import asyncio
 import concurrent.futures
+import ctypes
 import datetime
 import json
 import os
@@ -20,6 +21,69 @@ LOOK = 0.1
 KEPT_STEPS = 200
 # The variable each session's programs see, which names the session Artemis runs, so StudioPolicy's guard leaves its questions to Artemis.
 MARK = "ARTEMIS_SESSION"
+# The folder where the session program keeps 1 record per process it runs: the process id, the time Windows created the process, the session id it
+# runs and its status, "busy" or "idle". None means the sessions folder in the user's settings folder; a test names a folder of its own (issue 172).
+RECORDS = None
+# A process that still runs reports this exit code (Microsoft, GetExitCodeProcess); a process id Windows does not know is refused with this error.
+STILL_ACTIVE, NO_SUCH_PROCESS = 259, 87
+
+
+def records_folder():
+    return RECORDS or os.path.join(os.path.expanduser("~"), "." + producer.assistant(), "sessions")
+
+
+def alive(pid, created=None):
+    # Whether process pid runs and is the process the record names: Windows gives a process id to a new process once the old one ends, so the time
+    # the process was created (a FILETIME, as the record's procStart holds it) must match too. A process this account may not open counts as running,
+    # so a session is never started a second time on a failed look.
+    if os.name != "nt":
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype, kernel.OpenProcess.argtypes = wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    handle = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() != NO_SUCH_PROCESS
+    try:
+        code = wintypes.DWORD()
+        if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != STILL_ACTIVE:
+            return False
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if created and kernel.GetProcessTimes(handle, *[ctypes.byref(one) for one in times]):
+            return (times[0].dwHighDateTime << 32 | times[0].dwLowDateTime) == int(created)
+        return True
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def processes(folder=None):
+    # Every live process of the session program, from its records, by the session it runs: {session id: [{"pid": .., "status": ..}, ..]}. A record
+    # whose process has ended, or that cannot be read, is left out (issue 172).
+    found = {}
+    folder = folder or records_folder()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return found
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or not record.get("sessionId") or not isinstance(record.get("pid"), int):
+            continue
+        if alive(record["pid"], record.get("procStart")):
+            found.setdefault(record["sessionId"], []).append({"pid": record["pid"], "status": record.get("status")})
+    return found
 
 
 def detail(tool, data):
@@ -143,6 +207,10 @@ class Session:
     async def seen(self, message):
         # Records each message of the SDK as a step: the model's text, each tool call, each result and the end of a turn.
         kind = type(message).__name__
+        if kind in ("AssistantMessage", "UserMessage") and self.state == "idle":
+            # The program took a turn no message of Artemis started, as when a task it ran in the background ends: the session works again, and the
+            # window says so (issue 172: it said "idle" for the 4 minutes such a turn ran).
+            self.state = "working"
         if kind == "AssistantMessage":
             for block in getattr(message, "content", None) or []:
                 name = type(block).__name__
@@ -204,6 +272,12 @@ class Session:
             self.state = "failed"
             self.step("failed", f"{type(error).__name__}: {error}")
             producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:500]}])
+            # The program of a session that failed is closed, so it does not run on beside the one a resume starts (issue 172: a session whose
+            # messages could no longer be read kept its program working, and the resume ran the session in a second one).
+            try:
+                await self.client.disconnect()
+            except Exception as closing:
+                producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": self.id, "error": f"disconnect: {type(closing).__name__}: {closing}"[:500]}])
         finally:
             # A session that stopped or failed waits for no answer: its open questions leave JP's window (issue 84).
             if self.state in ("stopped", "failed", "archived"):
@@ -226,9 +300,12 @@ class Session:
             self.state = "stopped"
             self.step("stopped", "")
 
-    def view(self, steps=50):
-        # What the window shows of the session: its live state and its newest steps.
-        return {"id": self.id, "name": self.name, "slug": self.slug, "issues": self.issues, "folder": self.folder, "state": self.state, "steps": self.steps[-steps:]}
+    def view(self, steps=50, running=None):
+        # What the window shows of the session: its live state and its newest steps, with the processes of the session program that run it.
+        # An idle session whose process the session program records as busy is shown working, as its process is (issue 172).
+        running = processes().get(self.id, []) if running is None else running
+        state = "working" if self.state == "idle" and any(one.get("status") == "busy" for one in running) else self.state
+        return {"id": self.id, "name": self.name, "slug": self.slug, "issues": self.issues, "folder": self.folder, "state": state, "processes": running, "steps": self.steps[-steps:]}
 
 
 class Sessions:
@@ -283,8 +360,24 @@ class Sessions:
         )
         return self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
 
+    def held(self, session_id):
+        # Why a session may not be started or resumed now, or None: a process of Artemis's still runs it, or the session program records a live
+        # process that runs it, which Artemis may have lost or JP may have started (issue 172: 1 session ran in 2 processes at once).
+        task = self.tasks.get(session_id)
+        if task is not None and not task.done():
+            return "Artemis still runs it"
+        running = processes().get(session_id)
+        if running:
+            return "process " + ", ".join(str(one["pid"]) for one in running) + " still runs it"
+        return None
+
     def open(self, folder, name, session_id=None, prompt="", slug=None, issues=None, resume=False):
         # Opens 1 session; the coordinator calls this in place of a terminal tab (its opener), with the folder, the title, the id and the first message.
+        # A session a live process still runs is not opened again: it is journaled, and None comes back in place of its id (issue 172).
+        why = self.held(session_id) if session_id else None
+        if why:
+            producer.journal([{"at": producer.stamp(), "kind": "session not opened", "session": session_id, "title": name, "why": why}])
+            return None
         if session_id and not slug:
             # The coordinator records each session it starts, with its repository and issues, before it opens it.
             from artemis import coordinator
@@ -377,8 +470,9 @@ class Sessions:
         self.loop.close()
 
     def view(self):
-        # Every session Artemis runs, for the window.
-        return [session.view() for session in self.live.values()]
+        # Every session Artemis runs, for the window, with the session program's records read once for all of them.
+        running = processes()
+        return [session.view(running=running.get(session.id, [])) for session in list(self.live.values())]
 
     def tidy(self, closed=None):
         # Archives each idle session whose issues are all closed: stops it and marks it archived, so its window entry and its record say so (C29). Returns the ids archived.
