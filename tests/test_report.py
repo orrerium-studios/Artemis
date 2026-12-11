@@ -12,7 +12,7 @@ import unittest
 # the studio's start of day and JP's login, so no test reads the network or the real records.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import coordinator, producer, report, supervisor
+from artemis import coordinator, domains, producer, report, supervisor
 from studio_jobs import jobs
 
 REPOS = ["C:/s/StudioPolicy", "C:/s/Beam", "C:/s/ProtoZoa"]
@@ -41,6 +41,9 @@ class Case(unittest.TestCase):
         self.patch(jobs, "github_slug", lambda repo: slug(os.path.basename(repo)))
         self.patch(report, "studio_start", lambda: self.start)
         self.patch(report, "owner_login", lambda: "kindaginga")
+        # The domain register's records on GitHub, by domain name (issue 74).
+        self.domain_records = {}
+        self.patch(report, "read_domain", lambda entry: self.domain_records.get(entry["name"], {}))
 
         # The report is built from the records alone: a model run would fail the test (no cost to build).
         def no_model(*words, **given):
@@ -250,6 +253,37 @@ class RecordsCase(Case):
         entry = [one for one in producer.journal_tail(5) if one["kind"] == "report"][-1]
         self.assertEqual(entry["projects"], 3)
         self.assertEqual(entry["since"], producer.stamp(datetime.datetime.fromisoformat(LAST_START).astimezone()))
+
+
+class DomainCase(Case):
+    # The picture has 1 section per domain of the register, in the shape of a project's section (issue 74).
+    def test_each_domain_of_the_register_has_its_own_section_before_the_projects(self):
+        text = self.build()
+        headings = [line[2:] for line in text.splitlines() if line.startswith("# ")]
+        named = [one["name"] for one in domains.REGISTER["domains"]]
+        self.assertEqual([heading.lower() for heading in headings[2:2 + len(named)]], named)
+        self.assertEqual(headings[2 + len(named):], [os.path.basename(repo) for repo in supervisor.ordered(REPOS)])
+        for name in named:
+            section = projects_section(text, name)
+            self.assertTrue(section and all(line.startswith("- **") and line.endswith(").") for line in section), (name, section))
+
+    def test_a_record_home_shows_its_last_change_and_one_github_could_not_read_says_so(self):
+        self.domain_records["studio policy"] = {"homes": {"orrerium-studios/StudioPolicy docs/DECISIONS.md": {"sha": "066b47a0", "commit": {"committer": {"date": "2026-12-10T20:00:00Z"}, "message": "File a ruling\n\nbody"}}}}
+        section = projects_section(self.build(), "studio policy")
+        self.assertIn("- **Record home:** orrerium-studios/StudioPolicy docs/DECISIONS.md, last changed 2026-12-10T20:00:00Z by 066b47a \"File a ruling\" (GitHub, commits of docs/DECISIONS.md on working).", section)
+        self.assertIn("- **Record home:** orrerium-studios/StudioPolicy docs/CONTROLS.md; GitHub could not be read (gh api repos/orrerium-studios/StudioPolicy/commits).", section)
+
+    def test_a_domain_with_no_record_home_names_the_issue_that_gives_it_one_and_invents_none(self):
+        self.domain_records["finance"] = {"pending": {"orrerium-studios/FrappeStack#9": {"state": "OPEN", "title": "Finance records in ERPNext"}}}
+        section = projects_section(self.build(), "finance")
+        self.assertFalse([line for line in section if line.startswith("- **Record home:**")])
+        self.assertTrue([line for line in section if line.startswith("- **No record home yet:**") and "orrerium-studios/FrappeStack#9 gives it one (open, \"Finance records in ERPNext\")" in line], section)
+        self.assertTrue([line for line in projects_section(self.build(), "marketing and distribution") if "orrerium-studios/Artemis#92 gives it one (GitHub could not be read)" in line])
+
+
+def projects_section(text, name):
+    from artemis import projects
+    return [line for line in projects.section(name, text).splitlines() if line.strip()]
 
 
 class ServedCase(Case):

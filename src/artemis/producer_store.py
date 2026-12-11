@@ -6,6 +6,8 @@ import sqlite3
 import time
 import uuid
 
+from artemis import domains
+
 # The associate producer's store: 1 SQLite file in its data folder that holds the journal, the state, the conversation, the record of each run
 # and the questions waiting for JP (docs/DECISIONS.md, 2026-12-02 rebuild row). The question broker follows ProtoZoa's `broker.py`: a working
 # session puts its question to the broker, which ranks the open questions and hands them to JP's window.
@@ -181,15 +183,35 @@ def norm_key(key):
     return re.sub(r"[^a-z0-9_.]+", "_", (key or "").lower()).strip("._") or "detail"
 
 
+def domain_of(key):
+    # The domain a question's key starts with, by the register's name of it, or None for a key that names no domain of the register (issue 74).
+    first = str(key or "").split(".", 1)[0]
+    return next((name for name in domains.names() if domains.slug(name) == first), None)
+
+
+def unscoped(key):
+    # A question's key less the domain it starts with; a key from before the register (issue 74) has none and stays whole.
+    key = str(key or "")
+    return key.split(".", 1)[1] if domain_of(key) else key
+
+
 def from_session(key):
     # Whether a question was put to JP by a working session, through `artemis ask-jp` or Artemis's own run of it (issue 51).
-    return str(key or "").startswith(SESSION)
+    return unscoped(key).startswith(SESSION)
 
 
-def ask_for_session(store, session, title, question, choices, at, status="open"):
+def set_aside(question):
+    # Whether a question is set aside: only one whose key names a domain outside the register, so a key of the register's or from before it is kept (issue 74).
+    first = str(question.get("fact_key") or "").split(".", 1)[0]
+    return first not in {domains.slug(name) for name in domains.names()} and first != SESSION.rstrip(".")
+
+
+def ask_for_session(store, session, title, question, choices, at, status="open", repo=None):
     # Puts a working session's question into the broker, naming the session, and returns its id. It is JP's to answer once it is open; a
     # session's own question enters "screening" or "checking", so Artemis answers it first when a ruling or a standard decides it (issue 153).
-    key = f"{SESSION}{norm_key(session)}.{uuid.uuid4().hex[:12]}"
+    # Its key starts with its domain, the domain of the session's repository, or of the project its title names when the repository is not given (issue 74).
+    domain = domains.of_repository(repo or str(title or "").split(":", 1)[0])
+    key = f"{domains.slug(domain)}.{SESSION}{norm_key(session)}.{uuid.uuid4().hex[:12]}"
     picked = [str(one).strip() for one in choices or [] if str(one).strip()][:MAX_CHOICES]
     return store.ask({"fact_key": key, "question": str(question).strip(), "choices": picked, "why": f"From the session {title}" if title else f"From the session {session}", "decisions": [title or session], "score": SESSION_SCORE, "status": status, "session": session}, at)
 
@@ -221,7 +243,7 @@ def stale(store, live, seconds, moment):
         key = question["fact_key"]
         if not from_session(key):
             continue
-        if any(key.startswith(f"{SESSION}{norm_key(one)}.") for one in live):
+        if any(unscoped(key).startswith(f"{SESSION}{norm_key(one)}.") for one in live):
             continue
         last = store.get(f"waiting.{question['id']}", None) or question["created"]
         try:
@@ -234,8 +256,8 @@ def stale(store, live, seconds, moment):
 
 
 def ranked(store):
-    # The open questions in the order JP sees them: the most decisions settled first, then the oldest.
-    return sorted(store.questions("open"), key=lambda question: (-question["score"], question["id"]))
+    # The open questions in the order JP sees them: the most decisions settled first, then the oldest; a question set aside is not among them (issue 74).
+    return sorted((question for question in store.questions("open") if not set_aside(question)), key=lambda question: (-question["score"], question["id"]))
 
 
 def next_question(store):

@@ -15,47 +15,6 @@
   "roots": [
    "Orrery"
   ],
-  "add_dirs": [
-   "~/Orrery",
-   "%LOCALAPPDATA%/OrreriumStudios",
-   "~/.{assistant}/projects"
-  ],
-  "allowed_tools": [
-   "Read",
-   "Grep",
-   "Glob",
-   "Bash(py -3.13 -m studio_jobs record:*)",
-   "Bash(py -3.13 -m studio_jobs book:*)",
-   "PowerShell(py -3.13 -m studio_jobs record:*)",
-   "PowerShell(py -3.13 -m studio_jobs book:*)",
-   "Bash(git -C * log:*)",
-   "Bash(git -C * show:*)",
-   "Bash(git -C * rev-list:*)",
-   "Bash(git -C * merge-base:*)",
-   "Bash(git -C * status:*)",
-   "Bash(git -C * branch:*)",
-   "Bash(git -C * worktree list:*)",
-   "Bash(git -C * ls-tree:*)",
-   "Bash(git -C * diff:*)",
-   "Bash(git -C * fetch:*)",
-   "Bash(git -C * worktree add -b ruling-*)",
-   "Bash(git -C * commit -am *)",
-   "Bash(git -C * push -u origin ruling-*)",
-   "Bash(gh pr list:*)",
-   "Bash(gh pr view:*)",
-   "Bash(gh issue list:*)",
-   "Bash(gh issue view:*)",
-   "Bash(py -3.13 -m artemis start:*)",
-   "PowerShell(py -3.13 -m artemis start:*)",
-   "Bash(py -3.13 -m artemis session:*)",
-   "PowerShell(py -3.13 -m artemis session:*)",
-   "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)",
-   "Bash(gh pr create --repo * --base working --head ruling-*)",
-   "Bash(ffmpeg:*)",
-   "Bash(ffprobe:*)",
-   "WebSearch",
-   "WebFetch"
-  ],
   "models": [
    {
     "id": "claude-fable-5-2",
@@ -148,43 +107,9 @@
   "runs_read": 500
  },
  "knowledge": {
-  "note": "Issues 71 and 75. Issue 122: file: the index in the data folder, brought up to the records on each pass. update_minutes: the least time between 2 updates by the service. repository_domains and domain_words: the domains an entry belongs to, by its repository and by its words (the domain register of issue 74 replaces them). entry_chars: the characters kept of a paragraph or an issue. issue_limit: the issues read per repository. stop_words: words no search matches on. candidates: the rulings and rules a question is checked against. quote_words: the fewest words a quote of a record must hold. answer_seconds: the longest a check may take before the question goes to JP. review_candidates and review_query_chars: the records a turn's calls are checked against and the length of the search. meaning_model and model_folder: the local model that gives each entry and question its meaning as a vector, and the folder in the data folder it is kept in (JP, 2026-12-10, docs/DECISIONS.md:34). meaning_floor: the lowest cosine similarity a meaning match keeps, measured on 2026-12-10. fusion_k and fusion_pool: the constant of Reciprocal Rank Fusion (Cormack et al., 2009) and how many times the limit each ranking brings to it. records_branch and git_seconds: the branch each project's records are read from, which the build fetches first, and the longest a git command may take. prompt_candidates and prompt_chars: the records a chat or ask run is given from the index for its question, and the characters kept of each.",
+  "note": "Issues 71 and 75. Issue 122: file: the index in the data folder, brought up to the records on each pass. update_minutes: the least time between 2 updates by the service. The domains an entry belongs to come from the domain register, domains.json (issue 74). entry_chars: the characters kept of a paragraph or an issue. issue_limit: the issues read per repository. stop_words: words no search matches on. candidates: the rulings and rules a question is checked against. quote_words: the fewest words a quote of a record must hold. answer_seconds: the longest a check may take before the question goes to JP. review_candidates and review_query_chars: the records a turn's calls are checked against and the length of the search. meaning_model and model_folder: the local model that gives each entry and question its meaning as a vector, and the folder in the data folder it is kept in (JP, 2026-12-10, docs/DECISIONS.md:34). meaning_floor: the lowest cosine similarity a meaning match keeps, measured on 2026-12-10. fusion_k and fusion_pool: the constant of Reciprocal Rank Fusion (Cormack et al., 2009) and how many times the limit each ranking brings to it. records_branch and git_seconds: the branch each project's records are read from, which the build fetches first, and the longest a git command may take. prompt_candidates and prompt_chars: the records a chat or ask run is given from the index for its question, and the characters kept of each.",
   "file": "knowledge.db",
   "update_minutes": 5,
-  "repository_domains": {
-   "studiopolicy": "studio policy",
-   "studiooperations": "studio policy",
-   "projecttemplate": "studio policy",
-   "studioissues": "studio policy",
-   "artemis": "studio policy",
-   "frappestack": "finance",
-   "beam": "projects",
-   "protozoa": "projects"
-  },
-  "default_domain": "projects",
-  "domain_words": {
-   "ai policy": [
-    "model",
-    "effort",
-    "evaluation",
-    "agent sdk",
-    "prompt"
-   ],
-   "finance": [
-    "budget",
-    "spend",
-    "erpnext",
-    "invoice",
-    "cost"
-   ],
-   "marketing and distribution": [
-    "marketing",
-    "store page",
-    "launch",
-    "distribution",
-    "steam"
-   ]
-  },
   "entry_chars": 4000,
   "issue_limit": 500,
   "stop_words": [
@@ -216,15 +141,15 @@
   "answer_seconds": 60,
   "review_candidates": 8,
   "review_query_chars": 3000,
-    "meaning_model": "BAAI/bge-small-en-v1.5",
-    "model_folder": "models",
-    "meaning_floor": 0.6,
-    "fusion_k": 60,
-    "fusion_pool": 5,
-    "records_branch": "origin/working",
-    "git_seconds": 120,
-    "prompt_candidates": 8,
-    "prompt_chars": 800
+  "meaning_model": "BAAI/bge-small-en-v1.5",
+  "model_folder": "models",
+  "meaning_floor": 0.6,
+  "fusion_k": 60,
+  "fusion_pool": 5,
+  "records_branch": "origin/working",
+  "git_seconds": 120,
+  "prompt_candidates": 8,
+  "prompt_chars": 800
  },
  "screen": {
   "note": "Issue 153: the screen of every question and permission request a session puts to JP. branch_overlap and branch_candidates: the fewest words a decision log row on another branch must share with the question to be shown to the check, and how many such rows are shown. check_seconds: the longest a check may take before the question goes to JP. look_seconds: how often the service looks for questions waiting to be checked.",

@@ -22,7 +22,7 @@ import uuid
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02; docs/PLAN.md): a service that starts with the PC, runs the supervisor's
 # passes, holds the questions for JP, serves the page JP opens and answers him there. The agent he talks to is the definition `associate-producer`,
 # run inside this program by run_agent.
-from artemis import producer_store, tool_guard
+from artemis import domains, producer_store, tool_guard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The studio's settings come from the installed StudioOperations package; Artemis's own, `producer` and `coordinator`, from artemis.json beside this file.
@@ -193,18 +193,27 @@ def role():
     return re.sub(r"\A---\n.*?\n---\n", "", text.replace("\r\n", "\n"), flags=re.S).strip()
 
 
-def agent_options(approving=False):
-    # The settings of 1 agent run: the role on top of the assistant's own tool instructions, a fixed list of allowed tools and folders, and a permission mode that refuses what the list does not allow; in JP's conversation (approving) a call outside the list goes to the permission callback, which puts it to him (issue 3).
+def agent_options(approving=False, held=None, given=None):
+    # The settings of 1 agent run: the role on top of the assistant's own tool instructions and the domain register, the allowed tools and folders
+    # of the run's domains alone (issue 74; NIST SP 800-53 AC-6), and a permission mode that refuses what the list does not allow; in JP's
+    # conversation (approving) a call outside the list goes to the permission callback, which puts it to him (issue 3). `held` is the run's
+    # domains, the ones its kind works in when not given; `given` is a list of tools to give the run in place of its domains' own, and a tool
+    # no domain of the run allows stops the run before it starts.
+    held = list(DOMAINS.get() if held is None else held)
+    allowed = domains.tools(held) if given is None else list(given)
+    outside = domains.refused(allowed, held)
+    if outside:
+        raise RuntimeError(f"the run's domains ({', '.join(held) or 'none'}) do not allow {', '.join(outside)} (issue 74)")
     work = file("work")
     os.makedirs(work, exist_ok=True)
-    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD, SEARCH, RECOMMEND)
+    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD, SEARCH, RECOMMEND, domains.told(held))
     options = {
         "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in told if part)},
-        "allowed_tools": list(CONFIG["allowed_tools"]),
+        "allowed_tools": allowed,
         "permission_mode": "default" if approving else "dontAsk",
         "max_turns": CONFIG["max_turns"],
         "cwd": work,
-        "add_dirs": [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]],
+        "add_dirs": [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in domains.folders(held)],
         # The mark StudioPolicy's guard reads to tell the agent's own run from a session.
         "env": {RUN_MARK: "1"},
     }
@@ -308,6 +317,8 @@ def run_agent(prompt, resume=None):
 # The kinds of run JP starts himself, in which a call outside the allowed list waits for his approval (issue 3); every other run is unattended and refuses it.
 APPROVING = ("chat", "ask")
 APPROVE = contextvars.ContextVar("producer_approve", default=False)
+# The domains of the run in progress: the register's domains for its kind, unless the run names its own (issue 74).
+DOMAINS = contextvars.ContextVar("producer_domains", default=())
 # Who asks, as the broker names a question of Artemis's own conversation, and the seconds between 2 looks for JP's answer.
 ASKER = "artemis-conversation"
 APPROVAL_LOOK = 0.5
@@ -320,7 +331,7 @@ async def approve(tool, data, context):
     if tool == "AskUserQuestion":
         return kit.PermissionResultDeny(message="Ask JP in your answer: he reads it in this window.")
     shown = sessions.detail(tool, data)
-    one = producer_store.ask_for_session(store(), ASKER, f"{TITLE}'s conversation", f"{TITLE} asks to use {tool}, outside its allowed list:\n{shown}", ["Allow", "Deny"], stamp())
+    one = producer_store.ask_for_session(store(), ASKER, f"{TITLE}'s conversation", f"{TITLE} asks to use {tool}, outside its allowed list:\n{shown}", ["Allow", "Deny"], stamp(), repo=TITLE)
     journal([{"at": stamp(), "kind": "approval asked", "id": one, "tool": tool, "input": shown}])
     found = None
     try:
@@ -342,7 +353,7 @@ async def approve(tool, data, context):
     return kit.PermissionResultDeny(message=f"JP denied this in the window: {words}" if words is not None else "JP did not allow this in the window; do not run it.")
 
 
-def run(kind, prompt, runner=None, resume=None, heard=None):
+def run(kind, prompt, runner=None, resume=None, heard=None, held=None):
     # 1 run of the agent in a folder of its own (the run folders of ProtoZoa): the prompt, every message of the SDK, the answer, and a record with the seconds, the cost in US dollars and the token counts. A run that fails keeps its folder and its error.
     runner = runner or run_agent
     started = now()
@@ -351,7 +362,7 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
     os.makedirs(folder)
     write_atomic(os.path.join(folder, "prompt.md"), prompt)
     record = {"id": run_id, "at": stamp(started), "kind": kind, "resumed": resume}
-    marks = TRACE.set(os.path.join(folder, "messages.jsonl")), STREAM.set(heard), APPROVE.set(kind in APPROVING)
+    marks = TRACE.set(os.path.join(folder, "messages.jsonl")), STREAM.set(heard), APPROVE.set(kind in APPROVING), DOMAINS.set(tuple(domains.run_domains(kind) if held is None else held))
     # Each run of the model, whatever its kind, is journaled with its record's id, and so is a run that fails (issue 29); every tool call in it is journaled by the tool guard.
     try:
         answer = runner(prompt, resume=resume) if resume else runner(prompt)
@@ -365,6 +376,7 @@ def run(kind, prompt, runner=None, resume=None, heard=None):
         TRACE.reset(marks[0])
         STREAM.reset(marks[1])
         APPROVE.reset(marks[2])
+        DOMAINS.reset(marks[3])
     record.update(seconds=round((now() - started).total_seconds(), 1), cost_usd=answer.get("cost_usd"), turns=answer.get("turns"), usage=answer.get("usage"), session=answer.get("session"))
     write_atomic(os.path.join(folder, "answer.md"), answer.get("text") or "")
     write_atomic(os.path.join(folder, "run.json"), json.dumps(record, indent=1, default=str))
@@ -537,14 +549,16 @@ def chat(question, runner=None, heard=None, project=""):
     # 1 turn of JP's conversation with the agent in its window, the studio's or 1 project's (issue 4). A later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
     talk = load(chat_key(project), {})
     about = f" This conversation is about the project {project} alone: keep to its records, its sessions and its issues." if project else ""
+    # A project's conversation works in the projects domain alone, with its tools and folders (issue 74).
+    held = domains.run_domains("project chat") if project else None
     answer = None
     if talk.get("session"):
         try:
-            answer = run("chat", f"JP says: {question}{retrieved(question)}", runner, resume=talk["session"], heard=heard)
+            answer = run("chat", f"JP says: {question}{retrieved(question)}", runner, resume=talk["session"], heard=heard, held=held)
         except Exception as error:  # A conversation the SDK can no longer resume starts again below.
             journal([{"at": stamp(), "kind": "chat_resume_failed", "error": f"{type(error).__name__}: {error}"[:300]}])
     if answer is None:
-        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard)
+        answer = run("chat", f"JP is talking with you in your own window, where he calls you {TITLE}, and this conversation goes on over several messages.{about} He says: {question}{retrieved(question)}\n\nAnswer him as his associate producer, in short plain paragraphs and lists, with the record behind each statement. File nothing unless he tells you to.", runner, heard=heard, held=held)
     text = held_to_standard((answer.get("text") or "").strip(), "chat")
     with CHAT_LOCK:
         # The conversation is read again, so a line the screen wrote while the model ran is kept (issue 153).

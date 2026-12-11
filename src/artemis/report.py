@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from artemis import coordinator, producer, producer_store, supervisor
+from artemis import coordinator, domains, producer, producer_store, supervisor
 
 SPEC = producer.AUDIT["report"]
 BASE = coordinator.SPEC["base"]
@@ -250,6 +250,45 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
     return lines
 
 
+def read_domain(domain):
+    # The records of 1 domain of the register on GitHub: the last commit of each record home in a repository, and the state of each issue that
+    # gives the domain a home it does not have yet; None for each that could not be read.
+    homes = {}
+    for one in domain.get("homes", []):
+        if one.get("repo"):
+            found = gh("api", f"repos/{one['repo']}/commits?sha={BASE}&path={one['path']}&per_page=1")
+            homes[f"{one['repo']} {one['path']}"] = found[0] if isinstance(found, list) and found else None
+    pending = {}
+    for one in domain.get("pending", []):
+        repo, number = one["issue"].split("#")
+        pending[one["issue"]] = gh("issue", "view", number, "--repo", repo, "--json", "state,title")
+    return {"homes": homes, "pending": pending}
+
+
+def domain(entry, found, projects=0):
+    # The lines of 1 domain of the register (issue 74), in the shape of a project's section: a heading and 1 line per fact, each naming its source.
+    lines = [f"# {entry['name'][:1].upper()}{entry['name'][1:]}"]
+    for one in entry.get("homes", []):
+        if one.get("repo"):
+            name = f"{one['repo']} {one['path']}"
+            commit = (found.get("homes") or {}).get(name)
+            if commit:
+                lines.append(f"- **Record home:** {name}, last changed {commit['commit']['committer']['date']} by {commit['sha'][:7]} \"{commit['commit']['message'].splitlines()[0]}\" (GitHub, commits of {one['path']} on {BASE}).")
+            else:
+                lines.append(f"- **Record home:** {name}; GitHub could not be read (gh api repos/{one['repo']}/commits).")
+        else:
+            lines.append(f"- **Record home:** {one['site']} (domain register).")
+    for one in entry.get("pending", []):
+        state = (found.get("pending") or {}).get(one["issue"])
+        told = f"{state['state'].lower()}, \"{state['title']}\"" if isinstance(state, dict) and state.get("state") else "GitHub could not be read"
+        lines.append(f"- **No record home yet:** {one['what']}; {one['issue']} gives it one ({told}) (domain register; GitHub, {one['issue']}).")
+    lines.append(f"- **Rules:** {entry['rules']} (domain register).")
+    lines.append(f"- **Artemis may:** {len(entry['tools'])} allowed tools, in the folders {', '.join(entry['folders'])} (domain register).")
+    if entry["name"] == domains.REGISTER["default"]:
+        lines.append(f"- **Projects:** {projects} active, each in its own section below (studio_jobs routine_repositories).")
+    return lines
+
+
 def studio(moment, held, entries, per, hits):
     # The lines for the whole studio: the plan usage, the usage limit, the sessions against the limit and Artemis's service.
     turns, cost = sum(one[0] for one in per.values()), sum(one[1] for one in per.values())
@@ -292,12 +331,12 @@ def studio(moment, held, entries, per, hits):
     return lines
 
 
-def build(moment=None, repos=None, reader=None, ready=None):
+def build(moment=None, repos=None, reader=None, ready=None, domain_reader=None):
     # The report as markdown, from the records alone. Returns the text; the journal records the build (T8).
     from studio_jobs import jobs
     moment = moment or producer.now()
     start, why = since(moment)
-    reader, ready = reader or read, ready or supervisor.next_ready
+    reader, ready, domain_reader = reader or read, ready or supervisor.next_ready, domain_reader or read_domain
     repos = supervisor.ordered(jobs.routine_repositories() if repos is None else repos)
     held = coordinator.read_ledger()
     held["since"], held["owner"] = start, owner_login()
@@ -308,6 +347,9 @@ def build(moment=None, repos=None, reader=None, ready=None):
     room = count < int(limit.get("value") or supervisor.SPEC["start_limit"]) and not (limit.get("hold_until") and (parse(limit["hold_until"]) or moment) > moment)
     out = ["# Morning report", f"Built at {producer.stamp(moment)} from the records alone, with no model run. It covers from {producer.stamp(start)}, {why}, to the time it was built.", ""]
     out += studio(moment, held, entries, per, hits) + [""]
+    # 1 section per domain of the register, before the projects' own (issue 74).
+    for entry in domains.REGISTER["domains"]:
+        out += domain(entry, domain_reader(entry) or {}, len(repos)) + [""]
     for repo in repos:
         slug = jobs.github_slug(repo)
         found = reader(slug, start) if slug else {}

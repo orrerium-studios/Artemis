@@ -10,7 +10,7 @@ import unittest
 # Holds Artemis's unattended agent to its instructions (issue 44): a call runs only when an allowed tool rule of `artemis.json` matches it and the tool guard lets it through, so every call the instructions forbid must fail 1 of the 2, and every form the instructions name must pass both.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import producer, tool_guard
+from artemis import domains, producer, tool_guard
 
 HOME = "C:/Users/jp"
 NAMES = ["Orrery"]
@@ -20,8 +20,8 @@ RULING = ROOT + "/Worktrees/ArtemisRuling20261209Scope"
 BRANCH = "ruling-2026-12-09-scope"
 PR = "gh pr " + "create"
 
-with open(os.path.join(HERE, "..", "src", "artemis", "artemis.json"), encoding="utf-8") as source:
-    RULES = json.load(source)["producer"]["allowed_tools"]
+# Every allowed tool of every domain of the register (issue 74), the widest list any run is given.
+RULES = domains.tools(domains.names())
 
 
 def rule_matches(rule, tool, given):
