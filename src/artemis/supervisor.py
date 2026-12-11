@@ -304,7 +304,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     from studio_jobs import jobs
     running = running or session_module.running()
     lister, ready, starter, memory, puller = lister or open_issues, ready or next_ready, starter or coordinator.start, memory or memory_load, puller or pull_of
-    # The knowledge index is rebuilt each night and when the service finds none, and each ended turn of a session is checked against the rules (issues 71 and 75).
+    # The knowledge index is brought up to the records on each pass (issue 122), and each ended turn of a session is checked against the rules (issues 71 and 75).
     try:
         from artemis import knowledge, review
         knowledge.start_if_due()

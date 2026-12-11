@@ -1,19 +1,23 @@
 # Artemis's knowledge index (docs/PLAN.md, part 4; issue 75): every active project's decision log rows, the studio's managed rules by control,
 # each project's rules file and docs, and its issues, held in SQLite FTS5 with each entry's meaning as a vector from a local model, searched by
-# keyword and by meaning fused by rank, filtered by domain and kind (ISO 30401:2018; hybrid retrieval as in Lewis et al., 2020). The records stay the source of truth: the index holds only what is rebuilt from them, each entry naming the
-# file and line or the issue it came from (C78). It is rebuilt whole each night, and at the service's start when it is missing, and each build
+# keyword and by meaning fused by rank, filtered by domain and kind (ISO 30401:2018; hybrid retrieval as in Lewis et al., 2020). The records stay the source of truth: the index holds only what is read from them, each entry naming the
+# file and line or the issue it came from (C78). It follows the records as they change, on each pass of the service (issue 122), and each update
 # names on each of JP's window answers the decision log row that files it as a ruling (C121).
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import subprocess
 import threading
+import time
 
 from artemis import producer
 
 SPEC = producer.AUDIT["knowledge"]
 BUILDING = threading.Lock()
+# When this process last brought the index up to the records; the first pass after the service starts updates it.
+LAST = {}
 ROW = re.compile(r"^\|\s*\d{4}-\d{2}-\d{2}\s*\|")
 CONTROL = re.compile(r"\((C\d+)\)\s*$")
 WORD = re.compile(r"[A-Za-z0-9]{3,}")
@@ -31,7 +35,13 @@ def connect(where=None):
     db = sqlite3.connect(where or path())
     db.execute("create virtual table if not exists docs using fts5(domain, kind, ref, text, tokenize='porter')")
     db.execute("create table if not exists meaning (id integer primary key, vec blob)")
+    # Each entry's key, the SHA-256 of its domain, kind, ref and text, so an update finds what changed (issue 122).
+    db.execute("create table if not exists keys (id integer primary key, hash text not null unique)")
     return db
+
+
+def key_of(entry):
+    return hashlib.sha256("\x1f".join(entry).encode("utf-8")).hexdigest()
 
 
 def vectors(texts, query=False):
@@ -155,7 +165,11 @@ def issues_of(slug, name):
 
 
 def build(repos=None, issues=None):
-    # Rebuilds the whole index into a new file and puts it in place of the old one, so a search never reads half an index; returns the count per kind.
+    # Brings the index up to the records as they stand, in 1 transaction so a search never reads half an update: adds each entry that is new or
+    # changed, removes each that is gone, and gives each entry with no meaning vector its vector, so the index follows the records as they change
+    # and is never rebuilt from scratch (incremental indexing, as search engines index each document when it changes; JP, 2026-12-10: "A knowledge
+    # rebuild is not an industry standard workflow practice"; issue 122). An update that changes the index is journaled (issue 29). Returns the
+    # count per kind of the entries the records hold.
     from studio_jobs import jobs
     repos = jobs.routine_repositories() if repos is None else repos
     entries = managed_rules()
@@ -165,46 +179,53 @@ def build(repos=None, issues=None):
         slug = jobs.github_slug(repo)
         if slug:
             entries += (issues or issues_of)(slug, os.path.basename(os.path.normpath(repo)))
-    fresh = path() + ".new"
-    if os.path.exists(fresh):
-        os.remove(fresh)
-    db = connect(fresh)
+    wanted = {key_of(entry): entry for entry in entries}
+    db = connect()
     with db:
-        db.executemany("insert into docs (domain, kind, ref, text) values (?, ?, ?, ?)", entries)
-        rows = db.execute("select rowid, text from docs").fetchall()
-        found = vectors([text for _, text in rows]) if rows else None
-        if found is not None:
+        held = dict(db.execute("select hash, id from keys"))
+        # An entry with no key, as an index built before issue 122 holds, is removed and indexed again from the records.
+        gone = [held[key] for key in held if key not in wanted] + [rowid for (rowid,) in db.execute("select rowid from docs where rowid not in (select id from keys)")]
+        for rowid in gone:
+            db.execute("delete from docs where rowid = ?", (rowid,))
+            db.execute("delete from meaning where id = ?", (rowid,))
+            db.execute("delete from keys where id = ?", (rowid,))
+        added = [key for key in wanted if key not in held]
+        for key in added:
+            made = db.execute("insert into docs (domain, kind, ref, text) values (?, ?, ?, ?)", wanted[key])
+            db.execute("insert into keys (id, hash) values (?, ?)", (made.lastrowid, key))
+        lacking = db.execute("select rowid, text from docs where rowid not in (select id from meaning)").fetchall()
+        found = vectors([text for _, text in lacking]) if lacking else []
+        if found:
             import numpy
-            db.executemany("insert into meaning (id, vec) values (?, ?)", [(rowid, numpy.asarray(vec, dtype=numpy.float32).tobytes()) for (rowid, _), vec in zip(rows, found)])
+            db.executemany("insert into meaning (id, vec) values (?, ?)", [(rowid, numpy.asarray(vec, dtype=numpy.float32).tobytes()) for (rowid, _), vec in zip(lacking, found)])
     db.close()
-    os.replace(fresh, path())
     counts = {}
     for _, kind, _, _ in entries:
         counts[kind] = counts.get(kind, 0) + 1
-    producer.journal([{"at": producer.stamp(), "kind": "knowledge index", "entries": counts, "meaning": found is not None}])
+    if gone or added or found:
+        producer.journal([{"at": producer.stamp(), "kind": "knowledge index", "entries": counts, "added": len(added), "removed": len(gone), "vectors": len(found or []), "meaning": found is not None}])
     return counts
 
 
-def due(moment=None):
-    # Whether the index is due a rebuild: there is none, or none was built since the nightly hour last came (docs/PLAN.md, part 4: rebuilt nightly).
+def due(now=None):
+    # Whether the index is due an update: there is none, or this process last brought it up to the records longer ago than its interval, so each
+    # pass of the service updates it (issue 122).
     if not os.path.exists(path()):
         return True
-    import datetime
-    from artemis import planner
-    built = datetime.datetime.fromtimestamp(os.path.getmtime(path())).astimezone().isoformat()
-    return planner.due({"planned": built}, moment)
+    return (time.time() if now is None else now) - LAST.get("at", 0) >= SPEC["update_minutes"] * 60
 
 
-def start_if_due(moment=None):
+def start_if_due(now=None):
     # Builds the index on a thread of its own when it is due, so the supervisor's passes go on meanwhile, and then names the rows that file
     # JP's answers; returns the thread or None.
-    if BUILDING.locked() or not due(moment):
+    if BUILDING.locked() or not due(now):
         return None
 
     def work():
         with BUILDING:
             try:
                 build()
+                LAST["at"] = time.time()
                 track_rulings()
             except Exception as error:  # A failed build is journaled; questions then go to JP.
                 producer.journal([{"at": producer.stamp(), "kind": "knowledge_failed", "error": f"{type(error).__name__}: {error}"[:500]}])

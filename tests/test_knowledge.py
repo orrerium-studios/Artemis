@@ -77,6 +77,7 @@ class IndexCase(Case):
 
     def test_with_no_model_the_search_keeps_to_keywords(self):
         self.patch(knowledge, "EMBED", lambda texts, query: None)
+        os.remove(knowledge.path())
         knowledge.build(issues=self.issues)
         self.assertEqual(knowledge.search("Does a launch need sign-off?"), [])
         self.assertIn("C13", [hit["ref"] for hit in knowledge.search("approval per release")])
@@ -105,10 +106,72 @@ class IndexCase(Case):
         self.assertEqual(knowledge.current_text("Beam docs/DECISIONS.md:5", repos=[self.repo]), RULING)
         self.assertEqual(knowledge.search("lightmaps", kinds=("record",)), [])
 
-    def test_a_rebuild_replaces_the_whole_index(self):
+    def test_a_row_taken_out_of_the_records_leaves_the_index(self):
         self.write("docs/DECISIONS.md", "# Decision log\n")
         knowledge.build(issues=lambda slug, name: [])
         self.assertEqual(knowledge.search("approval per release", kinds=("ruling",)), [])
+
+
+class UpdateCase(Case):
+    # Issue 122 (JP, 2026-12-10: "A knowledge rebuild is not an industry standard workflow practice"): the index follows the records as they
+    # change, on each pass, and is never rebuilt from scratch.
+    def counted(self):
+        seen = []
+        self.patch(knowledge, "EMBED", lambda texts, query: seen.append(list(texts)) or meanings(texts, query))
+        return seen
+
+    def test_an_unchanged_pass_changes_nothing_and_journals_nothing(self):
+        seen = self.counted()
+        before = len(producer.journal_tail(50))
+        knowledge.build(issues=self.issues)
+        self.assertEqual((seen, len(producer.journal_tail(50))), ([], before))
+
+    def test_known_bad_a_changed_row_replaces_only_its_entry_and_gets_the_only_new_vector(self):
+        seen = self.counted()
+        changed = RULING.replace("Releases ship on passing checks.", "Releases ship on passing checks, tagged on working.")
+        self.write("docs/DECISIONS.md", "# Decision log\n\n| Date | Words | Ruling | Status |\n|---|---|---|---|\n" + changed + "\n")
+        knowledge.build(issues=self.issues)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(seen[0]), 1)
+        self.assertIn("tagged on working", seen[0][0])
+        entry = producer.journal_tail(1)[0]
+        self.assertEqual((entry["kind"], entry["added"], entry["removed"], entry["vectors"]), ("knowledge index", 1, 1, 1))
+        self.assertEqual([hit["ref"] for hit in knowledge.search("tagged on working", kinds=("ruling",))], ["Beam docs/DECISIONS.md:5"])
+
+    def test_entries_left_with_no_vector_get_one_once_the_model_runs(self):
+        # On 2026-12-10 the model could not load in the service, so the index held 1,940 entries and 0 vectors; the next update fills them in.
+        os.remove(knowledge.path())
+        self.patch(knowledge, "EMBED", lambda texts, query: None)
+        knowledge.build(issues=self.issues)
+        db = knowledge.connect()
+        self.assertEqual(db.execute("select count(*) from meaning").fetchone()[0], 0)
+        db.close()
+        seen = self.counted()
+        knowledge.build(issues=self.issues)
+        db = knowledge.connect()
+        docs, vecs = db.execute("select count(*) from docs").fetchone()[0], db.execute("select count(*) from meaning").fetchone()[0]
+        db.close()
+        self.assertEqual((vecs, len(seen[0])), (docs, docs))
+        self.assertEqual({hit["ref"] for hit in knowledge.search("Does a launch need sign-off?")}, {"Beam docs/DECISIONS.md:5", "C13"})
+
+    def test_an_index_built_before_keys_is_brought_up_to_the_records(self):
+        db = knowledge.connect()
+        with db:
+            db.execute("delete from keys")
+            db.execute("insert into docs (domain, kind, ref, text) values ('projects', 'ruling', 'Old docs/DECISIONS.md:9', 'a row the records no longer hold')")
+        db.close()
+        knowledge.build(issues=self.issues)
+        self.assertEqual(knowledge.search("no longer hold"), [])
+        self.assertIn("Beam docs/DECISIONS.md:5", [hit["ref"] for hit in knowledge.search("approval per release")])
+
+    def test_the_index_is_updated_on_each_pass_once_its_interval_has_passed(self):
+        import time
+        now = time.time()
+        self.patch(knowledge, "LAST", {"at": now})
+        self.assertFalse(knowledge.due(now + 60))
+        self.assertTrue(knowledge.due(now + knowledge.SPEC["update_minutes"] * 60))
+        os.remove(knowledge.path())
+        self.assertTrue(knowledge.due(now))
 
 
 class RulingCase(Case):
@@ -143,17 +206,6 @@ class RulingCase(Case):
     def test_a_permission_request_is_not_a_ruling(self):
         self.answered("Beam: #5 Releases asks to use Bash: rm x", "Allow", choices=producer_store.PERMISSION)
         self.assertEqual(knowledge.unfiled(), [])
-
-    def test_the_index_is_rebuilt_once_the_nightly_hour_has_passed_since_its_build(self):
-        # docs/PLAN.md, part 4: the index is rebuilt nightly; until 2026-12-10 it was built only when missing.
-        import datetime
-        moment = datetime.datetime.now().astimezone()
-        self.assertFalse(knowledge.due(moment))
-        old = (moment - datetime.timedelta(days=2)).timestamp()
-        os.utime(knowledge.path(), (old, old))
-        self.assertTrue(knowledge.due(moment))
-        os.remove(knowledge.path())
-        self.assertTrue(knowledge.due(moment))
 
 
 class PromptCase(Case):
@@ -244,7 +296,7 @@ class ReviewCase(Case):
 
 class BuildJournalCase(Case):
     def test_each_build_of_the_index_is_journaled_and_a_failed_one_too(self):
-        # Issue 29: the build fetches each checkout and replaces the index file, so each one is journaled, and a build that fails too.
+        # Issue 29: an update fetches each checkout and changes the index file, so each one that changes it is journaled, and one that fails too (issue 122).
         knowledge.build(issues=self.issues)
         self.assertEqual(producer.journal_tail(1)[0]["kind"], "knowledge index")
 
