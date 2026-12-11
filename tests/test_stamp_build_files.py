@@ -1,6 +1,7 @@
 """Tests that ProjectTemplate's scripts/stamp_version.py stamps Artemis's own build files (issues 112 and 116): scripts/stamp_version.json lists pyproject.toml and the window app's package.json and package-lock.json, a copy of the real files is stamped with a release's version, and the wheel pip builds from it carries that version. scripts/test_stamp_version.py is the template's suite and stays as the template ships it; these are the checks it lacks against the real files.
 Run from the repository root:
   python -I tests/test_stamp_build_files.py
+The wheel is built with the setuptools 61.0 or later this Python has, with no package index.
 """
 import json
 import os
@@ -64,8 +65,11 @@ class RealFiles(unittest.TestCase):
     def test_the_wheel_built_after_the_stamp_carries_the_release_version(self):
         self.assertEqual(stamp_version.stamp(self.root, "9.8.7", stamp_version.listed()), [])
         out = os.path.join(self.root, "dist")
-        done = subprocess.run([sys.executable, "-m", "pip", "wheel", "--disable-pip-version-check", "--quiet", "--no-deps", "--wheel-dir", out, self.root], capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        # Built with the setuptools this Python has and no package index, as the install test builds it (issue 199): with build isolation, each build
+        # started 2 more Pythons, 1 of which fetched setuptools from the index, and in a full run the build backend's Python exited 0xC0000005 before
+        # it wrote a line (issue 202). The environment is passed whole, so PYTHONFAULTHANDLER, when set, reaches the backend and prints its stack.
+        done = subprocess.run([sys.executable, "-m", "pip", "wheel", "--disable-pip-version-check", "--quiet", "--no-deps", "--no-build-isolation", "--no-index", "--wheel-dir", out, self.root], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(any(re.match(r"artemis-9\.8\.7-", name) for name in os.listdir(out)), os.listdir(out))
 
 
