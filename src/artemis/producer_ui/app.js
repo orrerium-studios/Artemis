@@ -86,28 +86,63 @@ function listen() {
   stream.onerror = () => { $("meta").textContent = document.title + " is not answering: the service is not running."; seen = ""; };
 }
 
+let sessionsAsked = 0;
+
 async function loadSessions() {
   // Every session Artemis runs (issue 69): its title, its live state, its newest steps, and a message, a stop, an archive or a new title from JP (issue 3).
+  // Only the newest read renders, and a render keeps what JP typed in a card and what the card last told him, so a render the event stream starts
+  // while he types never undoes his words (issue 157).
+  const asked = ++sessionsAsked;
   const list = await (await fetch("/sessions")).json();
+  if (asked !== sessionsAsked) return;
   const body = $("sessions-body");
+  const kept = {};
+  for (const card of body.querySelectorAll("article")) {
+    kept[card.dataset.id] = { name: card.querySelector("h2").textContent, message: card.querySelector("textarea").value, title: card.querySelector(".rename input").value, said: card.querySelector(".rename [role=status]").textContent, told: card.querySelector(".tell [role=status]").textContent };
+  }
+  const focused = body.contains(document.activeElement) ? document.activeElement.id : "";
   if (!list.length) { body.innerHTML = "<p>" + plain(document.title) + " runs no session.</p>"; return; }
   body.innerHTML = list.map(one =>
     '<article class="card" data-id="' + plain(one.id) + '"><h2>' + plain(one.name) + '</h2><p class="wait">' + plain(one.state) + " in " + plain(one.folder) + "</p>" +
     "<ol>" + one.steps.slice(-12).map(s => "<li><b>" + plain(s.kind) + "</b> " + plain(s.text).slice(0, 400) + "</li>").join("") + "</ol>" +
-    '<form class="tell"><label class="hide" for="m-' + plain(one.id) + '">Message to this session</label><textarea id="m-' + plain(one.id) + '" placeholder="Tell this session."></textarea><button>Send</button><button type="button" class="plain stop">Stop</button><button type="button" class="plain archive">Archive</button></form>' +
+    '<form class="tell"><label class="hide" for="m-' + plain(one.id) + '">Message to this session</label><textarea id="m-' + plain(one.id) + '" placeholder="Tell this session."></textarea><button>Send</button>' + (one.state === "stopped" || one.state === "failed" ? '<button type="button" class="plain resume">Resume</button>' : "") + '<button type="button" class="plain stop">Stop</button><button type="button" class="plain archive">Archive</button><span class="wait" role="status"></span></form>' +
     '<form class="rename"><label for="r-' + plain(one.id) + '">New title</label><input id="r-' + plain(one.id) + '" type="text" autocomplete="off" value="' + plain(one.name) + '"><button>Rename</button><span class="wait" role="status"></span></form></article>'
   ).join("");
   for (const card of body.querySelectorAll("article")) {
     const id = card.dataset.id;
-    card.querySelector("form").addEventListener("submit", event => { event.preventDefault(); const words = card.querySelector("textarea").value.trim(); if (words) send("/sessions/message", { id, words }).then(loadSessions); });
+    const was = kept[id];
+    if (was) {
+      card.querySelector("textarea").value = was.message;
+      card.querySelector(".tell [role=status]").textContent = was.told;
+      // A new name the session took replaces the typed title and its message; the same name keeps both.
+      if (was.name === card.querySelector("h2").textContent) {
+        card.querySelector(".rename input").value = was.title;
+        card.querySelector(".rename [role=status]").textContent = was.said;
+      }
+    }
+    // A message to a stopped session resumes it, and a resume may wait for the supervisor's pace: the card shows what the service answered (issue 193).
+    const told = async reply => {
+      const said = reply.ok && reply.status === 200 ? "" : await reply.text();
+      await loadSessions();
+      const shown = $("sessions-body").querySelector('article[data-id="' + CSS.escape(id) + '"] .tell [role=status]');
+      if (shown) shown.textContent = said;
+    };
+    card.querySelector("form").addEventListener("submit", event => { event.preventDefault(); const words = card.querySelector("textarea").value.trim(); if (words) send("/sessions/message", { id, words }).then(told); });
+    const resume = card.querySelector(".resume");
+    if (resume) resume.addEventListener("click", () => send("/sessions/resume", { id, words: card.querySelector("textarea").value.trim() }).then(told));
     card.querySelector(".stop").addEventListener("click", () => send("/sessions/stop", { id }).then(loadSessions));
     card.querySelector(".archive").addEventListener("click", () => send("/sessions/archive", { id, why: "JP archived it in the window" }).then(loadSessions));
     card.querySelector(".rename").addEventListener("submit", async event => {
       event.preventDefault();
       const reply = await send("/sessions/rename", { id, title: card.querySelector(".rename input").value.trim() });
-      if (reply.ok) loadSessions(); else card.querySelector(".rename [role=status]").textContent = await reply.text();
+      if (reply.ok) { loadSessions(); return; }
+      // The reason goes to the card on screen now, which a render since the request may have replaced.
+      const said = await reply.text();
+      const shown = $("sessions-body").querySelector('article[data-id="' + CSS.escape(id) + '"] .rename [role=status]');
+      if (shown) shown.textContent = said;
     });
   }
+  if (focused && $(focused)) $(focused).focus();
 }
 
 async function loadProjects() {

@@ -102,8 +102,13 @@ class PageCase(unittest.TestCase):
         self.addCleanup(producer.WORKING.clear)
         self.agent = Agent()
         producer.write_atomic(producer.file("report.md"), REPORT)
+        # The screen (issue 153) runs no model here: nothing decides these questions, so each opens to JP once the screen takes it.
+        from artemis import screen
+        self.addCleanup(setattr, screen, "settle", screen.settle)
+        screen.settle = lambda question, choices, repos=None, run=None: screen.unsettled("JP's own choice, which no standard makes")
         for session, title, question, choices in ASKED:
             producer.ask_jp(session, title, question, choices, wait=False)
+        screen.sweep()
         producer.run("plan", "You plan ahead.", self.agent)
         server = producer.serve(self.agent, port=0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -265,7 +270,7 @@ class PageCase(unittest.TestCase):
         from studio_jobs import jobs
         repos = ["C:/o/Games/Beam", "C:/o/Studio/StudioPolicy", "C:/o/Games/SlowLight"]
         issues = {"o/beam": [{"number": 14, "title": "The moth flies", "labels": [{"name": "do"}]}], "o/studiopolicy": [{"number": 7, "title": "A rule", "labels": [{"name": "bug"}]}]}
-        for owner, name, value in ((jobs, "repositories", lambda: repos), (jobs, "routine_repositories", lambda found=None: [repo for repo in found if "SlowLight" not in repo]),
+        for owner, name, value in ((jobs, "repositories", lambda: repos), (jobs, "routine_repositories", lambda found=None: [repo for repo in (repos if found is None else found) if "SlowLight" not in repo]),
                                    (jobs, "github_slug", lambda repo: "o/" + repo.rsplit("/", 1)[-1].lower()), (supervisor, "open_issues", issues.get)):
             self.addCleanup(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
@@ -316,7 +321,7 @@ class PageCase(unittest.TestCase):
             if name == "Nothing":
                 raise ValueError("The catalog holds no project named Nothing.")
             return {"action": action, "name": name, "repo": "orrerium-studios/StudioOperations", "issue": 70, "queued": action == "remove", "session": None if action == "remove" else "StudioOperations: #70 A change"}
-        for owner, name, value in ((projects, "request_change", change), (jobs, "repositories", lambda: ["C:/o/Games/Beam"]), (jobs, "routine_repositories", lambda found=None: list(found)),
+        for owner, name, value in ((projects, "request_change", change), (jobs, "repositories", lambda: ["C:/o/Games/Beam"]), (jobs, "routine_repositories", lambda found=None: ["C:/o/Games/Beam"] if found is None else list(found)),
                                    (jobs, "github_slug", lambda repo: "o/beam"), (supervisor, "open_issues", lambda slug: [])):
             self.addCleanup(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
@@ -381,6 +386,59 @@ class PageCase(unittest.TestCase):
         self.page.click("#sessions-body .archive")
         self.page.wait_for_function("document.querySelector('#sessions-body article .wait').innerText.startsWith('archived')")
         self.assertEqual(running.live["s-3"].held_as, "archived")
+        self.assertEqual(self.errors, [])
+
+    def test_jp_resumes_a_stopped_session_from_its_card_and_a_resume_the_pace_holds_says_it_is_queued(self):
+        # Issue 193: a session stopped on JP's word had no way back; its card's Resume runs it again with the words he typed as its next turn.
+        from artemis import coordinator, supervisor
+        running = self.running()
+        for owner, name, value in ((supervisor, "open_issues", lambda slug: []), (supervisor, "cpu_load", lambda seconds=1.0: 10)):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+        self.addCleanup(supervisor.PACE.__setitem__, "count", 0)
+        supervisor.PACE["count"] = 0
+        held = coordinator.read_ledger()
+        held["started"][0]["folder"] = producer.DATA
+        coordinator.write_ledger(held)
+        running.stop("s-3", held=True)
+        self.page.click("nav button:has-text('Sessions')")
+        self.page.wait_for_selector("#sessions-body article .resume")
+        self.assertEqual(self.violations(), [])
+        self.page.fill("#m-s-3", "Push the branch now.")
+        self.page.click("#sessions-body .resume")
+        self.page.wait_for_function("!document.querySelector('#sessions-body article .resume')")
+        session = running.live["s-3"]
+        self.assertEqual((session.resume, session.held_as, session.steps[0]["text"]), (True, None, "Push the branch now."))
+        self.assertEqual(coordinator.read_ledger()["started"][0]["state"], "running")
+        # Stopped again in the same pass, its resume waits for the next pass, and the card says so.
+        deadline = time.monotonic() + 5
+        while session.state != "idle" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        running.stop("s-3", held=True)
+        self.page.evaluate("loadSessions()")
+        self.page.wait_for_selector("#sessions-body article .resume")
+        self.page.click("#sessions-body .resume")
+        self.page.wait_for_function("document.querySelector('#sessions-body .tell [role=status]').innerText.startsWith('Queued')")
+        self.assertIn("the most 1 pass gives", self.page.inner_text("#sessions-body .tell [role=status]"))
+        self.assertEqual(self.errors, [])
+
+    def test_known_bad_a_render_while_jp_types_keeps_his_words_and_the_cards_reason(self):
+        # Known bad (issue 157): the Sessions view was rendered once by its button and once by the event stream, and a render that landed after JP
+        # typed put the old title back and emptied the reason a refused rename showed, so the rename test failed 2 of 4 runs on working.
+        self.running()
+        self.page.click("nav button:has-text('Sessions')")
+        self.page.wait_for_selector("#sessions-body article .archive")
+        self.page.fill("#r-s-3", "A title of my own")
+        self.page.fill("#m-s-3", "Push the branch now.")
+        self.page.focus("#m-s-3")
+        self.page.evaluate("Promise.all([loadSessions(), loadSessions()])")
+        self.assertEqual((self.page.input_value("#r-s-3"), self.page.input_value("#m-s-3")), ("A title of my own", "Push the branch now."))
+        self.assertEqual(self.page.evaluate("document.activeElement.id"), "m-s-3")
+        self.page.click("#sessions-body .rename button")
+        self.page.wait_for_function("document.querySelector('#sessions-body .rename [role=status]').innerText.includes('C129')")
+        self.page.evaluate("loadSessions()")
+        self.assertIn("C129", self.page.inner_text("#sessions-body .rename [role=status]"))
+        self.assertEqual(self.page.locator("#sessions-body article").count(), 1)
         self.assertEqual(self.errors, [])
 
     def test_every_view_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):

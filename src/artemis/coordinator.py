@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import uuid
 
 # Usage: py -3.13 -m artemis start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...]
@@ -30,8 +31,20 @@ def read_ledger():
     return {**held, "seen": held.get("seen") or {}, "started": held.get("started") or []}
 
 
+# Each read, change and write of the ledger in the service holds this lock, so 2 threads never write it from 2 copies (issue 163).
+LEDGER = threading.RLock()
+
+
 def write_ledger(held):
-    producer.write_atomic(ledger_path(), json.dumps(held, indent=1, ensure_ascii=False) + "\n")
+    # Writes the ledger, keeping each entry the file holds that held lacks: a supervisor pass writes the ledger it read at its start, and that
+    # write dropped each session a start on JP's word recorded meanwhile, so its group stayed in progress with no session (issue 163: 7 sessions
+    # on 2026-12-10, #173's among them). No entry is ever taken out of the ledger, so 1 missing from held is 1 written after it was read.
+    with LEDGER:
+        known = {entry.get("session_id") for entry in held.get("started") or []}
+        kept = [entry for entry in read_ledger()["started"] if entry.get("session_id") not in known]
+        if kept:
+            held["started"] = list(held.get("started") or []) + kept
+        producer.write_atomic(ledger_path(), json.dumps(held, indent=1, ensure_ascii=False) + "\n")
 
 
 # The check of issue 110: a sentence that recommends must name an industry standard and a decision log row.
@@ -137,20 +150,40 @@ def brief(slug, issues, claim):
         f"Then read each issue with `gh issue view <number> --repo {slug}` and work the group in 1 pull request into working whose text closes each of its issues. "
         "Stay on this group until its pull request merges or it is blocked (JP, 2026-12-10, Artemis docs/DECISIONS.md, compartments). "
         "A problem you find outside this group, or one that blocks it, you open at once with `open_steps.py open --hand-off` and do not fix here: Artemis starts it as its own session. "
-        "When this group is blocked, end your turn with a line that starts `BLOCKED:` and names each issue that blocks it as `owner/repo#number`: Artemis resumes you once 1 of them closes. "
+        "When this group is blocked, end your turn with a line that starts `BLOCKED:` and names each issue that blocks it as `owner/repo#number`: Artemis resumes you once every one of them is closed. "
         "Start and propose no other session (C29)."
     )
 
 
-def worktree(repo, branch, root=None):
-    # Makes the worktree the session works in, in the studio's Worktrees folder as <Repository><Branch> in PascalCase (JP, 2026-12-09,
+def worktrees_folder():
+    # The folder each worktree Artemis makes goes to, new or rebuilt: the one StudioOperations names, from the setting STUDIO_WORKTREES when it
+    # is set, else the first company root's Worktrees folder (StudioPolicy issue 358; issue 186). An installed studio_jobs older than that
+    # function gets the same folder from Artemis, so every start does not fail with AttributeError (issue 203).
+    from studio_jobs import jobs
+    if hasattr(jobs, "new_worktrees_folder"):
+        return jobs.new_worktrees_folder()
+    named = os.environ.get("STUDIO_WORKTREES", "").strip()
+    return jobs.path(named) if named else os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees")
+
+
+def worktrees_folders():
+    # Every folder that holds worktrees: the one new worktrees go to, then each company root's Worktrees folder, from StudioOperations, or
+    # from Artemis where the installed studio_jobs is older than that function (issues 186 and 203).
+    from studio_jobs import jobs
+    if hasattr(jobs, "worktrees_folders"):
+        return jobs.worktrees_folders()
+    return [worktrees_folder()] + [os.path.join(jobs.path(root), "Worktrees") for root in jobs.COMPANY["roots"]]
+
+
+def worktree(repo, branch, place=None):
+    # Makes the worktree the session works in, in the worktrees folder (place, else worktrees_folder()) as <Repository><Branch> in PascalCase (JP, 2026-12-09,
     # StudioPolicy docs/DECISIONS.md; issue 254), on a new branch cut from origin/working (C84), and returns its folder. A branch an earlier
     # start left is used again, where `worktree add -b` refused it on every pass (issue 111): a clean worktree left for it elsewhere is removed,
     # and git refuses one with uncommitted work, which then stays for its owner and fails the start; the branch is cut again from origin/working
     # when it holds no commits of its own and kept as it is when it does.
     from studio_jobs import jobs
     # The worktree made or used again, each leftover worktree removed, or the reason it could not be made, is journaled before the start goes on (issue 29).
-    folder = os.path.join(root or jobs.path(jobs.COMPANY["roots"][0]), "Worktrees", os.path.basename(os.path.normpath(repo)) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
+    folder = os.path.join(place or worktrees_folder(), producer.project_of(repo) + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", branch) if w))
     base = f"origin/{SPEC['base']}"
     try:
         jobs.git_ok(repo, "fetch", "--quiet", "origin", SPEC["base"])
@@ -173,6 +206,39 @@ def worktree(repo, branch, root=None):
         raise
     producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": repo, "branch": branch, "folder": folder}])
     return folder
+
+
+def rebuild(slug, branch, gone, place=None):
+    # Makes again the worktree of a session whose folder is gone, from its branch on GitHub, so its resume opens in it (issue 156: a resume in a
+    # removed folder failed with WinError 267), under the gone folder's name in the worktrees folder (place, else worktrees_folder(); issue 186);
+    # the session resumes there by its id, which the session program finds from any folder. Returns (the folder made, None), or (None, the reason it cannot
+    # be made) for the item to be blocked on. A local branch that GitHub's holds is moved up to it; one with commits GitHub lacks is kept as it is,
+    # so no commit is lost.
+    from studio_jobs import jobs
+    if not branch:
+        return None, f"its folder {gone} is gone and its ledger entry names no branch"
+    folder = os.path.join(place or worktrees_folder(), os.path.basename(os.path.normpath(gone)))
+    try:
+        repo = repository_of(slug)
+        code, _ = jobs.git(repo, "ls-remote", "--exit-code", "--heads", "origin", branch)
+        if code == 2:
+            return None, f"its folder {gone} is gone and its branch {branch} is not on GitHub"
+        if code:
+            raise RuntimeError(f"git ls-remote exited {code}")
+        remote = f"refs/remotes/origin/{branch}"
+        jobs.git_ok(repo, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{remote}")
+        jobs.git_ok(repo, "worktree", "prune")
+        if jobs.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[0] != 0:
+            jobs.git_ok(repo, "worktree", "add", "--track", "-b", branch, folder, remote)
+        elif jobs.git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", remote)[0] == 0:
+            jobs.git_ok(repo, "worktree", "add", "-B", branch, folder, remote)
+        else:
+            jobs.git_ok(repo, "worktree", "add", folder, branch)
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "worktree_add_failed", "repo": slug, "branch": branch, "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
+        return None, f"its folder {gone} is gone and could not be made again at {folder} from {branch}: {type(error).__name__}: {error}"[:500]
+    producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": slug, "branch": branch, "folder": folder, "rebuilt": True}])
+    return folder, None
 
 
 def listed_worktrees(repo):
@@ -218,6 +284,46 @@ def start(repo, slug, issues, opener=None):
     return record_and_launch(slug, issues, name, folder, branch, brief(slug, issues, claim), opener)
 
 
+def brief_claimed(slug, issues, work):
+    # The first message of a session Artemis starts for a group already in progress that no session works (issue 163): the claim stands, so it
+    # claims nothing, and it carries on from the branches and pull requests earlier sessions of the group left.
+    listed = ", ".join(f"#{number}" for number, _ in issues)
+    left = "; ".join(work) if work else "none"
+    return (
+        f"Artemis started this session for {slug}, group {listed}, which is already in progress (label `in progress`) and which no session works any more, as StudioPolicy docs/DECISIONS.md:177 sets. "
+        f"The group's claim stands, so do not run `open_steps.py claim` for it (C28). Branches and pull requests earlier sessions of the group left: {left}; read them before you begin, and carry their work into this 1 group. "
+        f"Read each issue with `gh issue view <number> --repo {slug}` and work the group in 1 pull request into working whose text closes each of its issues. "
+        "Stay on this group until its pull request merges or it is blocked (JP, 2026-12-10, Artemis docs/DECISIONS.md, compartments). "
+        "A problem you find outside this group, or one that blocks it, you open at once with `open_steps.py open --hand-off` and do not fix here: Artemis starts it as its own session. "
+        "When this group is blocked, end your turn with a line that starts `BLOCKED:` and names each issue that blocks it as `owner/repo#number`: Artemis resumes you once 1 of them closes. "
+        "Start and propose no other session (C29)."
+    )
+
+
+def work_left(slug, numbers):
+    # The branches on GitHub that earlier sessions of these issues cut, each with its open pull request when it has one, as text for the brief (issue 163).
+    branches = [SPEC["branch"].format(issue=number) for number in numbers]
+    pulls = producer.gh_json("pr", "list", "--repo", slug, "--state", "open", "--limit", "100", "--json", "number,headRefName")
+    by_head = {one["headRefName"]: one["number"] for one in pulls} if isinstance(pulls, list) else {}
+    from studio_jobs import jobs
+    try:
+        code, out = jobs.git(repository_of(slug), "ls-remote", "--heads", "origin", *branches)
+    except Exception:
+        code, out = 1, ""
+    remote = {line.rsplit("refs/heads/", 1)[-1].strip() for line in (out or "").splitlines() if "refs/heads/" in line} if code == 0 else set()
+    return [f"{branch} (pull request #{by_head[branch]})" if branch in by_head else branch for branch in branches if branch in remote or branch in by_head]
+
+
+def start_claimed(repo, slug, issues, milestone=None, opener=None):
+    # Starts 1 session for a group already in progress that no session works (issue 163), titled as C129 sets, in the worktree of its first issue,
+    # with the brief that keeps its claim (C28).
+    name = title(slug, issues, milestone)
+    branch = SPEC["branch"].format(issue=issues[0][0])
+    folder = worktree(repo, branch)
+    # The entry is marked adopted, so a session that blocks on JP's word is left for him and not started again on the next pass.
+    return record_and_launch(slug, issues, name, folder, branch, brief_claimed(slug, issues, work_left(slug, [number for number, _ in issues])), opener, {"adopted": True})
+
+
 def claim_args(slug, numbers):
     # The claim of StudioPolicy's installed open steps program for these issues (C28).
     from studio_jobs import jobs
@@ -249,14 +355,15 @@ def cleaned(slug, lines):
 OPENER = None
 
 
-def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None):
+def record_and_launch(slug, issues, name, folder, branch, prompt, opener=None, more=None):
     # Records the session in the ledger under a new session id, written before the session exists, then opens it.
     # A session run in Artemis's window through the Agent SDK is marked, so the supervisor resumes it after a restart (issue 88).
-    entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp(), "sdk": bool(opener or OPENER), "state": "running"}
+    entry = {"session_id": str(uuid.uuid4()), "repo": slug, "issues": [number for number, _ in issues], "title": name, "folder": folder, "branch": branch, "at": producer.stamp(), "sdk": bool(opener or OPENER), "state": "running", **(more or {})}
     # Every start, on JP's word or in the supervisor's pass, is journaled once its session opens, and a start that fails is journaled before it raises (issue 29).
-    held = read_ledger()
-    held["started"].append(entry)
-    write_ledger(held)
+    with LEDGER:
+        held = read_ledger()
+        held["started"].append(entry)
+        write_ledger(held)
     try:
         (opener or OPENER or launch)(folder, name, entry["session_id"], prompt)
     except Exception as error:
@@ -402,7 +509,7 @@ def start_existing(slug, numbers, opener=None, steps=None, viewer=None, lister=N
     for number in sorted(listed):
         if "in progress" in labels_of(listed[number]):
             holder = f"the group under milestone {number_of(group_milestone(listed[number]))}" if group_milestone(listed[number]) else f"the group #{number}"
-            raise RuntimeError(f"Not started: #{number} of {slug} is already in progress in {holder} ({group}), and a group is claimed once, by the session that works it (C28).")
+            raise RuntimeError(f"Not started: #{number} of {slug} is already in progress in {holder} ({group}), and a group is claimed once, by the session that works it (C28). When no session holds it, Artemis's next pass gives it 1 session under that claim (issue 163).")
     for entry in read_ledger()["started"]:
         shared = sorted(set(entry.get("issues", [])) & set(listed))
         if entry.get("repo") == slug and entry.get("state", "running") in ("running", "blocked") and shared:

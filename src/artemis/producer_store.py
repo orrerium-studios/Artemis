@@ -13,12 +13,21 @@ SCHEMA = """
 create table if not exists journal (id integer primary key, at text not null, kind text not null, body text not null);
 create table if not exists state (key text primary key, value text not null);
 create table if not exists runs (id text primary key, at text not null, kind text not null, seconds real, cost_usd real, turns integer, usage text, error text);
-create table if not exists questions (id integer primary key, fact_key text not null, question text not null, choices text not null, why text not null, decisions text not null, score integer not null, status text not null, answer text, created text not null, answered text, ruling text);
+create table if not exists questions (id integer primary key, fact_key text not null, question text not null, choices text not null, why text not null, decisions text not null, score integer not null, status text not null, answer text, created text not null, answered text, ruling text, source text, session text, overturned text);
 create index if not exists journal_at on journal (at);
 """
+# The columns added to the questions table after it was first made, in the order they came.
+ADDED = ("ruling", "source", "session", "overturned")
+# A session's question before JP may see it (issue 153): "screening" waits for the service's screen, "checking" is being checked against the
+# rulings and the standards; the window shows only "open" questions, and a question still in either state is still waited on.
+SCREENING, CHECKING = "screening", "checking"
+PENDING = ("open", SCREENING, CHECKING)
+# A session's question held until its `session question` entry is in the journal: no reader takes it and nothing waits on it (issue 160).
+HELD = "held"
 MAX_CHOICES = 4
-# The store files whose questions table this process has given the ruling column.
-MIGRATED = set()
+# The store files this process has set up: WAL mode, the tables and the ruling column. A later Store of a file in it opens no connection for
+# the setup, which took a second connection on every call and slept 0.1 seconds on each lock it met, in the path of a session's question to JP (issue 147).
+READY = set()
 # The choices of a permission request a session Artemis runs puts to JP, which is not a ruling.
 PERMISSION = ["Allow", "Deny"]
 # The note that goes with each answer JP gives a session, so the session files it as a ruling where C121 puts it (issue 75).
@@ -33,22 +42,27 @@ class Store:
     # Each call opens the file, does its work in 1 transaction and closes it, so the service, a session's hook and a command can all use it at once.
     def __init__(self, path):
         self.path = path
+        if path in READY and os.path.exists(path):
+            return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # Another program opening the file at the same moment holds it briefly; the setup tries again every 100 milliseconds for up to 15 seconds (SQLite, "database is locked", SQLITE_BUSY).
         for attempt in range(150):
             db = self.open()
             try:
                 db.execute("pragma journal_mode = wal")
-                db.executescript(SCHEMA)
-                # The decision log row that files JP's answer as a ruling, which a store made before issue 75 lacks; checked once per file in a
-                # process, and another program adding it first is no fault.
-                if path not in MIGRATED and "ruling" not in [row[1] for row in db.execute("pragma table_info(questions)")]:
+                # The tables in 1 transaction, so a new file is flushed to disk once and not once per table (issue 147).
+                db.executescript(f"begin;\n{SCHEMA}\ncommit;")
+                # The columns a store made before them lacks: the decision log row that files JP's answer as a ruling (issue 75), and the ruling
+                # or standard Artemis answered a session from, the session's id and JP's words overturning that answer (issue 153). Another
+                # program adding one first is no fault.
+                have = [row[1] for row in db.execute("pragma table_info(questions)")]
+                for column in [one for one in ADDED if one not in have]:
                     try:
-                        db.execute("alter table questions add column ruling text")
+                        db.execute(f"alter table questions add column {column} text")
                     except sqlite3.OperationalError as error:
                         if "duplicate column" not in str(error):
                             raise
-                MIGRATED.add(path)
+                READY.add(path)
                 return
             except sqlite3.OperationalError as error:
                 if "locked" not in str(error) or attempt == 149:
@@ -97,6 +111,10 @@ class Store:
         found = self.rows(f"select body from journal where kind in ({marks}) and json_extract(body, '$.session') = ? order by id desc limit 1", (*kinds, session_id))
         return json.loads(found[0]["body"]) if found else None
 
+    def journal_of(self, kind, count):
+        # The newest journal entries of 1 kind, newest first (issue 163: a session's start, from which a session the ledger lost is found again).
+        return [json.loads(row["body"]) for row in self.rows("select body from journal where kind = ? order by id desc limit ?", (kind, count))]
+
     def journal_since(self, at):
         # The journal's entries whose time sorts at or after the text given, oldest first (the morning report, issue 90).
         return [json.loads(row["body"]) for row in self.rows("select body from journal where at >= ? order by id", (at,))]
@@ -120,8 +138,38 @@ class Store:
         return self.rows("select id, kind, cost_usd from runs where at like ? order by rowid", (day + "%",))
 
     def ask(self, question, at):
-        return self.run("insert into questions (fact_key, question, choices, why, decisions, score, status, created) values (?, ?, ?, ?, ?, ?, 'open', ?)",
-                        (question["fact_key"], question["question"], json.dumps(question["choices"]), question["why"], json.dumps(question["decisions"]), question["score"], at))
+        return self.run("insert into questions (fact_key, question, choices, why, decisions, score, status, created, session) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (question["fact_key"], question["question"], json.dumps(question["choices"]), question["why"], json.dumps(question["decisions"]), question["score"], question.get("status") or "open", at, question.get("session")))
+
+    def move(self, one, was, now):
+        # Moves 1 question from 1 state to another only while it is still in the first, and returns whether it moved, so 2 programs never both take it (issue 153).
+        db = self.open()
+        try:
+            with db:
+                return db.execute("update questions set status = ? where id = ? and status = ?", (now, one, was)).rowcount == 1
+        finally:
+            db.close()
+
+    def settle(self, one, answer, source, at):
+        # Closes a question being checked with the answer Artemis took from a ruling or a standard, naming that source; False when it was not being checked.
+        db = self.open()
+        try:
+            with db:
+                return db.execute("update questions set status = 'answered', answer = ?, source = ?, answered = ? where id = ? and status = ?", (answer, source, at, one, CHECKING)).rowcount == 1
+        finally:
+            db.close()
+
+    def show(self, one, why):
+        # Opens a question being checked to JP, with why no ruling or standard decides it; False when it was not being checked.
+        db = self.open()
+        try:
+            with db:
+                return db.execute("update questions set status = 'open', why = ? where id = ? and status = ?", (why, one, CHECKING)).rowcount == 1
+        finally:
+            db.close()
+
+    def set_overturned(self, one, words):
+        self.run("update questions set overturned = ? where id = ?", (words, one))
 
     def questions(self, status=None):
         found = self.rows("select * from questions where status = ? order by id", (status,)) if status else self.rows("select * from questions order by id")
@@ -144,11 +192,17 @@ def from_session(key):
     return str(key or "").startswith(SESSION)
 
 
-def ask_for_session(store, session, title, question, choices, at):
-    # Puts a working session's question into the broker, naming the session, and returns its id. It is JP's to answer.
+def ask_for_session(store, session, title, question, choices, at, status="open"):
+    # Puts a working session's question into the broker, naming the session, and returns its id. It is JP's to answer once it is open; a
+    # session's own question enters "screening" or "checking", so Artemis answers it first when a ruling or a standard decides it (issue 153).
     key = f"{SESSION}{norm_key(session)}.{uuid.uuid4().hex[:12]}"
     picked = [str(one).strip() for one in choices or [] if str(one).strip()][:MAX_CHOICES]
-    return store.ask({"fact_key": key, "question": str(question).strip(), "choices": picked, "why": f"From the session {title}" if title else f"From the session {session}", "decisions": [title or session], "score": SESSION_SCORE}, at)
+    return store.ask({"fact_key": key, "question": str(question).strip(), "choices": picked, "why": f"From the session {title}" if title else f"From the session {session}", "decisions": [title or session], "score": SESSION_SCORE, "status": status, "session": session}, at)
+
+
+def by_artemis(question):
+    # Whether Artemis answered the question itself, from a ruling or a standard, rather than JP (issue 153).
+    return bool(question.get("source"))
 
 
 def asked(store, one):
@@ -160,7 +214,7 @@ def asked(store, one):
 def withdraw(store, one, why, at):
     # Closes a question its asker no longer waits for, with the reason, so it leaves JP's window (issue 84); False when it was not open.
     found = asked(store, one)
-    if not found or found["status"] != "open":
+    if not found or found["status"] not in PENDING:
         return False
     store.close_question(one, "withdrawn", why, at)
     return True

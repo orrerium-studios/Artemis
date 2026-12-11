@@ -4,6 +4,8 @@
 # back to that session (human-in-the-loop approval through the permission callback; orchestrator-workers, "Building effective agents").
 # The sessions run in 1 event loop on a thread of their own, so the service's page and its passes go on while a session waits for JP.
 import asyncio
+import concurrent.futures
+import ctypes
 import datetime
 import json
 import os
@@ -11,7 +13,7 @@ import re
 import threading
 import uuid
 
-from artemis import producer, producer_store
+from artemis import producer, producer_store, screen
 
 # The seconds between 2 looks at the broker for JP's answer: well inside the second issue 69 measures.
 LOOK = 0.1
@@ -19,6 +21,92 @@ LOOK = 0.1
 KEPT_STEPS = 200
 # The variable each session's programs see, which names the session Artemis runs, so StudioPolicy's guard leaves its questions to Artemis.
 MARK = "ARTEMIS_SESSION"
+# The bytes 1 message of a session's program may hold before the SDK's reader fails the session: 64 MiB, 64 times the SDK's own 1,048,576, which a
+# session's message passed twice on 2026-12-10 (issue 174). The reader holds a message this size only while it reads one.
+BUFFER = 64 * 1024 * 1024
+# The folder where the session program keeps 1 record per process it runs: the process id, the time Windows created the process, the session id it
+# runs and its status, "busy" or "idle". None means the sessions folder in the user's settings folder; a test names a folder of its own (issue 172).
+RECORDS = None
+# A process that still runs reports this exit code (Microsoft, GetExitCodeProcess); a process id Windows does not know is refused with this error.
+STILL_ACTIVE, NO_SUCH_PROCESS = 259, 87
+
+
+def records_folder():
+    return RECORDS or os.path.join(os.path.expanduser("~"), "." + producer.assistant(), "sessions")
+
+
+def alive(pid, created=None):
+    # Whether process pid runs and is the process the record names: Windows gives a process id to a new process once the old one ends, so the time
+    # the process was created (a FILETIME, as the record's procStart holds it) must match too. A process this account may not open counts as running,
+    # so a session is never started a second time on a failed look.
+    if os.name != "nt":
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype, kernel.OpenProcess.argtypes = wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    handle = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() != NO_SUCH_PROCESS
+    try:
+        code = wintypes.DWORD()
+        if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != STILL_ACTIVE:
+            return False
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if created and kernel.GetProcessTimes(handle, *[ctypes.byref(one) for one in times]):
+            return (times[0].dwHighDateTime << 32 | times[0].dwLowDateTime) == int(created)
+        return True
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def live_records(folder=None):
+    # The session program's records whose process still runs; a record whose process has ended, or that cannot be read, is left out (issue 172).
+    folder = folder or records_folder()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or not record.get("sessionId") or not isinstance(record.get("pid"), int):
+            continue
+        if alive(record["pid"], record.get("procStart")):
+            found.append(record)
+    return found
+
+
+def processes(folder=None):
+    # Every live process of the session program, from its records, by the session it runs: {session id: [{"pid": .., "status": ..}, ..]} (issue 172).
+    found = {}
+    for record in live_records(folder):
+        found.setdefault(record["sessionId"], []).append({"pid": record["pid"], "status": record.get("status")})
+    return found
+
+
+def live_names(folder=None):
+    # The title of each session a live process of the session program runs, Artemis's or any other, so a group whose session runs anywhere is
+    # never given a second one (issue 163).
+    return [record["name"] for record in live_records(folder) if isinstance(record.get("name"), str)]
+
+
+def transcript(folder, session_id):
+    # Whether the session program holds the conversation of this session, started in this folder, so a resume can carry it on (issue 163).
+    # The program keeps it under its projects folder, in a folder named for the session's folder with every character but a letter or a digit as "-".
+    held = os.path.join(os.path.dirname(records_folder()), "projects", re.sub(r"[^A-Za-z0-9]", "-", folder or ""), f"{session_id}.jsonl")
+    return os.path.isfile(held)
 
 
 def detail(tool, data):
@@ -63,11 +151,10 @@ class Session:
                 return found["answer"] if found["status"] == "answered" else None
             await asyncio.sleep(LOOK)
 
-    def put(self, question, choices):
-        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
-        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp())
+    def put(self, question, choices, status="open"):
+        # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id; its entry is journaled first (issue 160).
+        one = producer.put_question(self.id, self.name, question, choices, status)
         self.asked.append(one)
-        producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
         return one
 
     def decided(self, tool, data, allowed, by, words=None):
@@ -90,14 +177,13 @@ class Session:
                 for q in questions:
                     text = q.get("question") or ""
                     choices = [o.get("label") for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]
-                    # A question a ruling or a studio rule answers is answered from it, quoted and named, and never reaches JP (T4; issue 71).
-                    ruled = await self.from_rulings(text, choices)
-                    if ruled:
-                        answers[text] = f"{ruled['answer']} (answered by Artemis from {ruled['ref']}: \"{ruled['quote']}\")"
-                        self.step("ruling", f"{text} -> {ruled['answer']}", ref=ruled["ref"])
-                        producer.journal([{"at": producer.stamp(), "kind": "answered from ruling", "session": self.id, "title": self.name, "question": text, **ruled}])
+                    # A question a ruling, a studio rule or an industry standard decides is answered from it, named, and never reaches JP (T4; issues 71 and 153).
+                    one, settled = await self.screened(text, choices)
+                    if settled:
+                        answers[text] = screen.told(settled)
+                        self.step("settled", f"{text} -> {settled['answer']}", by=settled["kind"], source=settled["source"])
                     else:
-                        waiting.append((text, self.put(text, choices)))
+                        waiting.append((text, one))
                 if waiting:
                     self.step("question", " | ".join(text for text, _ in waiting), ids=[one for _, one in waiting])
                 for text, one in waiting:
@@ -106,7 +192,16 @@ class Session:
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
                 return types.PermissionResultAllow(updated_input={**data, "answers": answers})
             asking = getattr(context, "title", None) or f"use {tool}"
-            one = self.put(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
+            one, settled = await self.screened(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
+            if settled:
+                # A request a ruling or a standard decides is allowed or denied by Artemis, naming it (issue 153).
+                if settled["answer"] == "Allow":
+                    self.step("allowed", screen.told(settled), by="Artemis")
+                    self.decided(tool, data, True, "Artemis", screen.told(settled))
+                    return types.PermissionResultAllow(updated_input=data)
+                self.step("denied", screen.told(settled), by="Artemis")
+                self.decided(tool, data, False, "Artemis", screen.told(settled))
+                return types.PermissionResultDeny(message=f"Artemis denied this: {screen.told(settled)}")
             self.step("permission", f"{tool}: {detail(tool, data)}", id=one)
             words = await self.wait(one)
             if words is not None and allowed(words):
@@ -120,18 +215,24 @@ class Session:
         finally:
             self.state = before if before != "waiting on JP" else "working"
 
-    async def from_rulings(self, question, choices):
-        # The answer the knowledge index's rulings give, or None when none does, the index is missing or the check fails or runs out of time.
-        from artemis import knowledge
+    async def screened(self, question, choices):
+        # Puts the question in the broker as being checked and checks it against the rulings and the standards (issue 153): returns its id and
+        # Artemis's answer when 1 decides it, else its id and None once it is open to JP. A check that fails or runs out of time opens it to JP.
+        one = self.put(question, choices, status=producer_store.CHECKING)
         try:
-            return await asyncio.wait_for(asyncio.to_thread(knowledge.answer_from_rulings, question, choices), knowledge.SPEC["answer_seconds"] + 5)
-        except Exception as error:  # A failed check sends the question to JP.
-            producer.journal([{"at": producer.stamp(), "kind": "ruling_check_failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:300]}])
-            return None
+            result = await asyncio.wait_for(asyncio.to_thread(screen.settle, question, choices), screen.SPEC["check_seconds"])
+        except Exception as error:  # A failed check never answers the session: the question goes to JP with the reason.
+            producer.journal([{"at": producer.stamp(), "kind": "screen_failed", "id": one, "session": self.id, "error": f"{type(error).__name__}: {error}"[:300]}])
+            result = screen.unsettled(f"the check failed ({type(error).__name__})")
+        return one, await asyncio.to_thread(screen.finish, one, result, self.id, self.name, question)
 
     async def seen(self, message):
         # Records each message of the SDK as a step: the model's text, each tool call, each result and the end of a turn.
         kind = type(message).__name__
+        if kind in ("AssistantMessage", "UserMessage") and self.state == "idle":
+            # The program took a turn no message of Artemis started, as when a task it ran in the background ends: the session works again, and the
+            # window says so (issue 172: it said "idle" for the 4 minutes such a turn ran).
+            self.state = "working"
         if kind == "AssistantMessage":
             for block in getattr(message, "content", None) or []:
                 name = type(block).__name__
@@ -167,7 +268,7 @@ class Session:
         told = {"type": "preset", "preset": producer.assistant() + "_code", "append": producer.SEARCH}
         return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
             cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],
-            env={MARK: self.id}, extra_args=named, system_prompt=told, **more,
+            env={MARK: self.id}, extra_args=named, system_prompt=told, max_buffer_size=BUFFER, **more,
         )
 
     async def keep_open(self, data, tool_use_id, context):
@@ -193,6 +294,12 @@ class Session:
             self.state = "failed"
             self.step("failed", f"{type(error).__name__}: {error}")
             producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:500]}])
+            # The program of a session that failed is closed, so it does not run on beside the one a resume starts (issue 172: a session whose
+            # messages could no longer be read kept its program working, and the resume ran the session in a second one).
+            try:
+                await self.client.disconnect()
+            except Exception as closing:
+                producer.journal([{"at": producer.stamp(), "kind": "session failed", "session": self.id, "error": f"disconnect: {type(closing).__name__}: {closing}"[:500]}])
         finally:
             # A session that stopped or failed waits for no answer: its open questions leave JP's window (issue 84).
             if self.state in ("stopped", "failed", "archived"):
@@ -215,15 +322,23 @@ class Session:
             self.state = "stopped"
             self.step("stopped", "")
 
-    def view(self, steps=50):
-        # What the window shows of the session: its live state and its newest steps.
-        return {"id": self.id, "name": self.name, "slug": self.slug, "issues": self.issues, "folder": self.folder, "state": self.state, "steps": self.steps[-steps:]}
+    def view(self, steps=50, running=None):
+        # What the window shows of the session: its live state and its newest steps, with the processes of the session program that run it.
+        # An idle session whose process the session program records as busy is shown working, as its process is (issue 172).
+        running = processes().get(self.id, []) if running is None else running
+        state = "working" if self.state == "idle" and any(one.get("status") == "busy" for one in running) else self.state
+        return {"id": self.id, "name": self.name, "slug": self.slug, "issues": self.issues, "folder": self.folder, "state": state, "processes": running, "steps": self.steps[-steps:]}
 
 
 class Sessions:
     # Every working session Artemis runs, in 1 event loop on a thread of its own.
     def __init__(self, client_factory=None):
         self.loop = asyncio.new_event_loop()
+        # The thread that checks a question or a request against the rulings and the standards starts with the loop and waits idle, so no request waits for Windows to start
+        # a thread: on 2026-12-10 that start took 1.215 seconds of a question's way to JP's window (issue 147).
+        pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="artemis-sessions-check")
+        pool.submit(lambda: None).result()
+        self.loop.set_default_executor(pool)
         self.live, self.tasks, self.factory = {}, {}, client_factory
         self.limited = None
         # The check of each ended turn; the service sets it, and a test leaves it unset.
@@ -241,17 +356,54 @@ class Sessions:
         hit, self.limited = self.limited, None
         return (True, hit["reset"]) if hit else (False, None)
 
-    def resume(self, entry, why="the PC or its service restarted"):
+    def resume(self, entry, why="the PC or its service restarted", words=None):
         # Resumes 1 session the ledger records, under its own id, in its own folder, saying why: a restart that ended its program (T2), a stop or
         # failure, or the close of an issue that blocked it (issue 107: every resume said "restarted", which hid the real cause).
-        prompt = (
+        # A session whose issues are all closed is archived, never resumed, and one whose folder is gone resumes in the worktree made again from its
+        # branch on GitHub, or is blocked with the reason when it cannot be made (issue 156: both ended "failed" with WinError 267). The entry is
+        # the caller's ledger entry, which it writes, and its state says which came of it. Returns the session's id once resumed, else None.
+        named = ", ".join("#" + str(n) for n in entry.get("issues") or [])
+        if entry.get("repo") and entry.get("issues") and all(issue_closed(entry["repo"], number) for number in entry["issues"]):
+            why = f"issues {named} of {entry['repo']} are closed"
+            entry["state"] = "archived"
+            if not self.archive(entry["session_id"], why):
+                mark(entry["session_id"], state="archived")
+                producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": entry["session_id"], "title": entry.get("title"), "repo": entry["repo"], "issues": entry["issues"], "why": why}])
+            return None
+        if not os.path.isdir(entry["folder"]):
+            from artemis import coordinator, supervisor
+            made, reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
+            if reason:
+                supervisor.block(entry, self, reason)
+                return None
+            # The worktree is made again in the worktrees folder (issue 186), so the ledger records the folder the session now runs in.
+            entry["folder"] = made
+            mark(entry["session_id"], folder=made)
+        # JP's words, when a resume on his word carries them, are the session's next turn as he wrote them (issue 193).
+        prompt = words or (
             f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
-            f"{', '.join('#' + str(n) for n in entry['issues'])} of {entry['repo']} until its pull request merges or it is blocked."
+            f"{named} of {entry['repo']} until its pull request merges or it is blocked."
         )
         return self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
 
+    def held(self, session_id):
+        # Why a session may not be started or resumed now, or None: a process of Artemis's still runs it, or the session program records a live
+        # process that runs it, which Artemis may have lost or JP may have started (issue 172: 1 session ran in 2 processes at once).
+        task = self.tasks.get(session_id)
+        if task is not None and not task.done():
+            return "Artemis still runs it"
+        running = processes().get(session_id)
+        if running:
+            return "process " + ", ".join(str(one["pid"]) for one in running) + " still runs it"
+        return None
+
     def open(self, folder, name, session_id=None, prompt="", slug=None, issues=None, resume=False):
         # Opens 1 session; the coordinator calls this in place of a terminal tab (its opener), with the folder, the title, the id and the first message.
+        # A session a live process still runs is not opened again: it is journaled, and None comes back in place of its id (issue 172).
+        why = self.held(session_id) if session_id else None
+        if why:
+            producer.journal([{"at": producer.stamp(), "kind": "session not opened", "session": session_id, "title": name, "why": why}])
+            return None
         if session_id and not slug:
             # The coordinator records each session it starts, with its repository and issues, before it opens it.
             from artemis import coordinator
@@ -266,8 +418,10 @@ class Sessions:
 
     def send(self, session_id, text, timeout=30):
         # Sends a message to 1 session; False when Artemis runs no session by that id. The message sent, from JP, follow-through or the turn check, is journaled, and so is a send that fails (issue 29).
+        # A session no process runs any more, stopped, failed or archived, is not sent to either: its closed program raised, and the window
+        # answered 500 (issue 193). The caller resumes it.
         session = self.live.get(session_id)
-        if not session or session.client is None:
+        if not session or session.client is None or session.state in ("stopped", "failed", "archived") or self.tasks[session_id].done():
             return False
         try:
             asyncio.run_coroutine_threadsafe(session.send(text), self.loop).result(timeout)
@@ -344,8 +498,9 @@ class Sessions:
         self.loop.close()
 
     def view(self):
-        # Every session Artemis runs, for the window.
-        return [session.view() for session in self.live.values()]
+        # Every session Artemis runs, for the window, with the session program's records read once for all of them.
+        running = processes()
+        return [session.view(running=running.get(session.id, [])) for session in list(self.live.values())]
 
     def tidy(self, closed=None):
         # Archives each idle session whose issues are all closed: stops it and marks it archived, so its window entry and its record say so (C29). Returns the ids archived.
@@ -361,15 +516,25 @@ class Sessions:
         return done
 
 
+def stopped_views(live):
+    # The sessions the ledger holds stopped that no process of Artemis's runs, as the window shows a session, so one stopped before a restart of
+    # the service still has its Resume (issue 193).
+    from artemis import coordinator
+    return [{"id": entry["session_id"], "name": entry.get("title") or entry["session_id"], "slug": entry.get("repo"), "issues": entry.get("issues") or [], "folder": entry.get("folder") or "",
+             "state": "stopped", "processes": [], "steps": []}
+            for entry in coordinator.read_ledger()["started"] if entry.get("sdk") and entry.get("state") == "stopped" and entry.get("session_id") not in live]
+
+
 def mark(session_id, **fields):
     # Writes fields of 1 session's ledger entry, such as the state JP's word set or its new title; follow-through writes them again from the live session, so a pass that held an older ledger loses none of them.
     from artemis import coordinator
-    held = coordinator.read_ledger()
-    found = [entry for entry in held["started"] if entry.get("session_id") == session_id]
-    for entry in found:
-        entry.update(fields)
-    if found:
-        coordinator.write_ledger(held)
+    with coordinator.LEDGER:
+        held = coordinator.read_ledger()
+        found = [entry for entry in held["started"] if entry.get("session_id") == session_id]
+        for entry in found:
+            entry.update(fields)
+        if found:
+            coordinator.write_ledger(held)
     return bool(found)
 
 
