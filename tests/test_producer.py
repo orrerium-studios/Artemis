@@ -22,6 +22,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from artemis import producer, producer_store
 
 ANSWER = "Aimia's master is locked (`approved/LEDGER.md:11`)."
+# The seconds a request to the page, and the page's start, may take before the test fails: a bound against a hang, not a measure of speed (issue 200).
+# Under the load of a full run on this PC, 1 setup of a new store file took 20.18 s and 1 run 20.84 s, and a request whose handler met such a
+# stall timed out at the 10 s it had; the store itself waits up to 15 s on each open of its file.
+REPLY = 120
 
 
 class Runner:
@@ -125,17 +129,43 @@ class ProducerCase(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.addCleanup(producer.WORKING.clear)
+        # Under load uvicorn took 1.76 s to listen, close to the 2.05 s after which Windows refuses a request, so each test's first request
+        # waits until it does (issue 200).
+        self.assertTrue(server.listening(REPLY), "the page did not listen")
         return f"http://127.0.0.1:{server.server_address[1]}", server
 
+    def test_known_bad_a_request_to_a_port_bound_but_not_listening_is_refused(self):
+        # Issue 200: the control. The page's socket is bound before uvicorn listens on it, and a request in that time is refused.
+        held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(held.close)
+        held.bind(("127.0.0.1", 0))
+        with self.assertRaises(urllib.error.URLError) as refused:
+            urllib.request.urlopen(f"http://127.0.0.1:{held.getsockname()[1]}/state", timeout=REPLY)
+        self.assertIsInstance(refused.exception.reason, ConnectionRefusedError)
+
+    def test_the_first_request_waits_until_the_page_listens(self):
+        # Issue 200: the page's start is held 2.5 s, past the 2.05 s after which Windows refuses a request to a port bound but not listening,
+        # and the first request is still answered.
+        forever = producer.Served.serve_forever
+
+        def late(server):
+            time.sleep(2.5)
+            forever(server)
+
+        self.addCleanup(setattr, producer.Served, "serve_forever", forever)
+        producer.Served.serve_forever = late
+        base, _ = self.served(Runner())
+        self.assertEqual(urllib.request.urlopen(base + "/state", timeout=REPLY).status, 200)
+
     def post(self, url, question=""):
-        return urllib.request.urlopen(urllib.request.Request(url, data=urllib.parse.urlencode({"q": question}).encode()), timeout=10)
+        return urllib.request.urlopen(urllib.request.Request(url, data=urllib.parse.urlencode({"q": question}).encode()), timeout=REPLY)
 
     def state(self, base):
-        return json.loads(urllib.request.urlopen(base + "/state", timeout=10).read().decode("utf-8"))
+        return json.loads(urllib.request.urlopen(base + "/state", timeout=REPLY).read().decode("utf-8"))
 
     def test_the_page_shows_and_answers_a_question(self):
         base, server = self.served(Runner("It stands at step 3."))
-        shown = urllib.request.urlopen(base + "/", timeout=10).read().decode("utf-8")
+        shown = urllib.request.urlopen(base + "/", timeout=REPLY).read().decode("utf-8")
         self.assertIn("<title>Artemis</title>", shown)
         self.assertNotIn("{name}", shown)
         state = self.state(base)
@@ -146,7 +176,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.post(base + "/ask", "Where is it?").read().decode("utf-8"), "It stands at step 3.")
         self.assertEqual(server.server_address[0], "127.0.0.1")
         with self.assertRaises(urllib.error.HTTPError) as missing:
-            urllib.request.urlopen(base + "/other", timeout=10)
+            urllib.request.urlopen(base + "/other", timeout=REPLY)
         self.assertEqual(missing.exception.code, 404)
         with self.assertRaises(urllib.error.HTTPError) as empty:
             self.post(base + "/chat")
@@ -155,7 +185,7 @@ class ProducerCase(unittest.TestCase):
     def test_a_pasted_picture_is_saved_to_the_work_folder_and_its_path_returned(self):
         base, server = self.served(Runner())
         png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
-        reply = urllib.request.urlopen(urllib.request.Request(base + "/paste", data=png, headers={"Content-Type": "image/png"}, method="POST"), timeout=10)
+        reply = urllib.request.urlopen(urllib.request.Request(base + "/paste", data=png, headers={"Content-Type": "image/png"}, method="POST"), timeout=REPLY)
         path = reply.read().decode("utf-8")
         self.assertEqual(os.path.dirname(path), producer.file("work"))
         self.assertRegex(os.path.basename(path), r"^pasted-\d{8}-\d{6}-[0-9a-f]{6}\.png$")
@@ -163,7 +193,7 @@ class ProducerCase(unittest.TestCase):
             self.assertEqual(f.read(), png)
         for kind, data in (("text/html", b"<p>x</p>"), ("image/png", b"")):
             with self.assertRaises(urllib.error.HTTPError) as refused:
-                urllib.request.urlopen(urllib.request.Request(base + "/paste", data=data, headers={"Content-Type": kind}, method="POST"), timeout=10)
+                urllib.request.urlopen(urllib.request.Request(base + "/paste", data=data, headers={"Content-Type": kind}, method="POST"), timeout=REPLY)
             self.assertEqual(refused.exception.code, 400)
         self.assertEqual(os.listdir(producer.file("work")), [os.path.basename(path)])
 
@@ -305,12 +335,12 @@ class ProducerCase(unittest.TestCase):
         base, server = self.served(Slow("Done.", session="run-1"))
         self.assertEqual(self.post(base + "/chat", "Where is it?").status, 202)
         body = urllib.parse.urlencode({"q": "Again?"}).encode()
-        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as conn:
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=REPLY) as conn:
             conn.sendall(b"POST /new HTTP/1.1\r\nHost: 127.0.0.1:" + str(server.server_address[1]).encode() + b"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n")
             conn.settimeout(1)
             with self.assertRaises(socket.timeout, msg="/new answered before it read the request"):
                 conn.recv(1024)
-            conn.settimeout(10)
+            conn.settimeout(REPLY)
             conn.sendall(body)
             answer = b""
             while chunk := conn.recv(4096):
@@ -336,7 +366,7 @@ class ProducerCase(unittest.TestCase):
             self.assertNotIn("{", path, f"{route.path} has a path parameter this test does not fill")
             for method in sorted(route.methods - {"HEAD"}):
                 for headers in ({"Host": "evil.example"}, {"Host": f"evil.example:{port}"}, {"Host": "127.0.0.1"}, {"Host": own, "Origin": "http://evil.example"}, {"Host": own, "Origin": "null"}, {"Host": "evil.example", "Origin": "http://evil.example"}, {"Host": own, "Origin": f"http://localhost:{port}"}):
-                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=REPLY)
                     self.addCleanup(conn.close)
                     conn.request(method, path, body=b"q=Where+is+it%3F&id=1&words=yes" if method == "POST" else None, headers={**headers, "Content-Type": "application/x-www-form-urlencoded"})
                     answer = conn.getresponse()
@@ -348,12 +378,12 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
         for host in (own, f"localhost:{port}"):
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=REPLY)
             self.addCleanup(conn.close)
             conn.request("POST", "/answer", body=b"id=x", headers={"Host": host, "Origin": f"http://{host}", "Content-Type": "application/x-www-form-urlencoded"})
             answer = conn.getresponse()
             self.assertEqual((answer.status, answer.read()), (400, b"An answer names the question's id and holds words, or skips."))
-        self.assertEqual(urllib.request.urlopen(base + "/state", timeout=10).status, 200)
+        self.assertEqual(urllib.request.urlopen(base + "/state", timeout=REPLY).status, 200)
 
     def test_a_turn_that_fails_is_shown_as_the_answer_and_frees_the_window(self):
         base, _ = self.served(Runner(error=RuntimeError("limit reached")))
@@ -705,7 +735,7 @@ class ProducerCase(unittest.TestCase):
         [waiting] = producer.store().questions("open")
         self.assertIn(f"question {waiting['id']} ", put.getvalue())
         base, server = self.served(Runner())
-        shown = json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8"))
+        shown = json.loads(urllib.request.urlopen(base + "/question", timeout=REPLY).read().decode("utf-8"))
         self.assertEqual(shown, {"id": waiting["id"], "question": "Ship it?", "why": waiting["why"]})
         self.assertTrue(shown["why"].startswith("From the session Artemis: #55 Alert\nArtemis checked the decision logs of every repository on every branch"))
         heard = io.StringIO()
@@ -720,7 +750,7 @@ class ProducerCase(unittest.TestCase):
         thread.join(10)
         self.assertFalse(thread.is_alive())
         self.assertEqual(heard.getvalue().splitlines(), [f"JP answered question {waiting['id']}: Yes", producer_store.FILE_RULING, "No question 999 waits in the Artemis window."])
-        self.assertIsNone(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8")))
+        self.assertIsNone(json.loads(urllib.request.urlopen(base + "/question", timeout=REPLY).read().decode("utf-8")))
 
     def test_known_bad_a_withdrawn_question_is_never_told_as_jps_answer(self):
         # Issue 104: on 2026-12-10 the window withdrew question 13 and wait-jp printed "JP answered question 13: nothing waits on it any more", which a session could act on as his answer.
@@ -762,13 +792,13 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual((asked["question"], asked["choices"], asked["waiting"]), ("Which place holds the game?", ["lane-i", "lane-k"], 1))
         for body in ({"id": "x", "words": "lane-i"}, {"id": str(asked["id"]), "words": " "}):
             with self.assertRaises(urllib.error.HTTPError) as bad:
-                urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode(body).encode()), timeout=10)
+                urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode(body).encode()), timeout=REPLY)
             self.assertEqual(bad.exception.code, 400)
-        sent = urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-i"}).encode()), timeout=10)
+        sent = urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-i"}).encode()), timeout=REPLY)
         self.assertEqual(sent.read().decode("utf-8"), f"Held as {key}.")
         self.assertIsNone(self.state(base)["question"])
         with self.assertRaises(urllib.error.HTTPError) as gone:
-            urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-k"}).encode()), timeout=10)
+            urllib.request.urlopen(urllib.request.Request(base + "/answer", data=urllib.parse.urlencode({"id": asked["id"], "words": "lane-k"}).encode()), timeout=REPLY)
         self.assertEqual(gone.exception.code, 404)
 
     def test_the_answer_shows_as_it_is_written_and_the_event_stream_reports_it(self):
@@ -786,7 +816,7 @@ class ProducerCase(unittest.TestCase):
                 return super().__call__(prompt, resume)
 
         base, _ = self.served(Writing("It stands at **step 3**."))
-        stream = urllib.request.urlopen(base + "/events", timeout=10)
+        stream = urllib.request.urlopen(base + "/events", timeout=REPLY)
         self.addCleanup(stream.close)
         self.assertEqual(stream.headers["Content-Type"].split(";")[0], "text/event-stream")
         first = json.loads(stream.readline().decode("utf-8")[len("data: "):])
@@ -954,25 +984,25 @@ class ProducerCase(unittest.TestCase):
 
     def test_the_page_is_served_from_its_own_files_and_no_other_file_of_the_folder(self):
         base, _ = self.served(Runner())
-        shown = urllib.request.urlopen(base + "/", timeout=10).read().decode("utf-8")
+        shown = urllib.request.urlopen(base + "/", timeout=REPLY).read().decode("utf-8")
         self.assertIn('<script src="/ui/app.js"></script>', shown)
         self.assertNotIn("{name}", shown)
-        style = urllib.request.urlopen(base + "/ui/app.css", timeout=10)
+        style = urllib.request.urlopen(base + "/ui/app.css", timeout=REPLY)
         self.assertEqual(style.headers["Content-Type"], "text/css; charset=utf-8")
-        script = urllib.request.urlopen(base + "/ui/app.js", timeout=10)
+        script = urllib.request.urlopen(base + "/ui/app.js", timeout=REPLY)
         self.assertIn("EventSource", script.read().decode("utf-8"))
         for name in ("index.html", "..%2Fartemis.json"):
             with self.assertRaises(urllib.error.HTTPError) as missing:
-                urllib.request.urlopen(base + "/ui/" + name, timeout=10)
+                urllib.request.urlopen(base + "/ui/" + name, timeout=REPLY)
             self.assertEqual(missing.exception.code, 404)
-        self.assertEqual(json.loads(urllib.request.urlopen(base + "/settings", timeout=10).read())["effort"], "")
-        self.assertEqual(len(json.loads(urllib.request.urlopen(base + "/activity", timeout=10).read())["days"]), 7)
+        self.assertEqual(json.loads(urllib.request.urlopen(base + "/settings", timeout=REPLY).read())["effort"], "")
+        self.assertEqual(len(json.loads(urllib.request.urlopen(base + "/activity", timeout=REPLY).read())["days"]), 7)
 
     def test_an_open_event_stream_reads_through_1_kept_connection_and_lets_go_of_it_when_it_ends(self):
         # Issue 216: opening the store's file stalled for seconds at times on this PC, so the stream's quarter-second reads and the window
         # app's fetch of the question it announces open no file while the stream runs, and still see each question as it is written.
         base, _ = self.served(Runner())
-        stream = urllib.request.urlopen(base + "/events", timeout=10)
+        stream = urllib.request.urlopen(base + "/events", timeout=REPLY)
         self.addCleanup(stream.close)
         self.assertEqual(json.loads(stream.readline().decode("utf-8")[len("data: "):])["questions"], 0)
         kept = producer.reader()
@@ -999,7 +1029,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(beats[-1], 1, beats)
         producer_store.sqlite3.connect = counted
         self.assertEqual(producer.next_asked()["id"], one)
-        self.assertEqual(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read())["id"], one)
+        self.assertEqual(json.loads(urllib.request.urlopen(base + "/question", timeout=REPLY).read())["id"], one)
         self.assertEqual(opened, [], "the fetch of the next question opened the store's file")
         producer_store.sqlite3.connect = connect
         stream.close()
