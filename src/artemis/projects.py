@@ -59,6 +59,13 @@ def sessions_of(slug, held, live):
     return found
 
 
+def held_issues(issues):
+    # The handed-off issues no session has claimed yet, as (number, title): on a parked project's page, the work that waits with it until JP makes
+    # it active again, when Artemis starts each, defects first (JP, 2026-12-11, issue 194).
+    found = [issue for issue in issues or [] if supervisor.HANDED_OFF in supervisor.labels(issue) and supervisor.PROGRESS not in supervisor.labels(issue)]
+    return [{"number": issue["number"], "title": issue["title"]} for issue in sorted(found, key=lambda issue: (supervisor.BUG not in supervisor.labels(issue), issue["number"]))]
+
+
 def state_lines(issues, sessions):
     # Where the project stands, 1 line per fact, each naming the record it is read from.
     if issues is None:
@@ -71,6 +78,9 @@ def state_lines(issues, sessions):
             f"Group in progress: {', '.join('#' + str(n) for n in progress)} (label `in progress`)." if progress else "No group in progress (label `in progress`).",
             f"Open issues: {len(issues)}, of which {len(bugs)} labeled `bug` and {len(ready)} decided \"do\" and waiting (gh issue list).",
         ]
+        waiting = held_issues(issues)
+        if waiting:
+            lines.append(f"Handed off and not yet started: {', '.join('#' + str(one['number']) for one in waiting)} (label `handed off`).")
     running = [one for one in sessions if one["ledger"] == "running"]
     lines.append(f"Sessions of Artemis running: {len(running)} (coordinator.json)." if running else "No session of Artemis runs here (coordinator.json).")
     lines += [f"Blocked: {one['title']}: {one['blocked']} (coordinator.json)." for one in sessions if one["ledger"] == "blocked"]
@@ -95,6 +105,7 @@ def view(name, repos=None, parked=None, lister=None, slug_of=None, text=None):
         "state": state_lines(issues, mine) if slug else ["It has no GitHub origin, so GitHub holds no record of it (git remote)."],
         "sessions": mine,
         "issues": [{"number": issue["number"], "title": issue["title"], "labels": sorted(supervisor.labels(issue))} for issue in issues or []],
+        "waiting": held_issues(issues),
         "report": producer.to_html(shown) if shown else "",
     }
 

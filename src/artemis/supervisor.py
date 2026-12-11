@@ -153,6 +153,31 @@ def handed_off_everywhere(owner):
     return [((one.get("repository") or {}).get("nameWithOwner") or "", one["number"], one.get("title") or "", labels(one)) for one in found] if isinstance(found, list) else []
 
 
+def parked_names():
+    # The names of the parked repositories, lower case, from `routine.parked` of StudioOperations' studio_audit.json, which this only reads (C78).
+    from studio_jobs import jobs
+    return {name.lower() for name in jobs.CONFIG["routine"].get("parked") or []}
+
+
+def is_parked(slug, parked):
+    # Whether the repository is a parked one: its issues wait with its project until JP makes it active again (JP, 2026-12-11, issue 194).
+    return bool(slug) and slug.split("/")[-1].lower() in parked
+
+
+def withdraw_parked(parked):
+    # Withdraws each open question Artemis put to JP about a handed-off issue of a parked repository, so no list he sees as active names it
+    # (issue 194: questions 56 to 59 named Starscream #3 and #4 and SlowLight #4 and #5). Returns the ids it withdrew.
+    from artemis import producer_store
+    store, gone = producer.store(), []
+    for question in store.questions("open"):
+        named = (question.get("decisions") or [""])[0].split("#")[0]
+        if str(question.get("fact_key") or "").startswith("supervisor.not_started.") and is_parked(named, parked):
+            why = f"{named} is parked, so its issue waits with its project until it is active again (issue 194)"
+            if producer_store.withdraw(store, question["id"], why, producer.stamp()):
+                gone.append(question["id"])
+    return gone
+
+
 def ask_not_started(slug, number, title, why):
     # Puts 1 question to JP about a handed-off issue Artemis cannot start, with the reason, once per issue, and journals it (issue 181: such an
     # issue was passed over with no error and no question). Returns the question's id, or None when it was already asked.
@@ -997,12 +1022,27 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
 
     # Each handed-off issue starts as its own session before any Ready group, outside the 1-group limit (C130), the blockers of a blocked session
     # first (issue 181). One that cannot start, as its repository is not one the routine covers or its start was refused, goes to JP as 1 question.
-    for repo, slug, number, name in handed_off(held, repos, slugs, lister, elsewhere):
+    # An issue held with its parked project (issue 194) starts once the project is active again, paced as a group in progress is given a session.
+    parked = parked_names()
+    kept = {(slug, number) for slug, number in held.get("held") or []}
+    waiting = handed_off(held, repos, slugs, lister, elsewhere)
+    began = set()
+    for repo, slug, number, name in waiting:
         full = no_room(limit, busy)
         if full:
             waited = waited or full[0] == "waiting"
             done.append({"repo": slug, "did": full[0], "issues": [number], "why": full[1]})
             continue
+        if (slug.lower(), number) in kept:
+            if adopted >= SPEC["adoptions_per_pass"]:
+                done.append({"repo": slug, "did": "waiting", "issues": [number], "why": f"{adopted} session was resumed, started or given a group in this pass, the most 1 pass gives"})
+                continue
+            busy_cpu = (cpu or cpu_load)() if busy_cpu is None else busy_cpu
+            if busy_cpu >= SPEC["cpu_load_max"]:
+                done.append({"repo": slug, "did": "held", "issues": [number], "why": f"the PC's processors are {busy_cpu}% in use, at or over {SPEC['cpu_load_max']}%"})
+                continue
+            adopted += 1
+            PACE["count"] = adopted
         coordinator.write_ledger(held)
         try:
             entry = starter(repo, slug, [(number, name)])
@@ -1016,13 +1056,23 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             if one.get("session_id") == entry["session_id"]:
                 one["handed_off"] = True
         busy += 1
+        began.add((slug.lower(), number))
         done.append({"repo": slug, "did": "started", "issues": [number], "session": entry["session_id"], "title": entry["title"], "why": "handed off"})
+    # A handed-off issue of a parked repository waits with its project, recorded in the ledger and listed on the project's page, and is no question
+    # to JP (JP, 2026-12-11, issue 194). Only a repository neither covered nor parked raises one, as the gap C101 names.
     covered = {slug.lower() for slug in slugs.values() if slug}
+    for gone in withdraw_parked(parked):
+        done.append({"did": "withdrew", "question": gone, "why": "its repository is parked, so its issue waits with its project"})
+    record = ({key for key in kept if is_parked(key[0], parked)} | {(slug.lower(), number) for _, slug, number, _ in waiting if (slug.lower(), number) in kept}) - began
     for owner in sorted({slug.split("/")[0] for slug in covered if "/" in slug}):
         for slug, number, name, tags in searcher(owner):
-            if slug and slug.lower() not in covered and PROGRESS not in tags and (slug.lower(), number) not in elsewhere:
-                if ask_not_started(slug, number, name, "its repository is not one the daily routine covers (C101), so Artemis starts no session for it"):
-                    done.append({"repo": slug, "did": "asked JP", "issues": [number], "why": "its repository is not one the routine covers"})
+            if not slug or slug.lower() in covered or PROGRESS in tags or (slug.lower(), number) in elsewhere:
+                continue
+            if is_parked(slug, parked):
+                record.add((slug.lower(), number))
+            elif ask_not_started(slug, number, name, "its repository is not one the daily routine covers (C101), so Artemis starts no session for it"):
+                done.append({"repo": slug, "did": "asked JP", "issues": [number], "why": "its repository is not one the routine covers"})
+    held["held"] = sorted([slug, number] for slug, number in record)
 
     for repo in repos:
         slug = slugs[repo]

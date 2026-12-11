@@ -85,6 +85,20 @@ class ProjectsCase(unittest.TestCase):
         self.assertEqual((artemis["state"][0], artemis["report"]), ("GitHub could not be read, so its issues are not shown (gh issue list).", ""))
         self.assertIsNone(self.view("Notes"))
 
+    def test_known_bad_a_parked_projects_page_lists_the_handed_off_issues_that_wait_with_it_defects_first(self):
+        # Known bad: on 2026-12-11 Artemis put the handed-off issues of Starscream and SlowLight to JP as questions; they wait with their project
+        # instead, listed on its page, until he makes it active again (issue 194).
+        self.addCleanup(ISSUES.pop, "o/slowlight")
+        ISSUES["o/slowlight"] = [{"number": 4, "title": "Fix the sky", "labels": [{"name": "handed off"}, {"name": "found"}, {"name": "do"}]},
+                                 {"number": 5, "title": "A crash", "labels": [{"name": "handed off"}, {"name": "bug"}, {"name": "do"}]},
+                                 {"number": 6, "title": "Claimed", "labels": [{"name": "handed off"}, {"name": "in progress"}]},
+                                 {"number": 7, "title": "An idea", "labels": []}]
+        slowlight = self.view("SlowLight")
+        self.assertFalse(slowlight["active"])
+        self.assertEqual(slowlight["waiting"], [{"number": 5, "title": "A crash"}, {"number": 4, "title": "Fix the sky"}])
+        self.assertIn("Handed off and not yet started: #5, #4 (label `handed off`).", slowlight["state"])
+        self.assertEqual(self.view("Beam")["waiting"], [])
+
     def test_the_report_section_is_the_projects_own_heading_alone(self):
         self.assertEqual(projects.section("Beam", REPORT), "- **Merged:** #12 The moth (gh pr list).\n- **Next:** #14")
         self.assertEqual(projects.section("Studio", REPORT), "- 2 sessions run.")
