@@ -69,6 +69,13 @@ Issue 29 carries out JP's ruling of 2026-12-05, `docs/DECISIONS.md:14`. An actio
 | `supervisor.py:supervise` | 1 pass: resumes, starts and holds sessions | `supervise`, and the kinds of the actions it calls | `test_supervisor.py:test_known_bad_ready_work_starts_with_no_merge` |
 | `tool_guard.py:hook` | Passes or refuses each tool call of an unattended run of the agent | `agent tool call` | `test_tool_guard.py:test_known_bad_each_tool_call_of_the_agent_is_journaled_with_the_guards_decision` |
 | `tool_guard.py:ask_hook` | Passes each tool call of JP's conversation, or puts it to him | `agent tool call` | `test_tool_guard.py:test_known_bad_each_tool_call_of_the_agent_is_journaled_with_the_guards_decision` |
+| `github_account.py:start` | Asks GitHub for a device flow's code, which begins the user's sign-in (issue 177) | `github_signin_started`, `github_signin_failed` | `test_github_account.py:test_known_bad_a_device_flow_github_refuses_to_start_says_why` |
+| `github_account.py:finish` | Asks GitHub at its interval whether the user approved the sign-in | `github_signin_ended`, and `github_signed_in` through `approved` | `test_github_account.py:test_a_denied_device_flow_signs_nobody_in_and_says_so` |
+| `github_account.py:approved` | Keeps the approved token in Windows Credential Manager under the account it belongs to | `github_signed_in` | `test_github_account.py:test_an_approved_device_flow_keeps_the_token_in_the_credential_store_only` |
+| `github_account.py:check` | Drops from Windows Credential Manager a token GitHub refuses | `github_token_refused` | `test_github_account.py:test_a_revoked_token_is_dropped_and_the_user_told_to_sign_in_again` |
+| `github_account.py:sign_out` | Drops the token from Windows Credential Manager | `github_signed_out` | `test_github_account.py:test_sign_out_drops_the_token_and_keeps_the_picks` |
+| `github_account.py:WindowsVault.write` | Writes 1 credential of Windows Credential Manager; journaled by its caller, `approved` | `github_signed_in` | `test_github_account.py:test_an_approved_device_flow_keeps_the_token_in_the_credential_store_only` |
+| `github_account.py:WindowsVault.delete` | Deletes 1 credential of Windows Credential Manager; journaled by its callers, `check` and `sign_out` | `github_token_refused`, `github_signed_out` | `test_github_account.py:test_sign_out_drops_the_token_and_keeps_the_picks` |
 
 ## Records
 

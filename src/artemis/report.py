@@ -55,7 +55,7 @@ def since(moment):
 def gh(*words):
     # What 1 gh command prints as JSON, or None when gh fails, so the report tells a failed read from an empty one.
     try:
-        done = subprocess.run(["gh", *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=producer.NO_WINDOW)
+        done = producer.gh_run(words)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode:
@@ -307,9 +307,16 @@ def build(moment=None, repos=None, reader=None, ready=None):
     count = sum(1 for entry in held["started"] if entry.get("sdk") and entry.get("state", "running") == "running")
     room = count < int(limit.get("value") or supervisor.SPEC["start_limit"]) and not (limit.get("hold_until") and (parse(limit["hold_until"]) or moment) > moment)
     out = ["# Morning report", f"Built at {producer.stamp(moment)} from the records alone, with no model run. It covers from {producer.stamp(start)}, {why}, to the time it was built.", ""]
+    from artemis import github_account
+    if not github_account.state()["signed_in"]:
+        # Until the user signs in to GitHub in Artemis, the report says so and how (issue 177).
+        out += ["Not signed in to GitHub in Artemis: sign in from Settings > GitHub in the window, or with `py -3.13 -m artemis setup`.", ""]
     out += studio(moment, held, entries, per, hits) + [""]
     for repo in repos:
         slug = jobs.github_slug(repo)
+        if slug and not github_account.shows(slug):
+            # A repository of an account or organization the user did not pick in Settings > GitHub is not shown (issue 177).
+            continue
         found = reader(slug, start) if slug else {}
         out += project(os.path.basename(os.path.normpath(repo)), slug, found, ready(repo, slug) if slug else [], held, entries, per, room, start) + [""]
     producer.journal([{"at": producer.stamp(), "kind": "report", "since": producer.stamp(start), "projects": len(repos)}])

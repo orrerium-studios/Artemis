@@ -79,14 +79,16 @@ def view(name, repos=None, parked=None, lister=None, slug_of=None, text=None):
     if found is None:
         return None
     slug = (slug_of or jobs.github_slug)(found["folder"]) if found["folder"] else None
-    issues = (lister or supervisor.open_issues)(slug) if slug else []
+    from artemis import github_account
+    hidden = bool(slug) and not github_account.shows(slug)
+    issues = (lister or supervisor.open_issues)(slug) if slug and not hidden else []
     live = {one["id"]: one for one in sessions.RUNNING.view()} if sessions.RUNNING else {}
     mine = sessions_of(slug, coordinator.read_ledger(), live)
     shown = section(found["name"], text)
     return {
         **found,
         "slug": slug,
-        "state": state_lines(issues, mine) if slug else ["It has no GitHub origin, so GitHub holds no record of it (git remote)."],
+        "state": [f"Its GitHub owner, {slug.split('/')[0]}, is not among the accounts and organizations picked in Settings > GitHub."] if hidden else state_lines(issues, mine) if slug else ["It has no GitHub origin, so GitHub holds no record of it (git remote)."],
         "sessions": mine,
         "issues": [{"number": issue["number"], "title": issue["title"], "labels": sorted(supervisor.labels(issue))} for issue in issues or []],
         "report": producer.to_html(shown) if shown else "",
