@@ -86,6 +86,9 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, sessions, "signoff", sessions.signoff)
         sessions.signoff = lambda: self.mode
         self.mode = "prompt"
+        # No case asks GitHub whether an issue is closed: each issue is open unless a case closes it.
+        self.addCleanup(setattr, sessions, "issue_closed", sessions.issue_closed)
+        sessions.issue_closed = lambda slug, number: False
         # The screen (issue 153) runs no model and reads no real repository here: nothing decides a question unless a case says so.
         self.addCleanup(setattr, screen, "settle", screen.settle)
         screen.settle = lambda question, choices, repos=None, run=None: self.decides.get(question) or screen.unsettled("no ruling or standard decides it here", ["ITIL 4"])
@@ -321,6 +324,96 @@ class ResumeCase(Base):
         asyncio.run(session.seen(ResultMessage("Done.")))
         self.assertNotIn("blocked", producer.store().journal_last("id-4", ("session turn",)))
         self.assertIsNone(producer.store().journal_last("id-5", ("session turn",)))
+
+
+class ResumeFolderCase(Base):
+    # Issue 156: on 2026-12-10 Artemis resumed 2 sessions whose worktrees were removed, 1 of them with its issue closed, and both ended "failed"
+    # with WinError 267. A session whose issues are closed is archived, and a missing folder is made again from its branch on GitHub or blocks the item.
+    def ledgered(self, folder=None):
+        from artemis import coordinator
+        entry = {"session_id": "s-6", "repo": "o/r", "issues": [6], "title": "Artemis: #6 Work", "folder": folder or self.root, "branch": "group-6", "sdk": True, "state": "running"}
+        held = coordinator.read_ledger()
+        held["started"].append(entry)
+        coordinator.write_ledger(held)
+        return entry
+
+    def running(self):
+        def factory(session):
+            self.clients.append(Client(session, []))
+            return self.clients[-1]
+
+        running = sessions.Sessions(client_factory=factory)
+        self.addCleanup(running.close)
+        return running
+
+    def kinds(self):
+        return [entry["kind"] for entry in producer.journal_tail(50)]
+
+    def ledger_state(self):
+        from artemis import coordinator
+        return next(one for one in coordinator.read_ledger()["started"] if one["session_id"] == "s-6")["state"]
+
+    def rebuild(self, reason=None):
+        from artemis import coordinator
+        made = []
+
+        def stand_in(slug, branch, folder):
+            made.append((slug, branch, folder))
+            if not reason:
+                os.makedirs(folder)
+            return reason
+        self.addCleanup(setattr, coordinator, "rebuild", coordinator.rebuild)
+        coordinator.rebuild = stand_in
+        return made
+
+    def test_known_bad_a_session_whose_issues_are_closed_is_archived_and_never_resumed(self):
+        sessions.issue_closed = lambda slug, number: True
+        made = self.rebuild()
+        running = self.running()
+        entry = self.ledgered(os.path.join(self.root, "removed"))
+        self.assertIsNone(running.resume(entry, "its session failed"))
+        self.assertEqual((entry["state"], self.ledger_state()), ("archived", "archived"))
+        self.assertNotIn("s-6", running.live)
+        self.assertEqual((self.clients, made), ([], []))
+        self.assertIn("session archived", self.kinds())
+        self.assertNotIn("session resumed", self.kinds())
+
+    def test_follow_through_archives_a_stopped_session_whose_issues_closed(self):
+        from artemis import coordinator, supervisor
+        running = self.running()
+        self.ledgered()
+        running.open(self.root, "Artemis: #6 Work", session_id="s-6", prompt="Go.")
+        self.settled(running, "s-6")
+        running.stop("s-6")
+        sessions.issue_closed = lambda slug, number: True
+        held = coordinator.read_ledger()
+        done, _ = supervisor.follow(held, running, lambda slug: [], lambda slug, branch, issues: None)
+        self.assertEqual((done[0]["did"], done[0]["why"]), ("archived", "its session stopped"))
+        self.assertEqual((held["started"][0]["state"], running.live["s-6"].state), ("archived", "archived"))
+        self.assertEqual(len(self.clients), 1)
+
+    def test_a_missing_folder_is_made_again_from_its_branch_and_the_session_resumes_in_it(self):
+        made = self.rebuild()
+        running = self.running()
+        folder = os.path.join(self.root, "removed")
+        entry = self.ledgered(folder)
+        self.assertEqual(running.resume(entry, "the PC or its service restarted"), "s-6")
+        self.settled(running, "s-6")
+        self.assertEqual(made, [("o/r", "group-6", folder)])
+        self.assertEqual((running.live["s-6"].folder, running.live["s-6"].resume), (folder, True))
+        self.assertEqual(self.ledger_state(), "running")
+
+    def test_known_bad_a_missing_folder_with_no_branch_on_github_blocks_the_item_and_does_not_fail(self):
+        reason = "its folder C:/w/removed is gone and its branch group-6 is not on GitHub"
+        self.rebuild(reason)
+        running = self.running()
+        entry = self.ledgered(os.path.join(self.root, "removed"))
+        self.assertIsNone(running.resume(entry, "the PC or its service restarted"))
+        self.assertEqual((entry["state"], entry["blocked"]), ("blocked", reason))
+        self.assertNotIn("s-6", running.live)
+        self.assertEqual(producer_store.next_question(producer.store())["question"], f"Artemis: #6 Work is blocked: {reason}")
+        self.assertNotIn("session failed", self.kinds())
+        self.assertNotIn("session resumed", self.kinds())
 
 
 class RulingCase(Base):

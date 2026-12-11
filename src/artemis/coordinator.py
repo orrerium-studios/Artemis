@@ -175,6 +175,36 @@ def worktree(repo, branch, root=None):
     return folder
 
 
+def rebuild(slug, branch, folder):
+    # Makes again, in its own folder, the worktree of a session whose folder is gone, from its branch on GitHub, so its resume opens in it (issue 156:
+    # a resume in a removed folder failed with WinError 267). Returns None once it is made, or the reason it cannot be, for the item to be blocked on.
+    # A local branch that GitHub's holds is moved up to it; one with commits GitHub lacks is kept as it is, so no commit is lost.
+    from studio_jobs import jobs
+    if not branch:
+        return f"its folder {folder} is gone and its ledger entry names no branch"
+    try:
+        repo = repository_of(slug)
+        code, _ = jobs.git(repo, "ls-remote", "--exit-code", "--heads", "origin", branch)
+        if code == 2:
+            return f"its folder {folder} is gone and its branch {branch} is not on GitHub"
+        if code:
+            raise RuntimeError(f"git ls-remote exited {code}")
+        remote = f"refs/remotes/origin/{branch}"
+        jobs.git_ok(repo, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{remote}")
+        jobs.git_ok(repo, "worktree", "prune")
+        if jobs.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[0] != 0:
+            jobs.git_ok(repo, "worktree", "add", "--track", "-b", branch, folder, remote)
+        elif jobs.git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", remote)[0] == 0:
+            jobs.git_ok(repo, "worktree", "add", "-B", branch, folder, remote)
+        else:
+            jobs.git_ok(repo, "worktree", "add", folder, branch)
+    except Exception as error:
+        producer.journal([{"at": producer.stamp(), "kind": "worktree_add_failed", "repo": slug, "branch": branch, "folder": folder, "error": f"{type(error).__name__}: {error}"[:500]}])
+        return f"its folder {folder} is gone and could not be made again from {branch}: {type(error).__name__}: {error}"[:500]
+    producer.journal([{"at": producer.stamp(), "kind": "worktree added", "repo": slug, "branch": branch, "folder": folder, "rebuilt": True}])
+    return None
+
+
 def listed_worktrees(repo):
     # The repository's worktrees as `git worktree list --porcelain` gives them: 1 dict per worktree, with its folder and its branch when it has one.
     from studio_jobs import jobs
