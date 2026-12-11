@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 
@@ -180,6 +181,33 @@ class Store:
 
     def close_question(self, one, status, answer, at):
         self.run("update questions set status = ?, answer = ?, answered = ? where id = ?", (status, answer, at, one))
+
+
+class Kept(Store):
+    # A store whose reads go through 1 connection kept open, for the service's event stream and the window app's fetch of the question it
+    # announces, which read the store every quarter second (issue 216). Opening the file stalled for up to 22.5 seconds at times on this PC, with
+    # or without load, while the same read on a connection already open never took more than 9 milliseconds. Each read is its own statement
+    # outside a transaction, so it sees every write committed before it; writes still open the file per call. Its owner closes it, after which
+    # its reads open the file per call again, so a folder that held it can be deleted.
+    def __init__(self, path):
+        super().__init__(path)
+        self.lock, self.db, self.closed = threading.Lock(), None, False
+
+    def rows(self, sql, values=()):
+        with self.lock:
+            if not self.closed:
+                if self.db is None:
+                    self.db = sqlite3.connect(self.path, timeout=15, check_same_thread=False)
+                    self.db.row_factory = sqlite3.Row
+                return [dict(row) for row in self.db.execute(sql, values)]
+        return super().rows(sql, values)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            if self.db is not None:
+                self.db.close()
+                self.db = None
 
 
 def norm_key(key):
