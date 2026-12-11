@@ -76,11 +76,9 @@ def project_names(repos=None, slug_of=None):
 
 
 def add(slug, text, names):
-    # Adds 1 event to the open conversation of its project, when the routine covers it, and to the studio's, naming the project there.
+    # Adds 1 event to the master chat, naming its project, as a quiet 1-line entry (docs/WINDOW.md, Conversations; JP, 2026-12-10, docs/DECISIONS.md:50).
     name = names.get((slug or "").lower())
-    if name:
-        producer.add_to_conversation(name, {"event": text, "project": name})
-    producer.add_to_conversation("", {"event": f"{name or slug}: {text}" if (name or slug) else text, "project": name or ""})
+    producer.add_to_conversation("", {"event": f"{name or slug}: {text}" if (name or slug) else text, "project": name or ""}, producer.master_tab())
 
 
 def merged(slug):

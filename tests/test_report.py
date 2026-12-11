@@ -229,6 +229,16 @@ class RecordsCase(Case):
         self.assertEqual(entry["projects"], 3)
         self.assertEqual(entry["since"], producer.stamp(datetime.datetime.fromisoformat(LAST_START).astimezone()))
 
+    def test_each_day_is_kept_and_the_days_past_the_number_kept_are_dropped_and_journaled(self):
+        # The Report place lists each day's last report (docs/WINDOW.md, Report); the oldest day beyond days_kept goes, and both are journaled.
+        self.patch(report, "SPEC", dict(report.SPEC, days_kept=2))
+        for day in (7, 8, 9):
+            report.keep_day(f"# Morning report {day}\n", datetime.datetime(2026, 12, day, 6, tzinfo=datetime.timezone.utc))
+        self.assertEqual(report.days(), ["2026-12-09", "2026-12-08"])
+        self.assertEqual(report.of_day("2026-12-08"), "# Morning report 8\n")
+        entry = [one for one in producer.journal_tail(5) if one["kind"] == "report kept"][-1]
+        self.assertEqual((entry["day"], entry["dropped"]), ("2026-12-09", ["2026-12-07"]))
+
 
 class ServedCase(Case):
     def setUp(self):

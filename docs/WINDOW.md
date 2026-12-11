@@ -68,7 +68,11 @@ The list of Conversations and of Report resizes by dragging its edge or with the
 
 ## Status bar
 
-Along the bottom, 24 px, the same in every place (VS Code, Status Bar): today's cost, **Live** with the time of the last update, **Commands (Ctrl+K)** and the version. It repeats no count that a place shows.
+Along the bottom, 24 px, the same in every place (VS Code, Status Bar): today's cost, **Live** with the time of the last update, the time GitHub was last read for Portfolio and Studio, **Commands (Ctrl+K)** and the version. It repeats no count that a place shows.
+
+## Where the facts come from
+
+No view waits on GitHub (JP's words on local copies, `docs/DECISIONS.md:51`; stale-while-revalidate, RFC 5861). The conversations, the sessions and their steps come from Artemis's own store, the ledger and each session's record. What git holds, a project's last merge, is read from JP's local checkout under Orrery. What lives only on GitHub (issues, pull requests, the last run of the checks, releases, the issues waiting for his decision) comes from a snapshot the service reads again in the background on its poll once it is 10 minutes old; a view that finds it older asks for a new read and shows what it has at once. The status bar says when it was read. Portfolio and Studio open in under 1 second.
 
 ## Look
 

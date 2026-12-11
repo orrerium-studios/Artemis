@@ -82,8 +82,8 @@ def present(page, selector, seconds=30):
         except PlaywrightError:
             pass  # The window moved to another address while it was asked; the next ask reaches the new page.
         time.sleep(0.2)
-    held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.id, document.getElementById('q').value, document.getElementById('send').disabled, document.getElementById('meta').textContent, document.getElementById('log').innerHTML]")
-    raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, heading line and log: {held}")
+    held = page.evaluate("[document.hasFocus(), document.activeElement && document.activeElement.className, document.querySelector('#main .conv .box')?.value, document.querySelector('#main .conv .send')?.disabled, document.getElementById('live-text')?.textContent, document.querySelector('#main .conv .log')?.innerHTML]")
+    raise AssertionError(f"the page never held {selector}; focus, active element, message box, send off, status and log: {held}")
 
 
 def wait_for(check, seconds=20):
@@ -158,24 +158,24 @@ class AppCase(unittest.TestCase):
         self.serve()
         pid = self.launch().pid
         page = self.page()
-        present(page, "#opening h1")
+        present(page, "#main .conv .opening h1")
         self.assertEqual(page.title(), "Artemis")
         # The conversation opens with the short summary of the report (issue 127).
-        self.assertIn("Beam: 1 merged", page.inner_text("#opening"))
+        self.assertIn("Beam: 1 merged", page.inner_text("#main .conv .opening"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         # The test's window is off the screen, so JP never sees it.
         rect = ctypes.wintypes.RECT()
         user.GetWindowRect(ctypes.c_void_p(window_of(pid)), ctypes.byref(rect))
         self.assertLess(rect.right, 0, "the test's window is on the screen")
-        page.fill("#q", "Where is Aimia?")
+        page.fill("#main .conv .box", "Where is Aimia?")
         # With no desktop, as on the check's runner, a key press sent to the window is at times lost, so Enter is pressed until the page takes the message.
         for _ in range(10):
             page.keyboard.press("Enter")
-            if wait_for(lambda: page.input_value("#q") == "", seconds=2):
+            if wait_for(lambda: page.input_value("#main .conv .box") == "", seconds=2):
                 break
-        present(page, "#log .a strong")
-        self.assertEqual(page.inner_text("#log .a"), "Aimia stands at step 2.")
-        box = page.evaluate("(() => { const r = document.getElementById('q').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
+        present(page, "#main .conv .log .a strong")
+        self.assertEqual(page.inner_text("#main .conv .log .a"), "Aimia stands at step 2.")
+        box = page.evaluate("(() => { const r = document.querySelector('#main .conv .box').getBoundingClientRect(); return [r.top > 0, r.bottom <= window.innerHeight]; })()")
         self.assertEqual(box, [True, True])
         # The page cannot reach Node, and the shell hands it 2 calls only: start the service, and the path of a dropped file (issue 113).
         self.assertEqual(page.evaluate("[typeof require, typeof process, Object.keys(window.shell).join()]"), ["undefined", "undefined", "startService,pathOf"])
@@ -188,26 +188,26 @@ class AppCase(unittest.TestCase):
         self.serve()
         self.launch()
         page = self.page()
-        present(page, "#opening h1")
+        present(page, "#main .conv .opening h1")
         picture = "new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'shot.png', { type: 'image/png' })"
-        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.getElementById('q').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); }})()")
-        self.assertTrue(wait_for(lambda: "pasted-" in page.input_value("#q")), page.input_value("#q"))
-        pasted = page.input_value("#q").strip().strip('"')
+        page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.querySelector('#main .conv .box').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); }})()")
+        self.assertTrue(wait_for(lambda: "pasted-" in page.input_value("#main .conv .box")), page.input_value("#main .conv .box"))
+        pasted = page.input_value("#main .conv .box").strip().strip('"')
         self.assertEqual(os.path.dirname(pasted), producer.file("work"))
         self.assertTrue(os.path.isfile(pasted))
         page.evaluate(f"(() => {{ const dt = new DataTransfer(); dt.items.add({picture}); document.body.dispatchEvent(new DragEvent('drop', {{ dataTransfer: dt, bubbles: true, cancelable: true }})); }})()")
-        self.assertTrue(wait_for(lambda: page.input_value("#q").count("pasted-") == 2), page.input_value("#q"))
+        self.assertTrue(wait_for(lambda: page.input_value("#main .conv .box").count("pasted-") == 2), page.input_value("#main .conv .box"))
         self.assertEqual(len(os.listdir(producer.file("work"))), 2)
         page.evaluate("location.href = 'file:///C:/Windows/win.ini'")
         time.sleep(2)
         self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"), page.url)
-        self.assertIn("pasted-", page.input_value("#q"))
+        self.assertIn("pasted-", page.input_value("#main .conv .box"))
 
     @unittest.skipUnless(DESKTOP, "hiding and showing a window can be seen only in a session with a desktop")
     def test_closing_keeps_it_in_the_tray_and_a_second_start_brings_the_same_window_back(self):
         self.serve()
         first = self.launch()
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
         user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
         user.PostMessageW(ctypes.c_void_p(window_of(first.pid)), 0x0010, 0, 0)
@@ -222,7 +222,7 @@ class AppCase(unittest.TestCase):
     def test_started_hidden_it_sits_in_the_tray_and_opens_when_started_again(self):
         self.serve()
         first = self.launch("--hidden")
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         time.sleep(1)
         self.assertEqual(self.state(first.pid)[:2], (True, False))
         self.launch().wait(20)
@@ -245,7 +245,7 @@ class AppCase(unittest.TestCase):
         os.environ["ARTEMIS_LOOK_MS"] = "600000"
         self.addCleanup(os.environ.pop, "ARTEMIS_LOOK_MS", None)
         self.launch("--hidden")
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         self.assertTrue(wait_for(lambda: len(seen) >= 1), "the app never asked for the question at its start")
         time.sleep(2)
         put = time.monotonic()
@@ -261,7 +261,7 @@ class AppCase(unittest.TestCase):
         self.assertIn("service is not running", page.inner_text("h1"))
         self.assertTrue(wait_for(lambda: self.state(pid) == (True, True, True)), self.state(pid))
         self.serve()
-        present(page, "#opening h1")
+        present(page, "#main .conv .opening h1")
         self.assertTrue(page.url.startswith(f"http://127.0.0.1:{self.port}/"))
 
     def junction(self, link, target):
@@ -289,7 +289,7 @@ class AppCase(unittest.TestCase):
             self.addCleanup(os.environ.pop, name, None)
         # The control: while `current` names the program's own version, it stays as it is.
         first = self.launch()
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         time.sleep(3)
         self.assertIsNone(first.poll(), "the program ended with no newer version installed")
         subprocess.run(["taskkill", "/pid", str(first.pid), "/t", "/f"], capture_output=True)
@@ -301,7 +301,7 @@ class AppCase(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.restarted(), 30), "no program started again for 9.9.9")
         for pid in self.restarted():
             self.addCleanup(subprocess.run, ["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
-        present(self.page(), "#opening h1")
+        present(self.page(), "#main .conv .opening h1")
         # It starts only once for that version: the program started again is still running after its own looks.
         time.sleep(3)
         self.assertEqual(len(self.restarted()), 1)

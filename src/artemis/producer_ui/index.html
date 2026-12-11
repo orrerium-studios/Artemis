@@ -9,98 +9,58 @@
 <link rel="stylesheet" href="/ui/workbench.css">
 </head>
 <body>
-<!-- The workbench (docs/WINDOW.md): the activity bar, 1 side bar, the main area of tabs in 1 or 2 groups, the status bar and the command palette. -->
+<!-- The window (docs/WINDOW.md): the app bar of places, the place's list, its main area, the master chat panel on the right, and the status bar. -->
 <div class="workbench" id="workbench">
-  <nav class="activity-bar" id="activity-bar" aria-label="Activities">
-    <button type="button" class="act" data-act="chat">Chat</button>
-    <button type="button" class="act" data-act="sessions">Sessions</button>
-    <button type="button" class="act" data-act="projects">Projects</button>
-    <button type="button" class="act" data-act="company">Company</button>
-    <button type="button" class="act" data-act="report">Report</button>
-    <button type="button" class="act" data-act="activity">Activity</button>
+  <nav class="appbar" id="appbar" aria-label="Places">
+    <button type="button" class="place" data-place="conversations" title="Conversations (Ctrl+1)"><span class="place-label">Conversations</span></button>
+    <button type="button" class="place" data-place="portfolio" title="Portfolio (Ctrl+2)"><span class="place-label">Portfolio</span></button>
+    <button type="button" class="place" data-place="studio" title="Studio (Ctrl+3)"><span class="place-label">Studio</span></button>
+    <button type="button" class="place" data-place="report" title="Report (Ctrl+4)"><span class="place-label">Report</span></button>
     <span class="grow"></span>
-    <button type="button" class="act" data-act="settings">Settings</button>
+    <button type="button" class="place" data-place="settings" title="Settings"><span class="place-label">Settings</span></button>
   </nav>
-  <aside class="side-bar" id="side" aria-labelledby="side-title">
-    <header class="side-head"><h2 id="side-title">Chat</h2><span class="side-actions" id="side-actions"></span></header>
-    <div class="side-find" id="side-find" hidden><label><span class="hide">Filter</span><input id="find" type="search" autocomplete="off" placeholder="Filter"></label></div>
-    <div class="side-body" id="side-body" tabindex="-1"></div>
+  <aside class="side-bar" id="list" aria-label="List">
+    <div class="side-find" id="list-find"><label><span class="hide">Filter conversations</span><input id="find" type="search" autocomplete="off" placeholder="Filter conversations"></label></div>
+    <div class="side-body" id="list-body"></div>
   </aside>
-  <div class="sash" id="sash" role="separator" aria-orientation="vertical" aria-label="Side bar width" aria-controls="side" tabindex="0"></div>
-  <main class="editor" id="editor" aria-label="Tabs"></main>
+  <div class="sash" id="list-sash" role="separator" aria-orientation="vertical" aria-label="List width" aria-controls="list" tabindex="0"></div>
+  <main class="editor" id="main" aria-label="Main area"></main>
+  <div class="sash" id="panel-sash" role="separator" aria-orientation="vertical" aria-label="Master chat panel width" aria-controls="panel" tabindex="0"></div>
+  <aside class="mpanel" id="panel" aria-label="Master chat panel">
+    <button type="button" class="mtab" id="panel-tab" title="Master chat (Ctrl+Alt+B)" aria-expanded="false" aria-controls="panel-body"><span class="vlabel">Master chat</span> <span class="mcount" id="panel-count" hidden></span><span class="hide" id="panel-count-words"></span></button>
+    <div class="mpanel-body" id="panel-body" hidden></div>
+  </aside>
 </div>
 <footer class="status-bar" id="status">
-  <span id="meta" role="status"></span>
-  <button type="button" class="status-item" id="status-waiting"></button>
+  <span class="status-item" id="status-cost"></span>
+  <span class="status-item live" id="status-live" role="status"><span class="dot" id="live-dot"></span> <span id="live-text">Connecting</span></span>
+  <span class="status-item wide" id="status-github"></span>
   <span class="grow"></span>
-  <button type="button" class="status-item" id="status-palette">Commands (Ctrl+K)</button>
+  <button type="button" class="status-item wide" id="status-palette">Commands (Ctrl+K)</button>
   <span class="status-item" id="status-version">{name} {version}</span>
 </footer>
 <div class="palette-backdrop" id="palette" hidden>
   <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
-    <input id="palette-input" type="text" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Type a command, a chat, a session or a project" placeholder="Type a command, a chat, a session or a project">
+    <input id="palette-input" type="text" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Type a place, a conversation, a project or a command" placeholder="Type a place, a conversation, a project or a command">
     <ul id="palette-list" role="listbox" aria-label="Matches"></ul>
   </div>
 </div>
-<div class="menu" id="menu" role="menu" hidden></div>
+<ul class="menu" id="menu" role="menu" hidden></ul>
 
-<!-- The tabs: each opens from 1 of these templates, so every open tab keeps its own parts and what JP typed in it. -->
-<template id="tpl-chat">
-  <div class="pane chat-pane">
-    <div class="pane-head"><div class="titles"><h2 class="pane-title"><button type="button" class="title rename-start" title="Rename"></button></h2>
+<!-- 1 conversation, the master chat or a session, built the same way (docs/WINDOW.md, Conversations); each open conversation keeps its own parts and what JP typed in it. -->
+<template id="tpl-conv">
+  <div class="pane conv">
+    <div class="pane-head"><div class="titles"><h2 class="pane-title"><button type="button" class="title rename-start"></button></h2>
       <form class="rename" hidden><label class="grow"><span class="hide">New title</span><input class="rename-to" type="text" autocomplete="off"></label><button>Rename</button><button type="button" class="subtle rename-cancel">Cancel</button><span role="status" class="note rename-status"></span></form>
-      <p class="pane-sub note"></p></div></div>
+      <p class="chips"></p></div>
+      <span class="head-actions"></span></div>
     <article class="card asked" aria-label="Questions waiting for you" hidden></article>
     <div class="scroll" tabindex="0" role="region" aria-label="Conversation">
       <article class="card opening-card" aria-label="What changed" hidden><div class="opening"></div><p><button type="button" class="subtle to-report">Open the morning report</button></p></article>
       <div class="log" aria-live="polite"></div>
     </div>
-    <form class="composer"><label class="grow"><span class="hide">Message</span><textarea class="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message."></textarea></label><button class="send primary">Send</button></form>
+    <form class="composer"><label class="grow"><span class="hide">Message</span><textarea class="box" rows="2"></textarea></label><button class="send primary">Send</button></form>
   </div>
-</template>
-<template id="tpl-session">
-  <div class="pane session-pane">
-    <div class="pane-head"><div class="titles"><h2 class="pane-title"><button type="button" class="title rename-start" title="Rename"></button></h2>
-      <form class="rename" hidden><label class="grow"><span class="hide">New title</span><input class="rename-to" type="text" autocomplete="off"></label><button>Rename</button><button type="button" class="subtle rename-cancel">Cancel</button><span role="status" class="note rename-status"></span></form>
-      <p class="pane-sub note"></p></div>
-      <button type="button" class="subtle icon-button menu-button" aria-haspopup="menu" aria-expanded="false" aria-label="More actions"></button></div>
-    <article class="card asked" aria-label="Questions waiting for you" hidden></article>
-    <div class="scroll" tabindex="0" role="region" aria-label="Session"><div class="log" aria-live="polite"></div></div>
-    <form class="composer"><label class="grow"><span class="hide">Message to this session</span><textarea class="q"></textarea></label><button class="send primary">Send</button></form>
-  </div>
-</template>
-<template id="tpl-page">
-  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region"><div class="page-body"><p class="note">Reading the records.</p></div></div></div>
-</template>
-<template id="tpl-activity">
-  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region" aria-label="Runs and their cost"><div class="page-body">
-    <h1>Activity</h1>
-    <h2>Cost by day</h2>
-    <table class="days grid"><thead><tr><th scope="col">Day</th><th scope="col">Runs</th><th scope="col">US dollars</th></tr></thead><tbody></tbody></table>
-    <h2>Runs</h2>
-    <table class="runs grid"><thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Seconds</th><th scope="col">Turns</th><th scope="col">US dollars</th><th scope="col">Result</th></tr></thead><tbody></tbody></table>
-  </div></div></div>
-</template>
-<template id="tpl-settings">
-  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region" aria-label="Settings"><div class="page-body">
-    <h1>Settings</h1>
-    <form class="settings-form fields">
-      <h2>The model of {name}'s own runs</h2>
-      <label>Model<select class="model" name="model"><option value="">The default of your plan</option></select></label>
-      <label>Or another model, by its exact name<input class="model-other" name="model_other" type="text" autocomplete="off"></label>
-      <label>Effort<select class="effort" name="effort"><option value="">The default of the model</option></select></label>
-      <p><button class="primary">Save</button> <span class="saved note" role="status"></span></p>
-    </form>
-    <h2>Layout</h2>
-    <p><button type="button" class="reset-layout">Reset layout</button> <span class="note">The master chat alone, with the Chat panel.</span></p>
-  </div></div></div>
-</template>
-<template id="tpl-projects">
-  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region" aria-label="Projects"><div class="page-body">
-    <h1>Projects</h1>
-    <div class="project" aria-live="polite"></div>
-    <form class="add-project fields"><h2>Add a project</h2><label>Its folder's name<input class="add-name" autocomplete="off"></label><p><button class="primary">Add</button> <span role="status" class="add-status note"></span></p></form>
-  </div></div></div>
 </template>
 <script src="/ui/icons.js"></script>
 <script src="/ui/workbench.js"></script>

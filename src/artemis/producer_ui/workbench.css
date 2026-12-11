@@ -59,26 +59,17 @@ table.grid th, table.grid td { text-align: left; padding: 6px 8px; border-bottom
 table.grid thead th { color: var(--fg3); font-weight: 400; font-size: 12px; }
 .icon { display: block; flex: none; }
 
-/* The workbench: the activity bar, the side bar, its edge and the main area, in a row; the side bar moves to the right with its bar. */
+/* The window: the app bar, the place's list and its edge, the main area, and the master chat panel with its edge, in a row; the list moves to the right. */
 .workbench { flex: 1; min-height: 0; display: flex; }
-.workbench.side-right { flex-direction: row-reverse; }
-.workbench.side-hidden .side-bar, .workbench.side-hidden .sash { display: none; }
-
-/* Activity bar (VS Code): 48 px of icons, the one shown marked by a bar of the brand color, each with a badge. */
-.activity-bar { width: 48px; flex: none; background: var(--bg4); display: flex; flex-direction: column; align-items: center; padding: 4px 0; gap: 2px; border-right: 1px solid var(--stroke2); }
-.workbench.side-right .activity-bar { border-right: 0; border-left: 1px solid var(--stroke2); }
-.activity-bar .grow { flex: 1; }
-.act { position: relative; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--fg3); display: flex; align-items: center; justify-content: center; }
-.act:hover { background: transparent; color: var(--fg1); }
-.act[aria-current="true"] { color: var(--fg1); }
-.act[aria-current="true"]::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 2px; background: var(--brand-stroke); }
-.workbench.side-right .act[aria-current="true"]::before { left: auto; right: 0; }
-.badge { position: absolute; right: 6px; bottom: 6px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--brand); color: #ffffff; font-size: 10px; line-height: 16px; font-weight: 600; text-align: center; }
-.badge.amber { background: #8a3707; }
+.workbench.list-right #list { order: 3; }
+.workbench.list-right #list-sash { order: 2; }
+.workbench.list-right #main { order: 1; }
+.workbench.list-right #panel-sash, .workbench.list-right #panel { order: 4; }
+.workbench.list-hidden #list, .workbench.list-hidden #list-sash, .workbench.no-list #list, .workbench.no-list #list-sash { display: none; }
 
 /* Side bar (VS Code): 1 panel, resized by its edge. */
 .side-bar { width: var(--side-width, 300px); flex: none; background: var(--bg2); display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--stroke2); }
-.workbench.side-right .side-bar { border-right: 0; border-left: 1px solid var(--stroke2); }
+.workbench.list-right #list { border-right: 0; border-left: 1px solid var(--stroke2); }
 .side-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 4px 16px; }
 .side-head h2 { flex: 1; margin: 0; font-size: 12px; line-height: 16px; letter-spacing: .04em; text-transform: uppercase; color: var(--fg2); }
 .side-actions { display: flex; gap: 2px; }
@@ -213,10 +204,136 @@ button.status-item:hover { background: var(--bg-hover); }
 
 /* A narrow window: the side bar lies over the main area while shown, and the tabs stay on 1 line. */
 @media (max-width: 760px) {
-  .side-bar { position: absolute; z-index: 10; top: 0; bottom: 24px; left: 48px; width: min(300px, 80vw); box-shadow: var(--shadow); }
-  .workbench.side-right .side-bar { left: auto; right: 48px; }
+  .side-bar { position: absolute; z-index: 10; top: 0; bottom: 0; left: 76px; width: min(320px, 80vw); box-shadow: var(--shadow); }
+  .workbench:not(.list-shown) #list { display: none; }
+  .mpanel.open { position: absolute; z-index: 11; right: 0; top: 0; bottom: 0; width: min(400px, 90vw); }
+  #panel-sash { display: none; }
+  .workbench.list-right #list { left: auto; right: 0; }
   .sash { display: none; }
   .workbench { position: relative; }
   .pane-head, .scroll, .composer { padding-left: 12px; padding-right: 12px; }
   .asked { margin: 8px 12px 0; }
 }
+
+/* The app bar of named places (Teams, app bar; docs/WINDOW.md): each place an icon with its name under it, the place shown marked in the brand color. */
+.appbar { width: 76px; flex: none; background: var(--bg4); display: flex; flex-direction: column; align-items: stretch; padding: 4px 0; gap: 2px; border-right: 1px solid var(--stroke2); }
+.appbar .grow { flex: 1; }
+.place { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0 6px; border: 0; border-radius: 0; background: transparent; color: var(--fg3); font-size: 10px; line-height: 12px; min-height: 0; }
+.place:hover { background: transparent; color: var(--fg1); }
+.place[aria-current="true"] { color: var(--brand-fg); font-weight: 600; }
+.place[aria-current="true"]::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--brand-stroke); }
+
+/* The Conversations list (Slack, sidebar; Fluent 2, Tree): the master chat's fixed, shaded row, then groups that fold. */
+#list { --side-width: 320px; }
+#list .side-find { padding: 12px 12px 8px; }
+#list .side-body { padding: 0 6px 12px; }
+#list .rows { margin: 0; padding: 0; }
+.row { box-sizing: border-box; cursor: pointer; }
+.row.master { background: var(--bg-selected); border: 1px solid var(--stroke2); margin-bottom: 4px; grid-template-columns: 0 1fr auto; padding-left: 12px; }
+.row.master .name { font-weight: 600; }
+.row.master[aria-current="true"] { background: var(--brand-soft); border-color: var(--brand-stroke); }
+.row.pinned .name::after { content: " (pinned)"; color: var(--fg3); font-weight: 400; font-size: 12px; }
+#list .row { padding-left: 24px; }
+#list .row.master { padding-left: 12px; }
+.section { position: relative; margin: 2px 0 6px; }
+.ghead { width: 100%; display: flex; align-items: center; gap: 6px; padding: 6px 10px; min-height: 28px; border: 0; border-radius: 4px; background: transparent; color: var(--fg2); font-size: 12px; font-weight: 600; text-align: left; }
+.ghead:hover { background: var(--bg-hover); }
+.ghead.project { font-size: 13px; color: var(--fg1); border-top: 1px solid var(--stroke2); border-radius: 0; padding-top: 10px; }
+.ghead .gname { flex: 1; }
+.ghead .gcount { color: var(--fg3); font-weight: 400; }
+.ghead.sub-fold { padding-left: 24px; font-weight: 400; color: var(--fg3); min-height: 24px; }
+.ghead[aria-expanded="false"] .chevron { transform: rotate(-90deg); }
+.ghead.dragging { opacity: .5; }
+.ghead.drop-above { box-shadow: inset 0 2px 0 var(--brand-stroke); }
+.section.has-new > .ghead { padding-right: 40px; }
+.newchat { position: absolute; right: 6px; top: 2px; }
+.chevron { flex: none; }
+
+/* A conversation's title line: its project, its pull request's state and its state as quiet chips. */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
+.chips:empty { display: none; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; height: 22px; border-radius: 11px; background: var(--bg3); border: 1px solid var(--stroke2); color: var(--fg2); font-size: 12px; }
+.head-actions { display: flex; gap: 2px; }
+.composer .box { flex: 1; min-height: 44px; max-height: 200px; resize: none; }
+.asked { background: var(--bg1); border: 1px solid var(--stroke2); border-left: 4px solid var(--warn); margin: 12px 20px; }
+.asked + .scroll { border-top: 1px solid var(--stroke2); }
+.asked .source { color: var(--warn); font-size: 13px; font-weight: 600; margin: 0; flex: 1; }
+.own textarea { flex: 1 1 100%; }
+.editor > .group > .group-body > .pane { flex: 1; }
+
+/* The master chat panel docked on the right (Teams' and Outlook's Copilot pane; VS Code, Secondary Side Bar): a slim tab, or the master chat. */
+.mpanel { flex: none; display: flex; min-height: 0; background: var(--bg2); border-left: 1px solid var(--stroke2); }
+.mpanel.slim { width: 36px; flex-direction: column; align-items: center; padding-top: 8px; }
+.mpanel.open { width: var(--panel-width, 400px); flex-direction: column; background: var(--bg1); box-shadow: -4px 0 12px rgba(0, 0, 0, .12); }
+.mpanel.open .mtab { display: none; }
+.mpanel.gone, .workbench .sash.gone { display: none; }
+.mtab { border: 1px solid var(--stroke2); background: var(--bg1); border-radius: 8px; padding: 10px 4px; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--fg2); }
+.mtab .vlabel { writing-mode: vertical-rl; font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+.mtab .mcount { min-width: 18px; height: 18px; border-radius: 9px; background: var(--warn); color: var(--bg1); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.mpanel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mpanel-body > .pane { flex: 1; }
+.mpanel .pane-head { background: var(--bg-selected); padding: 10px 8px 8px 16px; }
+.mpanel .asked { margin: 10px 12px; }
+.mpanel .scroll { padding: 8px 16px; }
+.mpanel .composer { padding: 10px 12px 12px; }
+.mpanel .opening-card { display: none; }
+
+/* A page place (Portfolio, Studio, Report): a breadcrumb bar only below the top page (Fluent 2, Breadcrumb), the page below it. */
+.pagebar { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 8px 0 12px; background: var(--bg2); border-bottom: 1px solid var(--stroke2); }
+.crumbs { display: flex; align-items: center; gap: 2px; }
+.crumb { padding: 4px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--fg3); min-height: 0; }
+button.crumb:hover { background: var(--bg-hover); color: var(--fg1); text-decoration: underline; }
+.crumb.here { color: var(--fg1); font-weight: 600; }
+.crumb-sep { color: var(--fg3); }
+.page-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.page-head h1 { margin: 0; font-size: 28px; line-height: 36px; }
+.page-head button { display: inline-flex; align-items: center; gap: 6px; }
+h2 .count { color: var(--fg3); font-weight: 400; margin-left: 4px; }
+.read-at { color: var(--fg3); font-size: 12px; }
+
+/* The Portfolio dashboard: a grid of cards, 4 lines each (Fluent 2, Card). */
+.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 12px; margin: 8px 0 20px; }
+.pcard { background: var(--bg1); border: 1px solid var(--stroke2); border-radius: 8px; padding: 12px 16px; box-shadow: 0 1px 2px rgba(0, 0, 0, .1); display: flex; flex-direction: column; gap: 4px; text-align: left; min-height: 112px; box-sizing: border-box; font: inherit; color: var(--fg1); }
+.pcard:hover { border-color: var(--stroke1); background: var(--bg-hover); }
+.pcard header { display: flex; align-items: baseline; gap: 8px; width: 100%; }
+.pcard h3 { margin: 0; font-size: 16px; line-height: 22px; color: var(--fg1); }
+.pcard .kind { margin-left: auto; color: var(--fg3); font-size: 12px; padding: 0 8px; border: 1px solid var(--stroke2); border-radius: 10px; }
+.pcard .line { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); font-size: 13px; display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.pcard .line.warn { color: var(--warn); }
+/* A parked project's card is marked by its border, not faded, so its words keep the contrast of WCAG 2.2, 1.4.3. */
+.pcard.parked { box-shadow: none; border-style: dashed; }
+.pcard.add { align-items: center; justify-content: center; flex-direction: row; gap: 8px; border-style: dashed; color: var(--brand-fg); font-weight: 600; background: transparent; box-shadow: none; }
+
+/* A project's page: labeled facts, 1 line each with its detail under it. */
+.facts { margin: 20px 0 0; border: 1px solid var(--stroke2); border-radius: 8px; background: var(--bg1); max-width: 56rem; }
+.fact { display: grid; grid-template-columns: 11rem 1fr; gap: 16px; padding: 12px 16px; border-top: 1px solid var(--stroke2); }
+.fact:first-child { border-top: 0; }
+.fact dt { color: var(--fg3); font-size: 13px; }
+.fact dd { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fact .fs { color: var(--fg3); font-size: 12px; }
+.fact ul { margin: 0; padding-left: 18px; }
+.linkish { border: 0; background: transparent; padding: 0; min-height: 0; color: var(--brand-fg); font-size: 12px; text-align: left; }
+.linkish:hover { background: transparent; text-decoration: underline; }
+
+/* The Studio's page picker (Fluent 2, TabList), its table and the Report's sections. */
+.pivot { display: flex; gap: 4px; margin: 12px 0 4px; border-bottom: 1px solid var(--stroke2); }
+.pv { padding: 8px 12px; border: 0; border-radius: 0; background: transparent; color: var(--fg3); position: relative; min-height: 0; }
+.pv[aria-selected="true"] { color: var(--fg1); font-weight: 600; }
+.pv[aria-selected="true"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 3px; border-radius: 2px; background: var(--brand-stroke); }
+table.grid tbody tr.link { cursor: pointer; }
+table.grid tbody tr.link:hover { background: var(--bg-hover); }
+.rsec { border-top: 1px solid var(--stroke2); padding: 4px 0; }
+.rsec > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 8px 0 4px; font: 600 16px/22px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; list-style: none; }
+.rsec > summary::-webkit-details-marker { display: none; }
+.rsec:not([open]) > summary .chevron { transform: rotate(-90deg); }
+.rsum { color: var(--fg2); margin: 0 0 8px 20px; }
+.rsec .rbody { margin-left: 20px; }
+.list-head { padding: 12px 16px 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--fg2); font-weight: 600; margin: 0; }
+.status-item.live { gap: 6px; }
+.status-item.live .dot { background: var(--ok); }
+.status-item.live.down .dot { background: var(--danger); }
+.dot.idle { background: var(--idle); }
+.dialog { position: fixed; z-index: 26; left: 50%; top: 20vh; transform: translateX(-50%); width: min(420px, 92vw); background: var(--bg1); border: 1px solid var(--stroke2); border-radius: 8px; box-shadow: var(--shadow); padding: 16px; }
+.dialog label { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+.status-item { white-space: nowrap; display: inline-flex; align-items: center; }
+@media (max-width: 760px) { .status-item.wide { display: none; } }

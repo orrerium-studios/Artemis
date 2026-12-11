@@ -20,7 +20,7 @@ from artemis import producer, producer_store
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 SIZES = ((1100, 860), (520, 480), (320, 568))
-REPORT = "# Morning report\n\n## Beam\n" + "\n".join(f"- Merged: change {n} of the day (`docs/DECISIONS.md:{400 + n}`)" for n in range(60)) + "\n- Blocked: the rig waits on JP since 2026-11-28\n- Next: the Moth\n"
+REPORT = "# Morning report\n\n# Beam\n" + "\n".join(f"- **Merged:** change {n} of the day (`docs/DECISIONS.md:{400 + n}`)" for n in range(60)) + "\n- **Blocked:** the rig waits on JP since 2026-11-28\n- **Next:** the Moth\n"
 # The questions 2 working sessions put to JP.
 ASKED = [("s1", "Beam: #4 Place", "Which place holds the game?", ["lane-i", "lane-k", "game-build"]), ("s2", "Beam: #5 Play", "What have you played?", [])]
 
@@ -96,10 +96,32 @@ class PageCase(unittest.TestCase):
         cls.browser.close()
         cls.play.stop()
 
+    def patch(self, owner, name, value):
+        self.addCleanup(setattr, owner, name, getattr(owner, name))
+        setattr(owner, name, value)
+
     def setUp(self):
+        from artemis import company, places, projects, supervisor, workspace
         data, producer.DATA = producer.DATA, os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(setattr, producer, "DATA", data)
         self.addCleanup(producer.WORKING.clear)
+        # The catalog, the slugs and GitHub are stand-ins, so no test reads JP's folders; every call to GitHub is recorded (docs/DECISIONS.md:51).
+        self.catalog = [{"name": "Beam", "folder": "C:/o/Games/Beam", "active": True}, {"name": "SlowLight", "folder": "C:/o/Games/SlowLight", "active": False},
+                        {"name": "Artemis", "folder": "C:/o/Studio/Artemis", "active": True}]
+        self.patch(projects, "catalog", lambda repos=None, parked=None: [dict(one) for one in self.catalog])
+        self.patch(workspace, "slug_of", lambda folder: "o/" + folder.rsplit("/", 1)[-1].lower() if folder else None)
+        self.patch(workspace, "pull_of", lambda repo, branch, **given: None)
+        self.github = []
+        self.patch(producer, "gh_json", lambda *words, **given: self.github.append(words))
+        self.patch(supervisor, "open_issues", lambda slug, *rest, **given: self.github.append(("open_issues", slug)))
+        self.patch(company, "waiting", lambda *words, **given: self.github.append(("waiting",)) or {"issues": []})
+        self.patch(places, "read_merge", lambda folder: {"at": producer.stamp(), "title": "Light the moth (#19)"} if folder.endswith("Beam") else None)
+        places.MERGES.clear()
+        producer.save(places.SNAPSHOT, {"at": producer.stamp(), "decisions": {"o/beam": 2}, "repos": {
+            "o/beam": {"issues": [{"number": 15, "title": "A crash", "labels": ["bug", "in progress"]}, {"number": 16, "title": "Moths", "labels": ["do"]}],
+                       "pulls": [{"number": 20, "title": "Fix the crash", "isDraft": True, "url": "https://example.invalid/20"}],
+                       "check": {"conclusion": "success", "status": "completed", "workflowName": "CI"}, "release": {"tagName": "v0.4.0", "publishedAt": "2026-12-09T10:00:00Z"}},
+            "o/artemis": {"issues": [], "pulls": [], "check": {"conclusion": "failure", "status": "completed", "workflowName": "CI"}, "release": {"tagName": "v1.3.0", "publishedAt": "2026-12-08T10:00:00Z"}}}})
         self.agent = Agent()
         producer.write_atomic(producer.file("report.md"), REPORT)
         for session, title, question, choices in ASKED:
@@ -116,68 +138,89 @@ class PageCase(unittest.TestCase):
         self.errors = []
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
         self.page.goto(self.base)
-        self.page.wait_for_selector("#opening h1")
+        self.page.wait_for_selector("#main .conv .opening h1")
+
+    def main(self, selector):
+        # A part of the conversation open in the main area.
+        return "#main .conv " + selector
+
+    def place(self, name):
+        self.page.click(f".place[data-place='{name}']")
+        self.assertEqual(self.page.get_attribute(f".place[data-place='{name}']", "aria-current"), "true")
 
     def violations(self):
         found = Axe().run(self.page, options={"runOnly": {"type": "tag", "values": AXE_TAGS}, "resultTypes": ["violations"]}).response["violations"]
         return [(one["id"], len(one["nodes"])) for one in found]
 
-    def test_the_window_opens_with_the_report_and_the_brokers_question(self):
+    def test_the_window_opens_on_the_master_chat_with_what_changed_and_every_question(self):
         self.assertEqual(self.page.title(), "Artemis")
-        # The studio's conversation opens with a short summary and a link to the report, which has a page of its own (issue 127).
-        self.assertIn("What changed", self.page.inner_text("#opening"))
-        self.assertNotIn("change 59 of the day", self.page.inner_text("#opening"))
-        asked = self.page.inner_text("#asked")
+        # The window opens in Conversations on the master chat, its fixed, shaded first row (docs/WINDOW.md; docs/DECISIONS.md:49).
+        self.assertEqual(self.page.get_attribute(".place[data-place='conversations']", "aria-current"), "true")
+        self.assertEqual(self.page.get_attribute("#list-body button.row.master", "aria-current"), "true")
+        self.assertEqual(self.page.inner_text(self.main(".rename-start")), "Master chat")
+        # It opens with a short summary and a link to the report, which is a place of its own (issue 127).
+        self.assertIn("What changed", self.page.inner_text(self.main(".opening")))
+        self.assertNotIn("change 59 of the day", self.page.inner_text(self.main(".opening")))
+        asked = self.page.inner_text(self.main(".asked"))
         self.assertIn("Which place holds the game?", asked)
-        self.assertIn("2 questions wait for you", asked)
+        self.assertIn("Beam #4 asks", asked)
         self.assertIn("1 of 2", asked)
-        self.assertEqual(self.page.locator("#choices button").all_inner_texts(), ["lane-i", "lane-k", "game-build"])
-        self.assertEqual(self.page.evaluate("document.activeElement.id"), "q")
-        self.page.click("#to-report")
-        self.page.wait_for_function("document.getElementById('report-body').innerText.includes('change 59 of the day')")
-        for part in ("Morning report", "the rig waits on JP", "Next: the Moth"):
-            self.assertIn(part, self.page.inner_text("#report-body"))
-        self.assertEqual(self.page.get_attribute("nav button:has-text('Report')", "aria-current"), "page")
+        self.assertEqual(self.page.locator(self.main(".asked .choices button")).all_inner_texts(), ["lane-i", "lane-k", "game-build"])
+        self.assertTrue(self.page.evaluate("document.activeElement.classList.contains('box')"))
+        # No row of the list repeats a question (docs/DECISIONS.md:40), and the panel is hidden while the master chat is open here.
+        self.assertNotIn("Which place holds the game?", self.page.inner_text("#list-body"))
+        self.assertIn("gone", self.page.get_attribute("#panel", "class"))
+        self.page.click(self.main(".to-report"))
+        self.page.wait_for_function("document.querySelector('#main .page-body') && document.querySelector('#main .page-body').innerText.includes('change 59 of the day')")
+        for part in ("Beam", "60 merged, 1 blocked", "the rig waits on JP", "Next: the Moth"):
+            self.assertIn(part, self.page.inner_text("#main .page-body"))
+        self.assertEqual(self.page.get_attribute(".place[data-place='report']", "aria-current"), "true")
         self.assertEqual(self.errors, [])
 
     def test_the_message_box_stays_inside_the_window_at_every_size_and_nothing_scrolls_sideways(self):
         for width, height in SIZES:
             self.page.set_viewport_size({"width": width, "height": height})
-            box = self.page.evaluate("(() => { const r = document.getElementById('q').getBoundingClientRect(); const s = document.getElementById('send').getBoundingClientRect(); return {top: r.top, bottom: Math.max(r.bottom, s.bottom), inner: window.innerHeight, wide: document.documentElement.scrollWidth - document.documentElement.clientWidth, page: document.documentElement.scrollHeight}; })()")
+            box = self.page.evaluate("(() => { const r = document.querySelector('#main .conv .box').getBoundingClientRect(); const s = document.querySelector('#main .conv .send').getBoundingClientRect(); const bar = document.getElementById('status').getBoundingClientRect(); return {top: r.top, bottom: Math.max(r.bottom, s.bottom), inner: bar.top, right: Math.max(r.right, s.right), width: window.innerWidth, wide: document.documentElement.scrollWidth - document.documentElement.clientWidth, page: document.documentElement.scrollHeight - window.innerHeight}; })()")
+            self.assertLessEqual(box["right"], box["width"], (width, height))
             self.assertGreater(box["top"], 0, (width, height))
             self.assertLessEqual(box["bottom"], box["inner"], (width, height))
             self.assertLessEqual(box["wide"], 0, (width, height))
-            self.assertLessEqual(box["page"], box["inner"], (width, height))
+            self.assertLessEqual(box["page"], 0, (width, height))
 
     def test_a_typed_message_shows_as_it_is_written_and_then_as_the_answer(self):
         self.agent.gate = threading.Event()
-        self.page.fill("#q", "Where is <Aimia>?")
+        self.page.fill(self.main(".box"), "Where is <Aimia>?")
         self.page.keyboard.press("Enter")
-        self.page.wait_for_function("document.getElementById('writing') && document.getElementById('writing').innerText.includes('step 2')")
-        self.assertEqual(self.page.inner_text("#log .q"), "Where is <Aimia>?")
-        self.assertEqual(self.page.inner_html("#writing"), "<p>Aimia stands at <strong>step 2</strong></p>")
-        self.assertEqual(self.page.inner_text("#send"), "Stop")
-        self.assertEqual(self.page.input_value("#q"), "")
+        self.page.wait_for_function("document.querySelector('#main .writing') && document.querySelector('#main .writing').innerText.includes('step 2')")
+        self.assertEqual(self.page.inner_text(self.main(".log .q")), "Where is <Aimia>?")
+        self.assertEqual(self.page.inner_html(self.main(".writing")), "<p>Aimia stands at <strong>step 2</strong></p>")
+        self.assertEqual(self.page.inner_text(self.main(".send")), "Stop")
+        self.assertEqual(self.page.input_value(self.main(".box")), "")
         self.agent.gate.set()
-        self.page.wait_for_selector("#log .a table")
-        self.assertIsNone(self.page.query_selector("#writing"))
-        self.assertIn("her master locked", self.page.inner_text("#log .a"))
-        self.assertEqual(self.page.locator("#log .a td").all_inner_texts(), ["Aimia", "2"])
-        self.assertFalse(self.page.is_disabled("#send"))
-        self.assertEqual(self.page.inner_text("#send"), "Send")
-        self.assertTrue(self.page.evaluate("(() => { const b = document.getElementById('scroll'); return b.scrollHeight - b.scrollTop - b.clientHeight < 80; })()"))
-        self.page.click("#tree button[data-new='']")
-        self.page.wait_for_function("document.getElementById('log').children.length === 0")
-        # The earlier conversation stays in the list and opens again with 1 click (issue 129).
-        self.page.click("#tree button.talk:has-text('Where is <Aimia>?')")
-        self.page.wait_for_selector("#log .a table")
+        self.page.wait_for_selector(self.main(".log .a table"))
+        self.assertIsNone(self.page.query_selector(self.main(".writing")))
+        self.assertIn("her master locked", self.page.inner_text(self.main(".log .a")))
+        self.assertEqual(self.page.locator(self.main(".log .a td")).all_inner_texts(), ["Aimia", "2"])
+        self.assertFalse(self.page.is_disabled(self.main(".send")))
+        self.assertEqual(self.page.inner_text(self.main(".send")), "Send")
+        self.assertTrue(self.page.evaluate("(() => { const b = document.querySelector('#main .conv .scroll'); return b.scrollHeight - b.scrollTop - b.clientHeight < 80; })()"))
+        # New chat opens an empty chat; the master chat stays the first row and opens again with 1 click (issue 129; docs/DECISIONS.md:49).
+        self.page.click("#list-body button[data-new]")
+        self.page.wait_for_function("document.querySelector('#main .conv .log') && document.querySelector('#main .conv .log').innerText.includes('No message yet')")
+        self.assertEqual(self.page.get_attribute("#list-body button.row.master", "aria-current"), "false")
+        self.assertNotIn("gone", self.page.get_attribute("#panel", "class"), "the master chat panel shows once the master chat is not open")
+        self.page.click("#list-body button.row.master")
+        self.page.wait_for_selector(self.main(".log .a table"))
         self.assertEqual(self.errors, [])
 
     def test_a_slow_earlier_read_of_the_state_never_puts_an_older_state_back(self):
         self.agent.gate = threading.Event()
-        self.page.fill("#q", "Where is Aimia?")
+        self.page.fill(self.main(".box"), "Where is Aimia?")
         self.page.keyboard.press("Enter")
-        self.page.wait_for_selector("#writing")
+        self.page.wait_for_selector(self.main(".writing"))
+        # The window's own reads settle first, so the read held is the one this test asks for.
+        self.page.wait_for_function("refreshing === null")
+        self.page.wait_for_timeout(300)
         # 1 read of the state is taken while the answer is still in flight and held back, as a slow one would be.
         held = []
 
@@ -187,7 +230,7 @@ class PageCase(unittest.TestCase):
             held.append((route, route.fetch()))
 
         self.page.route("**/state?*", hold)
-        self.page.evaluate("void load()")
+        self.page.evaluate("void convs.main.load()")
         for _ in range(100):
             if held:
                 break
@@ -195,12 +238,12 @@ class PageCase(unittest.TestCase):
         self.assertTrue(held)
         self.assertEqual(json.loads(held[0][1].text())["working"], "Where is Aimia?")
         self.agent.gate.set()
-        self.page.wait_for_selector("#log .a table")
+        self.page.wait_for_selector(self.main(".log .a table"))
         held[0][0].fulfill(response=held[0][1])
         self.page.wait_for_timeout(400)
-        self.assertIsNone(self.page.query_selector("#writing"))
-        self.assertEqual(self.page.locator("#log .a td").all_inner_texts(), ["Aimia", "2"])
-        self.assertFalse(self.page.is_disabled("#send"))
+        self.assertIsNone(self.page.query_selector(self.main(".writing")))
+        self.assertEqual(self.page.locator(self.main(".log .a td")).all_inner_texts(), ["Aimia", "2"])
+        self.assertFalse(self.page.is_disabled(self.main(".send")))
         self.assertEqual(self.errors, [])
 
     def answers(self):
@@ -208,42 +251,49 @@ class PageCase(unittest.TestCase):
         return {one["question"]: one["answer"] for one in producer.store().questions() if one["status"] == "answered"}
 
     def test_a_tapped_choice_and_typed_words_answer_the_questions_and_the_next_question_shows(self):
-        self.page.click("#choices button:has-text('lane-k')")
-        self.page.wait_for_function("document.getElementById('asked').innerText.includes('What have you played?')")
-        self.page.fill("#words", "Race on the Workshop map")
-        self.page.click("#own button:has-text('Answer')")
-        self.page.wait_for_function("document.getElementById('asked').hidden")
+        self.page.click(self.main(".asked .choices button:has-text('lane-k')"))
+        self.page.wait_for_function("document.querySelector('#main .asked').innerText.includes('What have you played?')")
+        self.page.fill(self.main(".asked .words"), "Race on the Workshop map")
+        self.page.click(self.main(".asked .own button:has-text('Answer')"))
+        self.page.wait_for_function("document.querySelector('#main .asked').hidden")
+        # Each answer is kept in the master chat with the question it answers (#137).
+        self.page.wait_for_function("document.querySelector('#main .log').innerText.includes('Race on the Workshop map')")
         self.assertEqual(self.answers(), {"Which place holds the game?": "lane-k", "What have you played?": "Race on the Workshop map"})
         self.assertIsNone(producer_store.next_question(producer.store()))
         self.assertEqual(self.errors, [])
 
     def test_known_bad_every_open_question_is_reachable_and_counted(self):
         # Known bad: on 2026-12-10 the window showed 1 open question and hid the ones behind it (issue 84).
-        self.assertIn("1 of 2", self.page.inner_text("#asked .card-head"))
-        self.page.click("#next")
-        self.page.wait_for_function("document.getElementById('asked').innerText.includes('What have you played?')")
-        self.assertIn("2 of 2", self.page.inner_text("#asked .card-head"))
-        self.page.click("#previous")
-        self.page.wait_for_function("document.getElementById('asked').innerText.includes('Which place holds the game?')")
-        self.page.click("#next")
-        self.page.fill("#words", "Race on the Workshop map")
-        self.page.click("#own button:has-text('Answer')")
-        self.page.wait_for_function("document.getElementById('asked').innerText.includes('Which place holds the game?') && !document.getElementById('next')")
+        self.assertIn("1 of 2", self.page.inner_text(self.main(".asked .card-head")))
+        self.page.click(self.main(".asked .next"))
+        self.page.wait_for_function("document.querySelector('#main .asked').innerText.includes('What have you played?')")
+        self.assertIn("2 of 2", self.page.inner_text(self.main(".asked .card-head")))
+        self.page.click(self.main(".asked .previous"))
+        self.page.wait_for_function("document.querySelector('#main .asked').innerText.includes('Which place holds the game?')")
+        self.page.click(self.main(".asked .next"))
+        self.page.fill(self.main(".asked .words"), "Race on the Workshop map")
+        self.page.click(self.main(".asked .own button:has-text('Answer')"))
+        self.page.wait_for_function("document.querySelector('#main .asked').innerText.includes('Which place holds the game?') && !document.querySelector('#main .asked .next')")
         self.assertEqual(self.answers(), {"What have you played?": "Race on the Workshop map"})
         self.assertEqual(self.errors, [])
 
-    def test_the_activity_view_shows_each_run_with_its_cost(self):
-        self.page.click("nav button:has-text('Activity')")
-        self.assertTrue(self.page.is_hidden("#talk"))
-        self.assertEqual(self.page.get_attribute("nav button:has-text('Activity')", "aria-current"), "page")
-        self.assertIsNone(self.page.get_attribute("nav button:has-text('Workspace')", "aria-current"))
-        self.page.wait_for_selector("#runs tbody tr")
-        row = self.page.locator("#runs tbody tr", has=self.page.locator("td", has_text="plan")).first.locator("td").all_inner_texts()
+    def test_the_studios_usage_and_cost_shows_each_run_and_the_status_bar_the_days_cost(self):
+        # Usage and cost is a page of the Studio (docs/WINDOW.md, Studio); today's cost is in the status bar in every place.
+        self.place("studio")
+        self.page.click("#main .pv[data-tab='usage']")
+        self.assertIsNone(self.page.query_selector("#main .conv"), "the Studio owns the main area")
+        self.page.wait_for_selector("#main table.grid >> nth=1 >> tbody tr")
+        runs = self.page.locator("#main table.grid").nth(1)
+        row = runs.locator("tbody tr", has=self.page.locator("td", has_text="plan")).first.locator("td").all_inner_texts()
         self.assertEqual((row[1], row[3], row[4], row[5]), ("plan", "4", "1.25", "done"))
-        today = self.page.locator("#days tbody tr").first.locator("td").all_inner_texts()
+        days = self.page.locator("#main table.grid").nth(0)
         # Every run of the day counts toward its spend (issue 46).
-        self.assertEqual(today[1:], ["1", "1.25"])
-        self.assertEqual(self.page.locator("#days tbody tr").count(), 7)
+        self.assertEqual(days.locator("tbody tr").first.locator("td").all_inner_texts()[1:], ["1", "1.25"])
+        self.assertEqual(days.locator("tbody tr").count(), 7)
+        self.assertEqual(self.page.inner_text("#status-cost"), "Today $1.25")
+        # The page picked is kept: the Studio opens on it again after a reload.
+        self.page.reload()
+        self.page.wait_for_selector("#main .pv[data-tab='usage'][aria-selected='true']")
         self.assertEqual(self.errors, [])
 
     def test_known_bad_an_open_page_reloads_itself_once_a_new_version_runs(self):
@@ -257,40 +307,44 @@ class PageCase(unittest.TestCase):
         # A service of another version, as after an install, and the page loads itself again with it.
         producer.RUNNING_VERSION = "9.9.9"
         self.page.wait_for_function("window.loadedBefore === undefined && document.querySelector('meta[name=\"artemis-version\"]').content === '9.9.9'", timeout=10000)
-        self.page.wait_for_selector("#opening h1")
+        self.page.wait_for_selector(self.main(".opening h1"))
+        self.assertEqual(self.page.inner_text("#status-version"), "Artemis 9.9.9")
         self.assertEqual(self.errors, [])
 
     def test_known_bad_escape_stops_the_answer_and_escape_again_takes_back_the_message(self):
         # Issue 136. Known bad: until issue 136 the page handled no Escape, so an answer in flight could not be stopped nor a message taken back.
         self.agent.gate = threading.Event()
         self.addCleanup(self.agent.gate.set)
-        self.page.fill("#q", "Where is Aimia?")
+        writing = "document.querySelector('#main .writing')"
+        self.page.fill(self.main(".box"), "Where is Aimia?")
         self.page.keyboard.press("Enter")
-        self.page.wait_for_function("document.getElementById('writing') && document.getElementById('writing').innerText.includes('step 2')")
+        self.page.wait_for_function(f"{writing} && {writing}.innerText.includes('step 2')")
         self.page.keyboard.press("Escape")
-        self.page.wait_for_function("!document.getElementById('writing') && document.getElementById('send').innerText === 'Send'")
-        self.assertIn("(JP stopped this answer.)", self.page.inner_text("#log"))
+        self.page.wait_for_function(f"!{writing} && document.querySelector('#main .send').innerText === 'Send'")
+        self.assertIn("(JP stopped this answer.)", self.page.inner_text(self.main(".log")))
         self.assertEqual(producer.WORKING, {})
         self.page.keyboard.press("Escape")
-        self.page.wait_for_function("document.getElementById('q').value === 'Where is Aimia?'")
-        self.page.wait_for_function("!document.getElementById('log').innerText.includes('Where is Aimia?')")
+        self.page.wait_for_function("document.querySelector('#main .box').value === 'Where is Aimia?'")
+        self.page.wait_for_function("!document.querySelector('#main .log').innerText.includes('Where is Aimia?')")
         # The next turn tells the agent to disregard the message taken back.
         self.agent.gate.set()
-        self.page.fill("#q", "Where is the Moth?")
+        self.page.fill(self.main(".box"), "Where is the Moth?")
         self.page.keyboard.press("Enter")
-        self.page.wait_for_selector("#log .a table")
+        self.page.wait_for_selector(self.main(".log .a table"))
         self.assertIn("JP took back his message \"Where is Aimia?\"", self.agent.prompts[-1])
         # The control: Escape with words in the box takes nothing back.
-        self.page.fill("#q", "Half typed")
+        self.page.fill(self.main(".box"), "Half typed")
         self.page.keyboard.press("Escape")
         self.page.wait_for_timeout(500)
-        self.assertEqual(self.page.input_value("#q"), "Half typed")
-        self.assertIn("Where is the Moth?", self.page.inner_text("#log"))
+        self.assertEqual(self.page.input_value(self.main(".box")), "Half typed")
+        self.assertIn("Where is the Moth?", self.page.inner_text(self.main(".log")))
         self.assertEqual(self.errors, [])
 
     def test_the_settings_view_keeps_what_jp_sets_and_refuses_what_is_out_of_bounds(self):
-        self.page.click("nav button:has-text('Settings')")
-        self.page.wait_for_function("document.getElementById('effort').options.length > 1")
+        self.place("settings")
+        self.page.wait_for_function("document.getElementById('effort') && document.getElementById('effort').options.length > 1")
+        # Settings is the 1 place with no master chat panel (docs/WINDOW.md).
+        self.assertIn("gone", self.page.get_attribute("#panel", "class"))
         self.assertEqual((self.page.input_value("#model"), self.page.input_value("#effort")), ("", ""))
         self.assertEqual(self.page.eval_on_selector_all("#model option", "options => options.map(o => o.value)"), ["", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
         self.assertEqual(self.page.eval_on_selector_all("#effort option", "options => options.map(o => o.value)"), ["", "low", "medium", "high", "xhigh", "max"])
@@ -311,56 +365,42 @@ class PageCase(unittest.TestCase):
         self.assertEqual(producer.settings()["model"], "a-model-of-its-own")
         self.assertEqual(self.errors, [])
 
-    def test_known_bad_the_catalog_moves_from_project_to_project_in_1_click(self):
-        # Known bad: before issues 4 and 16 the window had no catalog of the projects and no view of 1 project, so JP could not move from one to another.
-        from artemis import projects, supervisor
-        from studio_jobs import jobs
-        repos = ["C:/o/Games/Beam", "C:/o/Studio/StudioPolicy", "C:/o/Games/SlowLight"]
-        issues = {"o/beam": [{"number": 14, "title": "The moth flies", "labels": [{"name": "do"}]}], "o/studiopolicy": [{"number": 7, "title": "A rule", "labels": [{"name": "bug"}]}]}
-        for owner, name, value in ((jobs, "repositories", lambda: repos), (jobs, "routine_repositories", lambda found=None: [repo for repo in found if "SlowLight" not in repo]),
-                                   (jobs, "github_slug", lambda repo: "o/" + repo.rsplit("/", 1)[-1].lower()), (supervisor, "open_issues", issues.get)):
-            self.addCleanup(setattr, owner, name, getattr(owner, name))
-            setattr(owner, name, value)
-        self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
-        jobs.CONFIG["routine"]["parked"] = ["SlowLight"]
-        producer.write_atomic(producer.file("report.md"), "# Morning report\n\n# Beam\n- **Next:** the moth\n\n# StudioPolicy\n- **Merged:** the rule of 7\n")
-        self.page.click("header nav button:has-text('Projects')")
-        self.page.wait_for_selector("#project h1")
-        self.assertEqual(self.page.locator("#catalog button").all_inner_texts(), ["Beam", "StudioPolicy", "SlowLight (parked)"])
-        self.assertEqual(self.page.get_attribute("#catalog button:has-text('Beam')", "aria-current"), "true")
-        beam = self.page.inner_text("#project")
-        for words in ("o/beam", "#14 The moth flies", "Next: the moth", "No session of Artemis runs here"):
+    def test_known_bad_portfolio_and_studio_open_from_the_snapshot_with_no_github_call(self):
+        # JP, 2026-12-10, docs/DECISIONS.md:51. Known bad: until issue 140 the Company view read GitHub for every repository while it opened, 29
+        # seconds on JP's records. Each place opens from the snapshot and the local checkouts, and the test fails on any GitHub call while it opens.
+        self.github.clear()
+        started = time.monotonic()
+        self.place("portfolio")
+        self.page.wait_for_selector("#main .pcard[data-project='Beam']")
+        self.assertLess(time.monotonic() - started, 1.0)
+        beam = self.page.inner_text("#main .pcard[data-project='Beam']")
+        for words in ("Game", "In progress: #15 A crash", "2 issues wait for your decision"):
             self.assertIn(words, beam)
-        self.page.click("#catalog button:has-text('StudioPolicy')")
-        self.page.wait_for_function("document.querySelector('#project h1').innerText === 'StudioPolicy'")
-        policy = self.page.inner_text("#project")
-        for words in ("#7 A rule", "1 labeled `bug`", "the rule of 7"):
-            self.assertIn(words, policy)
-        self.assertNotIn("moth", policy)
-        self.assertIsNone(self.page.get_attribute("#catalog button:has-text('Beam')", "aria-current"))
-        # Each project has its own conversation with Artemis, apart from the studio's (issue 4).
-        producer.save("chat", {"turns": [{"q": "Studio question", "a": "Studio answer"}]})
-        producer.save(producer.chat_key("StudioPolicy"), {"turns": [{"q": "Policy question", "a": "Policy answer"}]})
-        self.page.click("#talk-about")
-        self.page.wait_for_function("document.querySelector('#log').innerText.includes('Policy question')")
-        self.assertIn("StudioPolicy - conversation with Artemis", self.page.inner_text("#pane-sub"))
-        self.assertNotIn("Studio question", self.page.inner_text("#log"))
-        # The Workspace's list holds each project's conversations, and 1 click moves back to the studio's.
-        self.page.click("#tree button.talk:has-text('Studio question')")
-        self.page.wait_for_function("document.querySelector('#log').innerText.includes('Studio question')")
-        self.assertIn("Studio - conversation with Artemis", self.page.inner_text("#pane-sub"))
-        self.page.click("header nav button:has-text('Projects')")
-        self.page.wait_for_selector("#project h1")
-        for width, height in SIZES[:2]:
-            self.page.set_viewport_size({"width": width, "height": height})
-            self.assertEqual(self.violations(), [], width)
+        # The studio's repositories are not in his portfolio (docs/DECISIONS.md:46), and a parked project is under Inactive.
+        self.assertEqual(self.page.locator("#main .pcard[data-project]").evaluate_all("cards => cards.map(c => c.dataset.project)"), ["Beam", "SlowLight"])
+        self.assertIn("GitHub read at", self.page.inner_text("#main .read-at"))
+        # The master chat panel sits collapsed on the right with the count of the questions waiting (docs/DECISIONS.md:49).
+        self.assertIn("slim", self.page.get_attribute("#panel", "class"))
+        self.assertEqual(self.page.inner_text("#panel-count"), "2")
+        started = time.monotonic()
+        self.place("studio")
+        self.page.wait_for_selector("#main tr[data-repo='Artemis']")
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(self.page.locator("#main tr[data-repo]").evaluate_all("rows => rows.map(r => r.dataset.repo)"), ["Artemis"])
+        self.assertIn("1", self.page.inner_text("#main .tile.red"))
+        self.page.click("#main tr[data-repo='Artemis']")
+        self.page.wait_for_selector("#main .facts")
+        self.assertEqual(self.page.locator("#main .crumbs > *").all_inner_texts()[0], "Studio")
+        self.assertIn("v1.3.0", self.page.inner_text("#main .facts"))
+        self.page.keyboard.press("Alt+ArrowLeft")
+        self.page.wait_for_selector("#main tr[data-repo='Artemis']")
+        self.assertEqual(self.github, [], "a place called GitHub while it opened")
         self.assertEqual(self.errors, [])
 
-    def test_the_window_adds_parks_and_removes_a_project_through_studio_operations(self):
-        # Known bad: before issue 16 the window could not add, remove or park a project. Each change goes to projects.request_change, which opens a
-        # pull request into StudioOperations through a session or queues its issue (docs/DECISIONS.md:36); here a stand-in answers for it.
-        from artemis import projects, supervisor
-        from studio_jobs import jobs
+    def test_a_projects_page_shows_its_facts_and_parks_removes_and_adds_through_studio_operations(self):
+        # A project's page inside Portfolio, with a breadcrumb back (docs/WINDOW.md, Portfolio). Each change goes to projects.request_change, which
+        # opens a pull request into StudioOperations through a session or queues its issue (issue 16; docs/DECISIONS.md:36); a stand-in answers here.
+        from artemis import projects
         asked = []
 
         def change(action, name):
@@ -368,137 +408,228 @@ class PageCase(unittest.TestCase):
             if name == "Nothing":
                 raise ValueError("The catalog holds no project named Nothing.")
             return {"action": action, "name": name, "repo": "orrerium-studios/StudioOperations", "issue": 70, "queued": action == "remove", "session": None if action == "remove" else "StudioOperations: #70 A change"}
-        for owner, name, value in ((projects, "request_change", change), (jobs, "repositories", lambda: ["C:/o/Games/Beam"]), (jobs, "routine_repositories", lambda found=None: list(found)),
-                                   (jobs, "github_slug", lambda repo: "o/beam"), (supervisor, "open_issues", lambda slug: [])):
-            self.addCleanup(setattr, owner, name, getattr(owner, name))
-            setattr(owner, name, value)
-        self.addCleanup(jobs.CONFIG["routine"].__setitem__, "parked", jobs.CONFIG["routine"]["parked"])
-        jobs.CONFIG["routine"]["parked"] = []
-        self.page.click("header nav button:has-text('Projects')")
-        self.page.wait_for_selector("#project button.change")
-        self.page.click("#project button.change[data-action=park]")
-        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('#70')")
-        self.assertIn("the session StudioOperations: #70 A change makes its pull request", self.page.inner_text("#change-status"))
-        self.page.click("#project button.change[data-action=remove]")
-        self.page.wait_for_function("document.getElementById('change-status').innerText.includes('Ready queue')")
-        self.page.fill("#add-name", "Nothing")
-        self.page.click("#add-project button")
-        self.page.wait_for_function("document.getElementById('add-status').innerText.includes('no project named')")
-        self.assertEqual(self.page.input_value("#add-name"), "Nothing")
-        self.page.fill("#add-name", "Glass")
-        self.page.click("#add-project button")
-        self.page.wait_for_function("document.getElementById('add-name').value === ''")
+        self.patch(projects, "request_change", change)
+        producer.write_atomic(producer.file("report.md"), "# Morning report\n\n# Beam\n- **Next:** the moth\n")
+        self.github.clear()
+        self.place("portfolio")
+        self.page.click("#main .pcard[data-project='Beam']")
+        self.page.wait_for_selector("#main .facts")
+        self.assertEqual(self.page.locator("#main .crumbs > *").all_inner_texts(), ["Portfolio", "›", "Beam"])
+        facts = self.page.inner_text("#main .facts")
+        for words in ("#15 A crash", "1 issue decided \"do\"", "2 issues are assigned to you", "Fix the crash", "Light the moth (#19)", "v0.4.0"):
+            self.assertIn(words, facts)
+        self.page.click("#main details.steps summary")
+        self.assertIn("Next: the moth", self.page.inner_text("#main .facts"))
+        # Focus puts the project in focus in the list; the window keeps it.
+        self.page.click("#focus-toggle")
+        self.page.wait_for_selector("#focus-toggle[aria-pressed='true']")
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('artemis.layout')).focus"), ["Beam"])
+        self.page.click("#project-more")
+        self.page.click("#menu button:has-text('Park')")
+        self.page.wait_for_function("document.querySelector('#main .page-body').innerText.includes('the session StudioOperations: #70 A change makes its pull request')")
+        self.page.click("#project-more")
+        self.page.click("#menu button:has-text('Remove')")
+        self.page.wait_for_function("document.querySelector('#main .page-body').innerText.includes('Ready queue')")
+        self.page.click("#main .crumb[data-crumb='0']")
+        self.page.click("#add-project")
+        self.page.fill(".dialog .add-name", "Nothing")
+        self.page.click(".dialog button:has-text('Add')")
+        self.page.wait_for_function("document.querySelector('.dialog .add-status').innerText.includes('no project named')")
+        self.assertEqual(self.page.input_value(".dialog .add-name"), "Nothing")
+        self.page.fill(".dialog .add-name", "Glass")
+        self.page.click(".dialog button:has-text('Add')")
+        self.page.wait_for_function("document.querySelector('.dialog .add-status').innerText.includes('#70')")
         self.assertEqual(asked, [("park", "Beam"), ("remove", "Beam"), ("add", "Nothing"), ("add", "Glass")])
+        self.page.keyboard.press("Escape")
         for width, height in SIZES[:2]:
             self.page.set_viewport_size({"width": width, "height": height})
             self.assertEqual(self.violations(), [], width)
+        self.assertEqual(self.github, [], "a page called GitHub while it opened")
+        self.assertEqual(self.errors, [])
+
+    def test_customize_cards_picks_up_to_4_facts_and_the_window_keeps_them(self):
+        # Made to be arranged (docs/WINDOW.md): JP picks which 4 facts a card shows.
+        self.place("portfolio")
+        self.page.click("#portfolio-more")
+        self.page.click("#menu button:has-text('Customize cards')")
+        self.page.uncheck(".dialog input[value='decisions']")
+        self.page.check(".dialog input[value='merged']")
+        self.assertTrue(self.page.is_disabled(".dialog input[value='pulls']"), "a 5th fact cannot be picked")
+        self.page.click(".dialog .done")
+        self.page.wait_for_function("document.querySelector(\"#main .pcard[data-project='Beam']\").innerText.includes('Last merge')")
+        self.page.reload()
+        self.page.wait_for_selector("#main .pcard[data-project='Beam']")
+        self.assertNotIn("wait for your decision", self.page.inner_text("#main .pcard[data-project='Beam']"))
         self.assertEqual(self.errors, [])
 
     def running(self):
-        # A session Artemis runs, with its ledger entry, for the Sessions view.
+        # A session Artemis runs in the studio's Artemis repository, with its ledger entry, for the Conversations list.
         import types
         from artemis import coordinator, sessions
-        for owner, name, value in ((producer, "sdk", lambda: types.SimpleNamespace()), (coordinator, "project_name", lambda slug: "Artemis")):
-            self.addCleanup(setattr, owner, name, getattr(owner, name))
-            setattr(owner, name, value)
+        self.patch(producer, "sdk", lambda: types.SimpleNamespace())
+        self.patch(coordinator, "project_name", lambda slug: "Artemis")
         held = coordinator.read_ledger()
-        held["started"].append({"session_id": "s-3", "repo": "o/r", "issues": [3], "title": "Artemis: #3 A full assistant", "folder": "C:/w", "branch": "group-3", "sdk": True, "state": "running"})
+        held["started"].append({"session_id": "s-3", "repo": "o/artemis", "issues": [3], "title": "Artemis: #3 A full assistant", "folder": "C:/w", "branch": "group-3", "sdk": True, "state": "running"})
         coordinator.write_ledger(held)
         running = sessions.Sessions(client_factory=lambda session: Client())
         self.addCleanup(running.close)
-        self.addCleanup(setattr, sessions, "RUNNING", sessions.RUNNING)
-        sessions.RUNNING = running
+        self.patch(sessions, "RUNNING", running)
         running.open("C:/w", "Artemis: #3 A full assistant", session_id="s-3", prompt="Go.")
         deadline = time.monotonic() + 5
         while running.live["s-3"].state != "idle" and time.monotonic() < deadline:
             time.sleep(0.01)
+        self.page.evaluate("refreshAll()")
+        self.page.wait_for_selector("#list-body button.row[data-session='s-3']")
         return running
 
-    def test_known_bad_a_session_opens_in_the_workspace_keeps_what_jp_types_and_hides_its_rare_actions_in_a_menu(self):
-        # Issues 139 and 140 (the Workspace picture JP approved). Known bad: until issue 139 the sessions were a separate view of cards in 1 long
-        # column, each with standing Stop, Archive and Rename buttons, and each step of any session drew every card again, erasing what JP typed.
+    def test_known_bad_a_session_opens_as_a_conversation_keeps_what_jp_types_and_hides_its_rare_actions_in_a_menu(self):
+        # Issues 139 and 140 (draft 4, docs/DECISIONS.md:50). Known bad: until issue 139 the sessions were a separate view of cards, each with
+        # standing Stop, Archive and Rename buttons, and each step of any session drew every card again, erasing what JP typed.
         running = self.running()
-        self.assertIsNone(self.page.query_selector("nav button:has-text('Sessions')"), "the Sessions view is gone into the Workspace")
-        self.page.wait_for_selector("#tree button.group:has-text('o/r')")
-        group = "#tree button.group:has-text('o/r')"
-        if self.page.get_attribute(group, "data-fold") is not None and not self.page.is_visible("#tree button.session"):
-            self.page.click(group)
-        self.page.click("#tree button.session:has-text('#3 A full assistant')")
-        self.page.wait_for_function("document.getElementById('rename-start').innerText === 'Artemis: #3 A full assistant'")
-        self.assertIn("branch group-3", self.page.inner_text("#pane-sub"))
-        self.assertIn("Go.", self.page.inner_text("#log"))
-        # No standing Stop, Archive or Rename: Send is the only button by the message box, and the rest are in the ... menu.
-        self.assertEqual(self.page.locator("#form button").all_inner_texts(), ["Send"])
-        self.assertIsNone(self.page.query_selector("#talk button:has-text('Archive')"))
-        # What JP types stays while the session takes steps and the list and the pane are drawn again.
-        self.page.fill("#q", "Half a message")
+        row = "#list-body button.row[data-session='s-3']"
+        # The row: a state mark, the issue and title without the project's name, the repository it is in, and never a question (docs/DECISIONS.md:40).
+        self.assertIn("#3 A full assistant", self.page.inner_text(row))
+        self.assertIn("Artemis", self.page.inner_text(row + " .sub"))
+        self.page.click(row)
+        self.page.wait_for_function("document.querySelector('#main .conv .rename-start').innerText === '#3 A full assistant'")
+        self.assertEqual(self.page.get_attribute(row, "aria-current"), "true")
+        self.assertEqual(self.page.locator(self.main(".chips .chip")).all_inner_texts()[0], "Artemis")
+        self.assertIn("Go.", self.page.inner_text(self.main(".log")))
+        # A session and the master chat are 1 kind of conversation (docs/DECISIONS.md:48): no What changed card, and Send is the only button by the box.
+        self.assertTrue(self.page.is_hidden(self.main(".opening-card")))
+        self.assertEqual(self.page.locator(self.main(".composer button")).all_inner_texts(), ["Send"])
+        self.assertIsNone(self.page.query_selector("#main button:has-text('Archive')"))
+        # What JP types stays while the session takes steps and the list and the conversation are drawn again.
+        self.page.fill(self.main(".box"), "Half a message")
         running.live["s-3"].step("text", "A new step")
-        self.page.evaluate("loadTree(); load()")
-        self.page.wait_for_function("document.getElementById('log').innerText.includes('A new step')")
-        self.assertEqual(self.page.input_value("#q"), "Half a message")
+        self.page.evaluate("listSeen = ''; refreshAll()")
+        self.page.wait_for_function("document.querySelector('#main .conv .log').innerText.includes('A new step')")
+        self.assertEqual(self.page.input_value(self.main(".box")), "Half a message")
+        # What the session last said is its row's second line.
+        self.page.wait_for_function(f"document.querySelector(\"{row} .sub\").innerText.includes('A new step')")
         # Rename in place: a title C129 does not set is refused with its reason, and one it sets is taken.
-        self.page.click("#rename-start")
-        self.page.fill("#rename-to", "A title of my own")
-        self.page.click("#rename button:has-text('Rename')")
-        self.page.wait_for_function("document.getElementById('rename-status').innerText.includes('C129')")
+        self.page.click(self.main(".rename-start"))
+        self.page.fill(self.main(".rename-to"), "A title of my own")
+        self.page.click(self.main(".rename button:has-text('Rename')"))
+        self.page.wait_for_function("document.querySelector('#main .conv .rename-status').innerText.includes('C129')")
         self.assertEqual(running.live["s-3"].name, "Artemis: #3 A full assistant")
-        self.page.fill("#rename-to", "Artemis: #3 Manage sessions")
-        self.page.click("#rename button:has-text('Rename')")
-        self.page.wait_for_function("document.getElementById('rename-start').innerText === 'Artemis: #3 Manage sessions'")
-        self.page.wait_for_selector("#tree button.session:has-text('#3 Manage sessions')")
+        self.page.fill(self.main(".rename-to"), "Artemis: #3 Manage sessions")
+        self.page.click(self.main(".rename button:has-text('Rename')"))
+        self.page.wait_for_function("document.querySelector('#main .conv .rename-start').innerText === '#3 Manage sessions'")
+        self.page.wait_for_selector("#list-body button.row:has-text('#3 Manage sessions')")
         for width, height in SIZES[:2]:
             self.page.set_viewport_size({"width": width, "height": height})
             self.assertEqual(self.violations(), [], width)
         self.page.set_viewport_size({"width": 1100, "height": 860})
         # Archive is in the ... menu, as on a right-click of the session in the list.
-        self.page.click("#tree button.session:has-text('#3 Manage sessions')", button="right")
+        self.page.click(row, button="right")
         self.page.wait_for_selector("#menu button:has-text('Archive')")
         self.page.keyboard.press("Escape")
         self.assertTrue(self.page.is_hidden("#menu"))
-        self.page.click("#menu-button")
+        self.page.click(self.main(".head-actions [data-act='more']"))
         self.page.click("#menu button:has-text('Archive')")
-        self.page.wait_for_function("document.querySelector('#tree').innerText.includes('Done (1)')")
+        self.page.wait_for_function("document.querySelector(\"#list-body [data-fold='*studio/done']\") !== null")
+        # The list shows it finished once its state is archived; the stop that follows ends a moment later.
+        deadline = time.monotonic() + 10
+        while running.live["s-3"].held_as != "archived" and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertEqual(running.live["s-3"].held_as, "archived")
-        self.assertEqual(self.page.input_value("#q"), "Half a message")
+        self.assertEqual(self.page.input_value(self.main(".box")), "Half a message")
         self.assertEqual(self.errors, [])
 
-    def test_each_project_folds_on_its_own_and_the_window_remembers_it(self):
+    def test_a_sessions_question_is_answered_from_the_master_chat_panel_and_clears_in_the_session(self):
+        # JP, 2026-12-10, docs/DECISIONS.md:49: the master chat panel docks on the right of every place, so he answers from the master chat rather
+        # than going to each session, and he can still answer in the session. A session shows its own question alone (docs/WINDOW.md).
+        self.running()
+        producer.ask_jp("s-3", "Artemis: #3 A full assistant", "Which side holds the list?", ["left", "right"], wait=False)
+        self.page.click("#list-body button.row[data-session='s-3']")
+        self.page.wait_for_function("document.querySelector('#main .conv .asked') && document.querySelector('#main .conv .asked').innerText.includes('Which side holds the list?')")
+        self.assertIn("This session asks you", self.page.inner_text(self.main(".asked")))
+        self.assertIsNone(self.page.query_selector(self.main(".asked .next")), "a session shows only its own question")
+        self.assertIn("slim", self.page.get_attribute("#panel", "class"))
+        self.page.click("#panel-tab")
+        self.page.wait_for_selector("#panel-body .conv .asked:not([hidden])")
+        self.assertIn("open", self.page.get_attribute("#panel", "class"))
+        for _ in range(3):
+            if "Which side holds the list?" in self.page.inner_text("#panel-body .asked"):
+                break
+            self.page.click("#panel-body .asked .next")
+        self.assertIn("Artemis #3 asks", self.page.inner_text("#panel-body .asked"))
+        self.page.click("#panel-body .asked .choices button:has-text('right')")
+        self.page.wait_for_function("document.querySelector('#main .conv .asked').hidden")
+        self.assertEqual(self.answers().get("Which side holds the list?"), "right")
+        # The panel stays open from place to place, and Ctrl+Alt+B collapses it; the window keeps both.
+        self.place("portfolio")
+        self.assertIn("open", self.page.get_attribute("#panel", "class"))
+        self.page.keyboard.press("Control+Alt+b")
+        self.assertIn("slim", self.page.get_attribute("#panel", "class"))
+        self.assertFalse(self.page.evaluate("JSON.parse(localStorage.getItem('artemis.layout')).panelOpen"))
+        self.assertEqual(self.errors, [])
+
+    def test_each_group_folds_on_its_own_the_window_remembers_it_and_the_filter_finds_a_session(self):
         # JP, 2026-12-10, on the Workspace: "The tabs on the left should be collapsable and expandable, so that i can focus on one or more projects at a time."
         self.running()
-        self.page.wait_for_selector("#tree button.group:has-text('o/r')")
-        group = "#tree button.group:has-text('o/r')"
-        opened = lambda: self.page.get_attribute(group + " >> xpath=..", "aria-expanded")
-        first = opened()
-        self.page.click(group)
-        self.page.wait_for_function(f"document.querySelector(\"#tree [data-fold='o/r']\").parentElement.getAttribute('aria-expanded') !== '{first}'")
-        changed = opened()
-        self.assertNotEqual(first, changed)
+        head = "#list-body [data-fold='*studio']"
+        self.assertEqual(self.page.get_attribute(head, "aria-expanded"), "true")
+        self.page.click(head)
+        self.page.wait_for_selector(head + "[aria-expanded='false']")
+        self.assertIsNone(self.page.query_selector("#list-body button.row[data-session='s-3']"))
         self.page.reload()
-        self.page.wait_for_selector(group)
-        self.assertEqual(opened(), changed, "the fold is remembered across a reload")
-        self.page.click("#fold-all")
-        self.assertEqual(self.page.get_attribute("#tree [data-fold='']" + " >> xpath=..", "aria-expanded"), "false")
-        self.page.click("#unfold-all")
-        self.assertEqual(opened(), "true")
-        # Find filters the list as JP types, and unfolds what it finds.
-        self.page.click("#fold-all")
+        self.page.wait_for_selector(head)
+        self.assertEqual(self.page.get_attribute(head, "aria-expanded"), "false", "the fold is remembered across a reload")
+        # The filter finds a session as JP types, and unfolds what it finds.
         self.page.fill("#find", "full assistant")
-        self.page.wait_for_selector("#tree button.session:has-text('#3 A full assistant')")
-        self.assertTrue(self.page.is_visible("#tree button.session:has-text('#3 A full assistant')"))
+        self.page.wait_for_selector("#list-body button.row[data-session='s-3']")
+        self.assertIsNone(self.page.query_selector("#list-body [data-fold='*inactive']:has-text('SlowLight')"))
+        self.page.fill("#find", "")
+        self.page.wait_for_selector(head + "[aria-expanded='false']")
+        # Inactive holds every project not in focus, parked ones named so.
+        self.page.click("#list-body [data-fold='*inactive']")
+        self.page.wait_for_selector("#list-body [data-fold='SlowLight']")
+        self.assertIn("SlowLight (parked)", self.page.inner_text("#list-body [data-fold='SlowLight']"))
         self.assertEqual(self.errors, [])
 
-    def test_every_view_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):
-        self.agent.gate = None
-        self.page.fill("#q", "Where is Aimia?")
+    def test_a_second_conversation_opens_beside_the_first_and_the_window_keeps_the_split(self):
+        # Made to be arranged (docs/WINDOW.md): Ctrl+click opens a conversation beside the one open (VS Code, Open to the Side); Ctrl+W closes a side.
+        self.running()
+        self.page.click("#list-body button.row[data-session='s-3']", modifiers=["Control"])
+        self.page.wait_for_function("[...document.querySelectorAll('#main .conv .rename-start')].map(t => t.innerText).join('|') === 'Master chat|#3 A full assistant'")
+        self.page.reload()
+        self.page.wait_for_function("document.querySelectorAll('#main .conv').length === 2")
+        self.page.click("#main .group:nth-child(2) .conv .box")
+        self.page.keyboard.press("Control+w")
+        self.page.wait_for_function("[...document.querySelectorAll('#main .conv .rename-start')].map(t => t.innerText).join('|') === 'Master chat'")
+        # Ctrl+B hides the list and shows it again; the command palette reaches a place by typing.
+        self.page.keyboard.press("Control+b")
+        self.assertIn("list-hidden", self.page.get_attribute("#workbench", "class"))
+        self.page.keyboard.press("Control+b")
+        self.page.keyboard.press("Control+k")
+        self.page.fill("#palette-input", "Studio")
         self.page.keyboard.press("Enter")
-        self.page.wait_for_selector("#log .a table")
-        for name in ("Workspace", "Company", "Report", "Activity", "Settings"):
-            self.page.click(f"nav button:has-text('{name}')")
-            self.page.wait_for_timeout(300)
-            for width, height in SIZES[:2]:
-                self.page.set_viewport_size({"width": width, "height": height})
-                self.assertEqual(self.violations(), [], (name, width))
-        self.page.evaluate("document.querySelector('main section:not([hidden]) .scroll').insertAdjacentHTML('afterbegin', '<img src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" width=\"1\" height=\"1\">')")
+        self.page.wait_for_selector(".place[data-place='studio'][aria-current='true']")
+        self.assertTrue(self.page.is_hidden("#palette"))
+        self.assertEqual(self.errors, [])
+
+    def test_every_place_passes_the_accessibility_rules_and_the_measure_catches_a_planted_fault(self):
+        self.agent.gate = None
+        self.page.fill(self.main(".box"), "Where is Aimia?")
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_selector(self.main(".log .a table"))
+        # Each place in the dark and the light scheme, as the window follows Windows' choice (docs/WINDOW.md, Look).
+        for scheme in ("dark", "light"):
+            self.page.emulate_media(color_scheme=scheme)
+            for name in ("conversations", "portfolio", "studio", "report", "settings"):
+                self.place(name)
+                self.page.wait_for_timeout(400)
+                for width, height in SIZES[:2]:
+                    self.page.set_viewport_size({"width": width, "height": height})
+                    self.assertEqual(self.violations(), [], (scheme, name, width))
+                self.page.set_viewport_size({"width": 1100, "height": 860})
+        self.place("portfolio")
+        self.page.click("#panel-tab")
+        self.page.wait_for_selector("#panel-body .conv")
+        self.assertEqual(self.violations(), [], "the master chat panel open")
+        self.page.evaluate("document.querySelector('#main .scroll').insertAdjacentHTML('afterbegin', '<img src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" width=\"1\" height=\"1\">')")
         self.assertIn("image-alt", [rule for rule, _ in self.violations()])
 
 

@@ -359,10 +359,51 @@ def summary(text):
 
 
 def make(**given):
-    # Builds the report, writes it to report.md in the data folder and returns it.
+    # Builds the report, writes it to report.md in the data folder, keeps it as its day's report, and returns it.
     text = build(**given)
     producer.write_atomic(path(), text)
+    keep_day(text, given.get("moment"))
     return text
+
+
+def days_folder():
+    return producer.file(SPEC["days_folder"])
+
+
+def keep_day(text, moment=None):
+    # Keeps the report as the report of its day, the day's last build, and drops the days past the number kept, so the Report place lists the days
+    # newest first (docs/WINDOW.md, Report).
+    folder, day = days_folder(), (moment or producer.now()).date().isoformat()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        producer.write_atomic(os.path.join(folder, f"{day}.md"), text)
+        dropped = days()[SPEC["days_kept"]:]
+        for old in dropped:
+            os.remove(os.path.join(folder, f"{old}.md"))
+    except OSError as error:
+        producer.journal([{"at": producer.stamp(), "kind": "report_keep_failed", "day": day, "error": str(error)}])
+        raise
+    producer.journal([{"at": producer.stamp(), "kind": "report kept", "day": day, "dropped": dropped}])
+
+
+def days():
+    # The days with a report kept, newest first, as ISO dates.
+    try:
+        names = os.listdir(days_folder())
+    except OSError:
+        return []
+    return sorted((name[:-3] for name in names if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.md", name)), reverse=True)
+
+
+def of_day(day):
+    # The report kept for 1 day, or the newest report when the day has none kept; "" when none is written.
+    if day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        try:
+            with open(os.path.join(days_folder(), f"{day}.md"), encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            pass
+    return latest()
 
 
 def refresh(moment=None, **given):

@@ -249,8 +249,9 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(len(producer.talks("")["tabs"]), 1)
         self.assertNotEqual([turn["q"] for turn in producer.conversation()["turns"]], ["First question?"])
 
-    def test_known_bad_events_in_a_project_appear_in_its_conversation_and_the_studios(self):
-        # Issue 130. Known bad: until issue 130 nothing but JP's own turns wrote into a conversation.
+    def test_known_bad_events_in_a_project_appear_in_the_master_chat_alone(self):
+        # Issue 130. Known bad: until issue 130 nothing but JP's own turns wrote into a conversation. Issue 140: an event goes to the master chat alone
+        # (docs/WINDOW.md, Conversations), named by its project, and no project conversation repeats it.
         from artemis import coordinator, feed
         names = {"o/beam": "Beam"}
         held = {"started": [{"session_id": "s-1", "repo": "o/beam", "title": "Beam: #4 Place", "issues": [4]}]}
@@ -269,16 +270,16 @@ class ProducerCase(unittest.TestCase):
         merges["o/beam"] = [{"number": 10, "title": "Light the moth", "mergedAt": "2026-12-10T11:00:00Z"}] + merges["o/beam"]
         later = moment + datetime.timedelta(minutes=feed.SPEC["merged_minutes"] + 1)
         self.assertEqual(feed.post(later, names, merges.get), 3)
-        beam = [turn["event"] for turn in producer.conversation("Beam")["turns"]]
-        self.assertEqual(beam, ["Artemis started the session \"Beam: #4 Place\" for #4.", "The session \"Beam: #4 Place\" asked you: Which lane?", "Pull request #10 \"Light the moth\" merged into working."])
+        beam = ["Artemis started the session \"Beam: #4 Place\" for #4.", "The session \"Beam: #4 Place\" asked you: Which lane?", "Pull request #10 \"Light the moth\" merged into working."]
         self.assertEqual([turn["event"] for turn in producer.conversation()["turns"]], ["Beam: " + line for line in beam])
+        self.assertEqual(producer.conversation("Beam")["turns"], [], "a project conversation repeats no event")
         self.assertEqual(feed.post(later, names, merges.get), 0, "an event is added once")
         # The next answer in the conversation is told what happened since the last one.
         runner = Runner("Seen.")
-        producer.chat("What changed?", runner, project="Beam")
+        producer.chat("What changed?", runner)
         self.assertIn("Pull request #10 \"Light the moth\" merged", runner.prompts[0])
         # The control: the page shows each event as an event, not as JP's words.
-        self.assertEqual(producer.view("Beam")["turns"][0]["event"], "Artemis started the session &quot;Beam: #4 Place&quot; for #4.")
+        self.assertEqual(producer.view()["turns"][0]["event"], "Beam: Artemis started the session &quot;Beam: #4 Place&quot; for #4.")
 
     def test_chat_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
         # Issue 36: a server that answers with request data unread makes Windows reset the connection, so a route must read the body before its 409; since issue 129 /new opens a tab at any time, so /chat, which still refuses a second turn, is the route tried. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
@@ -320,7 +321,7 @@ class ProducerCase(unittest.TestCase):
         own = f"127.0.0.1:{port}"
         tried = 0
         for route in producer.site(port=port).routes:
-            path = route.path.replace("{name}", "app.css")
+            path = route.path.replace("{name}", "workbench.css")
             self.assertNotIn("{", path, f"{route.path} has a path parameter this test does not fill")
             for method in sorted(route.methods - {"HEAD"}):
                 for headers in ({"Host": "evil.example"}, {"Host": f"evil.example:{port}"}, {"Host": "127.0.0.1"}, {"Host": own, "Origin": "http://evil.example"}, {"Host": own, "Origin": "null"}, {"Host": "evil.example", "Origin": "http://evil.example"}, {"Host": own, "Origin": f"http://localhost:{port}"}):
@@ -331,7 +332,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 32)
+        self.assertEqual(tried, 7 * 35)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
@@ -623,6 +624,18 @@ class ProducerCase(unittest.TestCase):
         producer.store().put(f"waiting.{heard}", producer.stamp(moment + datetime.timedelta(seconds=200)))
         wake = producer.store().ask({"fact_key": "beam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": [], "score": 1}, producer.stamp(moment))
         later = moment + datetime.timedelta(seconds=producer.CONFIG["question_wait_seconds"] + 100)
+        # Known bad (issue 140): a process that runs no sessions, as a branch's page served on JP's records, took every session's question for 1
+        # nothing waits on and withdrew it; only the process that runs the sessions sweeps.
+        from artemis import sessions
+        self.assertIsNone(sessions.RUNNING)
+        self.assertEqual(producer.sweep_questions(later), [], "a page that runs no sessions withdraws nothing")
+        self.assertEqual(sorted(one["id"] for one in producer.store().questions("open")), sorted([quiet, heard, wake]))
+
+        class Running:
+            def view(self):
+                return []
+        sessions.RUNNING = Running()
+        self.addCleanup(setattr, sessions, "RUNNING", None)
         self.assertEqual(producer.sweep_questions(later), [quiet])
         self.assertEqual(producer_store.asked(producer.store(), quiet)["status"], "withdrawn")
         self.assertEqual([entry["id"] for entry in producer.journal_tail(10) if entry["kind"] == "question withdrawn"], [quiet])
@@ -840,13 +853,15 @@ class ProducerCase(unittest.TestCase):
     def test_the_page_is_served_from_its_own_files_and_no_other_file_of_the_folder(self):
         base, _ = self.served(Runner())
         shown = urllib.request.urlopen(base + "/", timeout=10).read().decode("utf-8")
-        self.assertIn('<script src="/ui/app.js"></script>', shown)
+        for name in ("icons.js", "workbench.js"):
+            self.assertIn(f'<script src="/ui/{name}"></script>', shown)
         self.assertNotIn("{name}", shown)
-        style = urllib.request.urlopen(base + "/ui/app.css", timeout=10)
+        style = urllib.request.urlopen(base + "/ui/workbench.css", timeout=10)
         self.assertEqual(style.headers["Content-Type"], "text/css; charset=utf-8")
-        script = urllib.request.urlopen(base + "/ui/app.js", timeout=10)
+        script = urllib.request.urlopen(base + "/ui/workbench.js", timeout=10)
         self.assertIn("EventSource", script.read().decode("utf-8"))
-        for name in ("index.html", "..%2Fartemis.json"):
+        # The old window's files are gone from the folder and from what it serves (issue 140).
+        for name in ("index.html", "..%2Fartemis.json", "app.js", "app.css"):
             with self.assertRaises(urllib.error.HTTPError) as missing:
                 urllib.request.urlopen(base + "/ui/" + name, timeout=10)
             self.assertEqual(missing.exception.code, 404)

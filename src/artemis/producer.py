@@ -527,11 +527,19 @@ def add_to_conversation(project, item, tab=None, session=None):
     return change_talks(project, change)
 
 
+def master_tab():
+    # The master chat, Artemis's conversation about the whole studio: the studio's first conversation, fixed first in the list and never dropped
+    # (JP, 2026-12-10, docs/DECISIONS.md:49, "its locked there"; docs/WINDOW.md, Conversations).
+    return talks("")["tabs"][0]["id"]
+
+
 def new_conversation(project=""):
-    # Opens a new tab for the project and leaves every earlier one as it is (issue 129); the oldest tabs past the number kept are dropped. Returns its id.
+    # Opens a new tab for the project and leaves every earlier one as it is (issue 129); the oldest tabs past the number kept are dropped, but never
+    # the master chat, the studio's first. Returns its id.
     def change(held):
         number = max((one["id"] for one in held["tabs"]), default=0) + 1
-        held["tabs"] = (held["tabs"] + [{"id": number, "at": stamp(), "session": None, "turns": []}])[-CONFIG["chat_tabs"]:]
+        tabs = held["tabs"] + [{"id": number, "at": stamp(), "session": None, "turns": []}]
+        held["tabs"] = ([tabs[0]] + tabs[1:][-(CONFIG["chat_tabs"] - 1):]) if not project else tabs[-CONFIG["chat_tabs"]:]
         held["open"] = number
         return number
     return change_talks(project, change)
@@ -589,14 +597,18 @@ def view(project="", tab=None):
     sweep_questions()
     asked = producer_store.next_question(store())
     listed = producer_store.in_front(store())
-    held = talks(project)
-    shown = conversation(project, tab) or conversation(project)
-    # The answer in flight is read once, as Escape may clear it while this view is built (issue 136).
-    flight = dict(WORKING)
+    # The conversation and the answer in flight are read together under the chat's lock, as Escape keeps the stopped turn and clears the answer in
+    # flight under it (issue 136): no view finds neither.
+    with LOCK:
+        held = talks(project)
+        shown = conversation(project, tab) or conversation(project)
+        flight = dict(WORKING)
     here = bool(flight) and flight.get("project", "") == project and flight.get("tab") == shown["id"]
     return {
         "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"], "thread": one["thread"], "replied": one["answer"] if one["status"] == producer_store.REPLIED else None} for one in listed],
         "meta": f"Today: {runs} runs, {cost} US dollars.",
+        "cost": cost_today(),
+        "master": master_tab(),
         "opening": to_html(report.summary(report.latest())),
         "question": {"id": asked["id"], "question": asked["question"], "choices": asked["choices"], "why": asked["why"], "decisions": asked["decisions"], "waiting": len(store().questions("open"))} if asked else None,
         "tabs": [{"id": one["id"], "title": tab_title(one)} for one in held["tabs"]],
@@ -609,10 +621,38 @@ def view(project="", tab=None):
     }
 
 
+
+# Today's cost of the sessions' turns, as last read from the journal, with when; read again after SESSION_COST_SECONDS, as the journal is long.
+SESSION_COST = {}
+SESSION_COST_SECONDS = 60
+
+
+
+def cost_today():
+    # Today's whole cost, Artemis's own runs and the sessions' turns, for the status bar of every place (docs/WINDOW.md, Status bar).
+    return round(spend_today()[1] + session_cost_today(), 2)
+
+
+def session_cost_today():
+    # The US dollars the sessions' turns cost today, as the SDK counts them, for the status bar's cost (docs/WINDOW.md, Status bar).
+    import time
+    held = SESSION_COST.get("held")
+    if held and time.monotonic() - held[0] < SESSION_COST_SECONDS:
+        return held[1]
+    from artemis import company
+    found = company.usage_today(now())["session_usd"]
+    SESSION_COST["held"] = (time.monotonic(), found)
+    return found
+
+
 def sweep_questions(moment=None):
     # Withdraws each open question of a working session that nothing waits on any more, and journals each (issue 84).
+    # Only the process that runs the sessions knows which are live: a page served by a process that runs none, as a branch's page or a test's,
+    # withdraws nothing, or it would take every session's question for 1 nothing waits on (issue 140).
     from artemis import sessions
-    live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")] if sessions.RUNNING else []
+    if not sessions.RUNNING:
+        return []
+    live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")]
     gone = producer_store.stale(store(), live, CONFIG["question_wait_seconds"], moment or now())
     for one in gone:
         if producer_store.withdraw(store(), one, "nothing waits on it any more", stamp()):
@@ -629,7 +669,7 @@ def session_marks():
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
     # It carries the version of the service, so a page loaded from an earlier version reloads itself once a new one installs (issue 131).
-    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": load(CHATS_CHANGED, 0), "questions": len(store().questions("open")), "sessions": session_marks(), "version": RUNNING_VERSION}
+    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": load(CHATS_CHANGED, 0), "questions": len(store().questions("open")), "sessions": session_marks(), "version": RUNNING_VERSION, "places": load("places read at", None), "cost": cost_today()}
 
 
 def version():
@@ -759,15 +799,16 @@ def start_chat(question, runner=None, project="", tab=None):
 
 def stop_chat():
     # JP's Escape while an answer is being written (issue 136): the run is stopped, the turn is kept with what was written of it, marked stopped, and
-    # the window is free at once. False when no answer is in flight.
+    # the window is free at once. False when no answer is in flight. The turn is kept before the window is freed, so no read of the state between
+    # the 2 finds the conversation with neither the answer in flight nor the stopped turn.
     with LOCK:
         if not WORKING:
             return False
         held = dict(WORKING)
         held["stop"].set()
+        written = (held.get("text") or "").strip()
+        add_to_conversation(held["project"], {"q": held["question"], "a": (written + "\n\n" if written else "") + "(JP stopped this answer.)", "stopped": True}, held["tab"])
         WORKING.clear()
-    written = (held.get("text") or "").strip()
-    add_to_conversation(held["project"], {"q": held["question"], "a": (written + "\n\n" if written else "") + "(JP stopped this answer.)", "stopped": True}, held["tab"])
     journal([{"at": stamp(), "kind": "chat stopped", "project": held["project"], "question": held["question"]}])
     return True
 
@@ -966,10 +1007,28 @@ def site(runner=None, port=None):
         return JSONResponse(await run_in_threadpool(view, request.query_params.get("project", ""), request.query_params.get("tab") or None), headers=fresh)
 
     async def report_page(request):
-        # The newest morning report, whole, for the Report view (issue 127).
+        # 1 day's morning report, whole, for the Report place, the newest when no day is named, with the days kept (issue 127; docs/WINDOW.md, Report).
         from artemis import report
-        text = await run_in_threadpool(report.latest)
-        return JSONResponse({"html": to_html(text or "The morning report is not written yet: the service writes it after its first pass.")}, headers=fresh)
+        day = request.query_params.get("day") or ""
+        text = await run_in_threadpool(report.of_day, day)
+        days = await run_in_threadpool(report.days)
+        return JSONResponse({"html": to_html(text or "The morning report is not written yet: the service writes it after its first pass."), "day": day if day in days else (days[0] if days else ""), "days": days}, headers=fresh)
+
+    async def portfolio_page(request):
+        # The Portfolio dashboard: JP's games, apps and tools as cards (docs/WINDOW.md, Portfolio).
+        from artemis import places
+        return JSONResponse(await run_in_threadpool(places.portfolio), headers=fresh)
+
+    async def studio_page(request):
+        # The Studio's Overview: the studio's own repositories, apart from JP's portfolio (docs/WINDOW.md, Studio).
+        from artemis import places
+        return JSONResponse(await run_in_threadpool(places.studio), headers=fresh)
+
+    async def place_project(request):
+        # 1 project's page, in Portfolio or Studio (docs/WINDOW.md, Portfolio).
+        from artemis import places
+        found = await run_in_threadpool(places.page, request.query_params.get("name") or "")
+        return JSONResponse(found, headers=fresh) if found else PlainTextResponse("The catalog holds no project by that name.", 404)
 
     async def company_page(request):
         # The studio overview of the Company view (JP, 2026-12-10, docs/DECISIONS.md, "Studio overview (Recommended)"; issue 128).
@@ -1105,9 +1164,9 @@ def site(runner=None, port=None):
         return JSONResponse(found, headers=fresh) if found else PlainTextResponse("Artemis runs no session by that id.", 404)
 
     async def asset(request):
-        # The page's own 2 files, and no other file of the folder.
+        # The page's own 3 files, and no other file of the folder.
         name = request.path_params["name"]
-        if name not in ("app.css", "app.js"):
+        if name not in ("workbench.css", "workbench.js", "icons.js"):
             return PlainTextResponse("Not found", 404)
         with open(os.path.join(UI, name), encoding="utf-8") as f:
             return PlainTextResponse(f.read(), media_type="text/css; charset=utf-8" if name.endswith(".css") else "text/javascript; charset=utf-8", headers=fresh)
@@ -1175,7 +1234,7 @@ def site(runner=None, port=None):
 
     return Starlette(routes=[
         Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/interrupt", session_interrupt, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
-        Route("/workspace", workspace_list), Route("/workspace/session", workspace_session), Route("/report", report_page), Route("/company", company_page), Route("/tab", tab_open, methods=["POST"]), Route("/tab/rename", tab_open, methods=["POST"]), Route("/stop", stop, methods=["POST"]), Route("/takeback", take, methods=["POST"]),
+        Route("/workspace", workspace_list), Route("/workspace/session", workspace_session), Route("/report", report_page), Route("/company", company_page), Route("/portfolio", portfolio_page), Route("/studio", studio_page), Route("/place/project", place_project), Route("/tab", tab_open, methods=["POST"]), Route("/tab/rename", tab_open, methods=["POST"]), Route("/stop", stop, methods=["POST"]), Route("/takeback", take, methods=["POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -1224,6 +1283,11 @@ def service(runner=None, rounds=None, pause=None):
     from artemis import coordinator, sessions
     before, coordinator.OPENER = coordinator.OPENER, sessions.running().open
     print(f"Associate producer service: page at http://127.0.0.1:{server.server_address[1]}/", flush=True)
+    # What the Portfolio and Studio places read from this PC is read once in the background now, so the first place JP opens does not wait on it
+    # (docs/DECISIONS.md:51).
+    from artemis import places
+    warming = threading.Thread(target=places.warm, daemon=True)
+    warming.start()
     done, looked = 0, None
     try:
         while rounds is None or done < rounds:
@@ -1238,6 +1302,14 @@ def service(runner=None, rounds=None, pause=None):
                 feed.post()
             except Exception as error:
                 journal([{"at": stamp(), "kind": "feed_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+            # The snapshot of what GitHub alone holds for the Portfolio and Studio places is read again once it is older than its refresh time, so
+            # no view waits on GitHub (JP, 2026-12-10, docs/DECISIONS.md:51; RFC 5861).
+            try:
+                from artemis import places
+                if places.stale(places.snapshot()):
+                    places.refresh()
+            except Exception as error:  # A failed read of GitHub is journaled and the service goes on.
+                journal([{"at": stamp(), "kind": "places_refresh_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
             if looked != last and sessions.RUNNING:
                 # After each look over the repositories, the sessions whose issues are all closed are archived (issue 69).
                 try:
@@ -1248,6 +1320,7 @@ def service(runner=None, rounds=None, pause=None):
             time.sleep(CONFIG["poll_seconds"] if pause is None else pause)
     finally:
         coordinator.OPENER = before
+        warming.join(places.SPEC["warm_seconds"])
         if sessions.RUNNING:
             sessions.RUNNING.close()
             sessions.RUNNING = None

@@ -67,9 +67,16 @@ class WorkspaceCase(Case):
         with open(os.path.join(producer.file("sessions"), "s-2.jsonl"), "w", encoding="utf-8") as f:
             for kind, text in (("started", "Go."), ("text", "I read the bake."), ("tool", "Read: src/bake.py"), ("message", "Why twice?"), ("text", "2 passes call it.")):
                 f.write(json.dumps({"at": producer.stamp(), "kind": kind, "text": text}) + "\n")
-        pane = workspace.session("s-2", reader=lambda *words: [{"number": 30, "isDraft": False, "state": "MERGED", "url": "https://github.com/o/beam/pull/30"}])
+        # No pane waits on GitHub (docs/DECISIONS.md:51): the pull request is read in the background, and the pane says it is not read yet.
+        workspace.PULLS.clear()
+        reader = lambda *words: [{"number": 30, "isDraft": False, "state": "MERGED", "url": "https://github.com/o/beam/pull/30"}]
+        later = []
+        pane = workspace.session("s-2", reader=reader, starter=later.append)
         self.assertEqual((pane["title"], pane["project"], pane["branch"], pane["mark"], pane["live"]), ("Beam: #12 Old work", "Beam", "group-12", "done", False))
-        self.assertEqual(pane["pull"]["number"], 30)
+        self.assertEqual((pane["pull"], pane["pull_read"], len(later)), (None, False, 1))
+        later[0]()
+        pane = workspace.session("s-2", reader=reader, starter=later.append)
+        self.assertEqual((pane["pull"]["number"], pane["pull_read"], len(later)), (30, True, 1))
         self.assertEqual([step["kind"] for step in pane["steps"]], ["started", "text", "tool", "message", "text"])
         self.assertIsNone(workspace.session("no-such-id"))
 
