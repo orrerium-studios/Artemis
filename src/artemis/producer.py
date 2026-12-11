@@ -87,6 +87,39 @@ def store():
     return producer_store.Store(file("artemis.db"))
 
 
+# The store kept open for each data file while an event stream reads it, with the count of streams that hold it (issue 216).
+KEPT, KEPT_LOCK = {}, threading.Lock()
+
+
+def hold_kept():
+    # Holds the kept store of the data folder for 1 event stream, opening it for the first, and returns its path for release_kept.
+    path = file("artemis.db")
+    with KEPT_LOCK:
+        held = KEPT.get(path) or [producer_store.Kept(path), 0]
+        held[1] += 1
+        KEPT[path] = held
+    return path
+
+
+def release_kept(path):
+    # Lets go of 1 stream's hold on the kept store, and closes it when no stream holds it, so its folder can be deleted.
+    with KEPT_LOCK:
+        held = KEPT.get(path)
+        if not held:
+            return
+        held[1] -= 1
+        if held[1] > 0:
+            return
+        del KEPT[path]
+    held[0].close()
+
+
+def reader():
+    # The store the event stream and the window app's fetch of the next question read: the kept store while a stream holds it, else the store opened per call (issue 216).
+    held = KEPT.get(file("artemis.db"))
+    return held[0] if held else store()
+
+
 def load(key, default):
     return store().get(key, default)
 
@@ -536,11 +569,11 @@ def view(project=""):
     }
 
 
-def talk_now(project=""):
+def talk_now(project="", db=None):
     # The conversation's turns and a copy of the question in flight, read together under CHAT_LOCK, which keeps a turn and ends its question in 1 step:
-    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145).
+    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145). db is the store to read, the one opened per call when not given.
     with CHAT_LOCK:
-        return load(chat_key(project), {}).get("turns", []), dict(WORKING)
+        return (db or store()).get(chat_key(project), {}).get("turns", []), dict(WORKING)
 
 
 def sweep_questions(moment=None):
@@ -565,8 +598,10 @@ def session_marks():
 
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    turns, working = talk_now()
-    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(store().questions("open")), "sessions": session_marks()}
+    # It reads the store kept open while a stream holds it, as every quarter second's open of the file risked a stall of seconds (issue 216).
+    db = reader()
+    turns, working = talk_now(db=db)
+    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(db.questions("open")), "sessions": session_marks()}
 
 
 def retrieved(question):
@@ -724,7 +759,8 @@ def wait_jp(one, poll=2.0):
 
 def next_asked():
     # The question the broker hands JP next, as the window app reads it to tell him a new one arrived: its id, its words and where it came from, or None (issue 55).
-    asked = producer_store.next_question(store())
+    # Read from the store the app's event stream keeps open, so the fetch the stream's beat starts opens no file (issue 216).
+    asked = producer_store.next_question(reader())
     return {"id": asked["id"], "question": asked["question"], "why": asked["why"]} if asked else None
 
 
@@ -935,16 +971,21 @@ def site(runner=None, port=None):
     async def events(request):
         async def stream():
             last, quiet = None, 0
-            while not await request.is_disconnected():
-                now_ = json.dumps(await run_in_threadpool(pulse))
-                if now_ != last:
-                    last, quiet = now_, 0
-                    yield f"data: {now_}\n\n"
-                else:
-                    quiet += 1
-                    if quiet % 60 == 0:
-                        yield ": still here\n\n"
-                await asyncio.sleep(0.25)
+            # The stream holds the store kept open while it runs, and lets go of it however it ends (issue 216).
+            kept = await run_in_threadpool(hold_kept)
+            try:
+                while not await request.is_disconnected():
+                    now_ = json.dumps(await run_in_threadpool(pulse))
+                    if now_ != last:
+                        last, quiet = now_, 0
+                        yield f"data: {now_}\n\n"
+                    else:
+                        quiet += 1
+                        if quiet % 60 == 0:
+                            yield ": still here\n\n"
+                    await asyncio.sleep(0.25)
+            finally:
+                release_kept(kept)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={**fresh, "X-Accel-Buffering": "no"})
 
     async def new(request):
