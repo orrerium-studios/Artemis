@@ -1,7 +1,6 @@
 import ctypes
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
@@ -30,12 +29,6 @@ user.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 # The setting that has the app put its window off the screen, out of the taskbar and the tray (issue 170): every start in this file carries it, so the
 # sessions that run the suite on JP's PC never show him a window.
 TEST_WINDOW = {"ARTEMIS_TEST_WINDOW": "offscreen"}
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def agent(prompt, resume=None):
@@ -116,20 +109,23 @@ class AppCase(unittest.TestCase):
         self.addCleanup(setattr, producer, "DATA", data)
         self.addCleanup(producer.WORKING.clear)
         producer.write_atomic(producer.file("report.md"), REPORT)
-        self.port, self.debug, self.profile = free_port(), free_port(), tempfile.mkdtemp()
-        self.server, self.procs, self.last = None, [], None
+        # Issue 187: no port is picked free and let go for a program to take later, since in a full run another test file's server can take it in
+        # between, and then the app cannot open its debugging port and goes on without it. The service's socket is bound here and held, answering
+        # nothing until serve() runs it, and the app picks its own debugging port and names it in its profile (debug_port()).
+        self.server = producer.serve(agent, port=0)
+        self.port, self.profile = self.server.server_address[1], tempfile.mkdtemp()
+        self.procs, self.last = [], None
         self.play = sync_playwright().start()
         self.addCleanup(self.stop)
 
     def serve(self):
-        self.server = producer.serve(agent, port=self.port)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def launch(self, *extra):
         env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", **TEST_WINDOW}
         # The program's own output goes to a file in its profile, so a test that fails to reach it can say what the program reported.
         with open(os.path.join(self.profile, f"output-{len(self.procs)}.txt"), "wb") as output:
-            proc = subprocess.Popen([EXE, f"--remote-debugging-port={self.debug}", f"--user-data-dir={self.profile}", *extra], env=env, stdout=output, stderr=output)
+            proc = subprocess.Popen([EXE, "--remote-debugging-port=0", f"--user-data-dir={self.profile}", *extra], env=env, stdout=output, stderr=output)
         self.procs.append(proc)
         return proc
 
@@ -142,21 +138,31 @@ class AppCase(unittest.TestCase):
             told.append(f"program {number}: exit {proc.poll()}, output: {' | '.join(lines[-5:])}")
         return "; ".join(told)
 
+    def debug_port(self):
+        # The debugging port the app opened, from the first line of the file DevToolsActivePort the browser engine writes into its profile once the
+        # port is open; None before then.
+        try:
+            with open(os.path.join(self.profile, "DevToolsActivePort"), encoding="utf-8") as f:
+                first = f.readline().strip()
+        except OSError:
+            return None
+        return int(first) if first.isdigit() else None
+
     def page(self):
         # The real window's page, reached through the app's debugging port.
         def ready():
             try:
-                return bool(json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.debug}/json", timeout=2).read()))
+                return bool(self.debug_port() and json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.debug_port()}/json", timeout=2).read()))
             except OSError:
                 return False
         started = time.monotonic()
         opened = wait_for(ready)
-        self.assertTrue(opened, f"the app did not open its debugging port {self.debug} in {time.monotonic() - started:.1f} s; {self.said()}")
+        self.assertTrue(opened, f"the app did not open its debugging port (it names {self.debug_port()}) in {time.monotonic() - started:.1f} s; {self.said()}")
         found = []
 
         def listed():
             # The port can answer before the window's page exists, and a connection lists only the pages that existed when it was made, so each look connects anew.
-            browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug}")
+            browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug_port()}")
             if browser.contexts and browser.contexts[0].pages:
                 found.append(browser.contexts[0].pages[0])
                 return True
@@ -179,9 +185,8 @@ class AppCase(unittest.TestCase):
             if proc.poll() is None:
                 subprocess.run(["taskkill", "/pid", str(proc.pid), "/t", "/f"], capture_output=True)
         self.play.stop()
-        if self.server:
-            self.server.shutdown()
-            self.server.server_close()
+        self.server.shutdown()
+        self.server.server_close()
 
     def test_the_real_window_opens_on_the_report_takes_a_typed_message_and_keeps_answering(self):
         self.serve()
