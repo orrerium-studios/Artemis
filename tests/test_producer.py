@@ -783,6 +783,46 @@ class ProducerCase(unittest.TestCase):
         producer.ask("Where is it?", Runner(cost=0.25))
         self.assertEqual(producer.status(), "Last pass: 2026-12-10T09:00:00-08:00. Open questions: 1. Today: 1 runs, 0.25 US dollars.")
 
+    def test_a_write_succeeds_while_another_thread_holds_the_file_open_to_read_it(self):
+        # Issue 149: on Windows a reader's handle without delete sharing, as open() takes one, refuses the swap of the write; the write retries the
+        # swap until the reader lets go, within its bounded time, and leaves no part file behind.
+        path = os.path.join(self.root, "coordinator.json")
+        producer.write_atomic(path, "old\n")
+        opened, wrote = threading.Event(), []
+
+        def read():
+            with open(path, encoding="utf-8") as held:
+                opened.set()
+                time.sleep(0.3)
+                held.read()
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        opened.wait(5)
+        try:
+            producer.write_atomic(path, "new\n")
+            wrote.append(True)
+        finally:
+            reader.join()
+        self.assertEqual(wrote, [True])
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "new\n")
+        self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".part")], [])
+
+    def test_a_write_the_swap_keeps_refusing_raises_after_its_bounded_time_and_leaves_no_part_file(self):
+        path = os.path.join(self.root, "coordinator.json")
+        producer.write_atomic(path, "old\n")
+        with open(path, encoding="utf-8"):
+            began = time.monotonic()
+            with self.assertRaises(PermissionError):
+                producer.write_atomic(path, "new\n")
+            spent = time.monotonic() - began
+        self.assertGreaterEqual(spent, producer.SWAP_RETRY[0])
+        self.assertLess(spent, producer.SWAP_RETRY[0] + 2)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "old\n")
+        self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".part")], [])
+
     def test_the_page_is_served_from_its_own_files_and_no_other_file_of_the_folder(self):
         base, _ = self.served(Runner())
         shown = urllib.request.urlopen(base + "/", timeout=10).read().decode("utf-8")

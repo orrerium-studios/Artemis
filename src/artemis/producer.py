@@ -83,13 +83,36 @@ def save(key, value):
     store().put(key, value)
 
 
+# How long a write retries a swap that Windows refuses while a reader holds the file open without delete sharing, as open() holds it, and the
+# wait between tries, in seconds: pip's own retry of os.replace for that sharing violation (pip, src/pip/_internal/utils/filesystem.py,
+# `retry(stop_after_delay(1), wait_fixed(0.25))`; issue 149).
+SWAP_RETRY = (1.0, 0.25)
+
+
 def write_atomic(path, text):
-    # Writes a file whole or not at all, so a reader never meets half of it.
+    # Writes a file whole or not at all, so a reader never meets half of it. A swap a reader refuses is retried for SWAP_RETRY's bounded time;
+    # a write that still fails raises and leaves the file as it was, with no part file behind.
     os.makedirs(os.path.dirname(path), exist_ok=True)
     part = f"{path}.{uuid.uuid4().hex}.part"
     with open(part, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    os.replace(part, path)
+    limit, wait = SWAP_RETRY
+    deadline = time.monotonic() + limit
+    try:
+        while True:
+            try:
+                os.replace(part, path)
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(wait)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
 
 
 def journal(entries):
