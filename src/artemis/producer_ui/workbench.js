@@ -43,7 +43,7 @@ const ago = at => { const w = when(at); return !w ? "" : w === "now" ? "just now
 // A record's text in plain words, made safe: an ISO time as its clock time, and a decision log row as the ruling of its project, with the row
 // in a tooltip (the master's review of draft 4, fix 7).
 const ISO_TIME = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?/g;
-const RULING_ROW = /\b(?:(\w[\w-]*) )?docs\/DECISIONS\.md:(\d+)/g;
+const RULING_ROW = /\b(?:(\w[\w-]*) )?docs\/DECISIONS\.md:(\d+)(?:(?:,| and|, and) :\d+)*/g;
 const inWords = text => plain(text).replace(ISO_TIME, at => clock(at)).replace(RULING_ROW, (row, project) => '<span class="ref" title="' + row + '">' + (project ? "a ruling of " + project : "a ruling") + "</span>");
 const chevron = () => '<svg class="icon chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
 const dot = kind => '<span class="dot ' + kind + '"></span>';

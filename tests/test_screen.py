@@ -147,6 +147,8 @@ class ToJPCase(ScreenCase):
         self.assertEqual((found["status"], found["source"]), ("open", None))
         self.assertEqual(found["why"], "From the session Beam: #9 Releases\n" + screen.note({"checked": ["ITIL 4, change enablement", "Kanban"], "why": "which project comes first is JP's priority, which no standard sets"}))
         self.assertIn("Standards checked: ITIL 4, change enablement; Kanban. None decides it: which project comes first is JP's priority, which no standard sets.", found["why"])
+        # Known bad: a reason that ended in its own period read "decide.." under the card.
+        self.assertTrue(screen.note({"checked": [], "why": "so JP has to decide."}).endswith("so JP has to decide."))
         self.assertEqual(producer_store.next_question(producer.store())["id"], found["id"])
         [entry] = [one for one in producer.journal_tail(20) if one["kind"] == "question to JP"]
         self.assertEqual(entry["checked"], ["ITIL 4, change enablement", "Kanban"])

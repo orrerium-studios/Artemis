@@ -155,9 +155,10 @@ def settle(question, choices, repos=None, run=None):
 
 def note(result):
     # The words JP reads under a question that reaches him: what was checked and why nothing decides it (issue 153).
-    standards = "; ".join(result.get("checked") or []) or "none that bears on it"
+    standards = "; ".join(result.get("checked") or []).rstrip(". ") or "none that bears on it"
+    why = str(result.get("why") or "").strip().rstrip(".") or "no reason given"
     return (f"Artemis checked the decision logs of every repository on every branch and the studio's rules: no ruling decides it. "
-            f"Standards checked: {standards}. None decides it: {result.get('why') or 'no reason given'}.")
+            f"Standards checked: {standards}. None decides it: {why}.")
 
 
 def told(result):

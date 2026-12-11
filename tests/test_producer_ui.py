@@ -557,6 +557,9 @@ class PageCase(unittest.TestCase):
         shown = self.page.evaluate("inWords('its last pass at 2026-12-11T01:54:33-08:00; question 52 from ProtoZoa docs/DECISIONS.md:217')")
         self.assertNotIn("2026-12-11T", shown)
         self.assertIn('title="ProtoZoa docs/DECISIONS.md:217">a ruling of ProtoZoa</span>', shown)
+        # Known bad: a ruling of 2 rows left the second row bare, "a ruling of StudioPolicy and :224".
+        shown = self.page.evaluate("inWords('every name is a ruling (StudioPolicy docs/DECISIONS.md:220 and :224; done)')")
+        self.assertIn('title="StudioPolicy docs/DECISIONS.md:220 and :224">a ruling of StudioPolicy</span>; done', shown)
         # The second review, fixes 1 and 2. Known bad: the card showed a session's whole message in bold, paths and the standards line with it,
         # and the session's line above it repeated the whole question. Only the question sentence is bold; its context is plain, the standards
         # line grey, a path a ruling's words; the session's line says it asked, and what JP answered once he has.
