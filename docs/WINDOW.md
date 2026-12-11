@@ -14,7 +14,7 @@ A session is a conversation, as the master chat is, so both live in 1 place, **C
 | Rep. |   ! #198 ...       |                                  | every   |
 |      | Studio         v   |                                  | question|
 | Set. | Inactive       >   | [message box]           [Send]   | (folds  |
-|      |                    |                                  | to a tab)|
+|      |                    |                                  | to tab) |
 +------+--------------------+----------------------------------+---------+
 | Today $4.10 . Live, updated 03:41 . Commands (Ctrl+K) . Artemis 2.5.0    |
 +---------------------------------------------------------------------------+
