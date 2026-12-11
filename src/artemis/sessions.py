@@ -330,7 +330,7 @@ class Session:
             result = getattr(message, "result", "") or ""
             self.step("turn ended", result, cost_usd=getattr(message, "total_cost_usd", None))
             if getattr(message, "is_error", False) and USAGE_LIMIT.search(result):
-                # The plan's usage limit ended the turn: the supervisor halves its limit and holds every start until the reset (issue 88).
+                # The plan's usage limit ended the turn: the supervisor holds every start until the reset (issue 88).
                 self.keeper.hit_limit(result)
             turn = {"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}
             # A turn that ends BLOCKED: keeps its line in the journal, so a restart, which loses the steps, does not resume the session (issue 107).

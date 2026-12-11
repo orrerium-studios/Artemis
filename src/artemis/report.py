@@ -232,7 +232,7 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
         if not fresh:
             lines.append("- **Found:** no problem (GitHub, issues labeled found).")
 
-    # Where the work drifted: a group in progress with no open pull request, Ready work with no session while the limit had room, and a start that failed.
+    # Where the work drifted: a group in progress with no open pull request, Ready work with no session that neither the plan's usage limit nor the PC's load holds, and a start that failed.
     drift = []
     for key, group in groups.items():
         group_numbers = {issue["number"] for issue in group}
@@ -240,8 +240,10 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
         if opened is not None and not any(closed_numbers(pull, slug) & group_numbers or pull.get("headRefName") in branches for pull in opened):
             drift.append(f"- **Drift:** {numbers(sorted(group_numbers))} is in progress with no open pull request (GitHub, label in progress and open pull requests; C84).")
     free = issues is not None and not supervisor.held_by_another(issues, set()) and not running
-    if next_group and free and room:
-        drift.append(f"- **Drift:** Ready group {numbers(n for n, _ in next_group)} has no session while the limit has room (open_steps.py next; ledger coordinator.json, limit).")
+    # A start the supervisor's last pass held, as the PC had no room, waits with its reason in the journal and is no drift (issue 245).
+    last = next((entry for entry in reversed(entries) if entry.get("kind") == "supervise" and (entry.get("repo") or "").lower() == slug.lower()), None)
+    if next_group and free and room and not (last and last.get("did") == "held"):
+        drift.append(f"- **Drift:** Ready group {numbers(n for n, _ in next_group)} has no session, and neither the plan's usage limit nor the PC's load holds its start (open_steps.py next; ledger coordinator.json, limit; journal, supervise).")
     for entry in entries:
         if entry.get("kind") == "supervise" and (entry.get("repo") or "").lower() == slug.lower() and entry.get("did") in MISSED:
             drift.append(f"- **Drift:** at {entry.get('at')} the start of {numbers(entry.get('issues') or [])} failed: {entry.get('error') or entry.get('why')} (journal, supervise).")
@@ -265,7 +267,7 @@ def studio(moment, held, entries, per, hits):
     limit = held.get("limit") or {}
     count = sum(1 for entry in held["started"] if entry.get("sdk") and entry.get("state", "running") == "running")
     hold = f"; every start is held until {limit['hold_until']}" if limit.get("hold_until") and (parse(limit["hold_until"]) or moment) > moment else ""
-    lines.append(f"- **Sessions:** {count} of Artemis's sessions run, under a limit of {int(limit.get('value') or supervisor.SPEC['start_limit'])}{hold} (ledger coordinator.json, limit).")
+    lines.append(f"- **Sessions:** {count} of Artemis's sessions run; no count limits them, and a session starts or resumes only while the processors' average over {supervisor.SPEC['cpu_average_seconds']} seconds is under {supervisor.SPEC['cpu_target']}%{hold} (ledger coordinator.json; settings, supervisor.cpu_target).")
     try:
         with open(producer.POLL, encoding="utf-8") as f:
             polled = parse(json.load(f).get("polled"))
@@ -308,7 +310,7 @@ def build(moment=None, repos=None, reader=None, ready=None):
     per, hits = usage(entries, {entry["session_id"]: (entry.get("repo") or "").lower() for entry in held["started"]})
     limit = held.get("limit") or {}
     count = sum(1 for entry in held["started"] if entry.get("sdk") and entry.get("state", "running") == "running")
-    room = count < int(limit.get("value") or supervisor.SPEC["start_limit"]) and not (limit.get("hold_until") and (parse(limit["hold_until"]) or moment) > moment)
+    room = not (limit.get("hold_until") and (parse(limit["hold_until"]) or moment) > moment)
     out = ["# Morning report", f"Built at {producer.stamp(moment)} from the records alone, with no model run. It covers from {producer.stamp(start)}, {why}, to the time it was built.", ""]
     out += studio(moment, held, entries, per, hits) + [""]
     for repo in repos:

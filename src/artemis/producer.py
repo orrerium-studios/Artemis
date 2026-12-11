@@ -552,15 +552,16 @@ def chat_key(project=""):
 def view(project=""):
     # What the page shows, as 1 JSON object: the status line, the opening report, the questions the broker holds for JP, the conversation, and the question in flight with the answer as far as it is written.
     # The opening is the newest morning report (issue 90).
-    from artemis import report
+    from artemis import load, report
     runs, cost = spend_today()
+    busy = load.status()
     sweep_questions()
     asked = producer_store.next_question(store())
     listed = producer_store.ranked(store())
     turns, working = talk_now(project)
     return {
         "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"]} for one in listed],
-        "meta": f"Today: {runs} runs, {cost} US dollars.",
+        "meta": f"Today: {runs} runs, {cost} US dollars." + (f" {busy}" if busy else ""),
         "opening": to_html(report.latest() or "The morning report is not written yet: the service writes it after its first pass."),
         "question": {"id": asked["id"], "question": asked["question"], "choices": asked["choices"], "why": asked["why"], "decisions": asked["decisions"], "waiting": len(store().questions("open"))} if asked else None,
         "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in turns],

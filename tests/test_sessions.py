@@ -283,8 +283,9 @@ class SessionsCase(Base):
         begun = []
         for name in ("start_existing", "existing_issues"):
             self.addCleanup(setattr, coordinator, name, getattr(coordinator, name))
-        self.addCleanup(setattr, supervisor, "cpu_load", supervisor.cpu_load)
-        supervisor.cpu_load, supervisor.PACE["count"] = (lambda: 10), 0
+        for name in ("cpu_load", "memory_load", "SETTLE"):
+            self.addCleanup(setattr, supervisor, name, getattr(supervisor, name))
+        supervisor.cpu_load, supervisor.memory_load, supervisor.SETTLE, supervisor.PACE["count"] = (lambda: 10), (lambda: 10), {"at": None}, 0
         coordinator.existing_issues = lambda slug, numbers: [(number, "t", ["do"]) for number in numbers]
         coordinator.start_existing = lambda slug, numbers: begun.append((slug, numbers)) or {"title": "t", "session_id": "s", "folder": "f", "branch": "b"}
         self.assertEqual(json.loads(post("/sessions/start", slug="o/r", issues="#7 #8").read().decode("utf-8"))["session_id"], "s")
@@ -720,7 +721,7 @@ class ResumeOnWordCase(Base):
         supervisor.PACE["count"] = 0
         # No case reads GitHub or the PC's processors: the issues are open and the load is the case's own.
         self.cpu = 10
-        for name, stand_in in (("open_issues", lambda slug: []), ("cpu_load", lambda seconds=1.0: self.cpu)):
+        for name, stand_in in (("open_issues", lambda slug: []), ("cpu_load", lambda seconds=1.0: self.cpu), ("memory_load", lambda: 10), ("SETTLE", {"at": None})):
             self.addCleanup(setattr, supervisor, name, getattr(supervisor, name))
             setattr(supervisor, name, stand_in)
 
@@ -865,9 +866,10 @@ class ResumeOnWordCase(Base):
         self.assertIn("the most 1 pass gives", done[1]["why"])
         self.assertEqual(self.resumed_well(running), ["First.\n\nSecond."])
         self.assertEqual(self.entry("s-8")["state"], "stopped")
-        # Between passes the pace holds a request too; the pass after resumes it.
+        # Between passes the pace holds a request too; the pass after resumes it, the 60 seconds after the first resume having passed (issue 245).
         self.assertEqual(self.supervisor.resume_now("s-8", "Go.", running)[0], 202)
         self.supervisor.PACE["count"] = 0
+        self.supervisor.SETTLE["at"] = None
         held = coordinator.read_ledger()
         done = self.supervisor.resume_asked(held, running, lambda slug: [], None)
         coordinator.write_ledger(held)

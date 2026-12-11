@@ -392,7 +392,7 @@ class PageCase(unittest.TestCase):
         # Issue 193: a session stopped on JP's word had no way back; its card's Resume runs it again with the words he typed as its next turn.
         from artemis import coordinator, supervisor
         running = self.running()
-        for owner, name, value in ((supervisor, "open_issues", lambda slug: []), (supervisor, "cpu_load", lambda seconds=1.0: 10)):
+        for owner, name, value in ((supervisor, "open_issues", lambda slug: []), (supervisor, "cpu_load", lambda seconds=1.0: 10), (supervisor, "memory_load", lambda: 10), (supervisor, "SETTLE", {"at": None})):
             self.addCleanup(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
         self.addCleanup(supervisor.PACE.__setitem__, "count", 0)

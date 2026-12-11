@@ -114,7 +114,7 @@ class KnownBadCase(Case):
         self.assertIn('- **Found:** issue #260 "The guard misreads a title", found by the session titled "studio-policy: #254 Group company projects" (GitHub, issue #260).', policy)
         zoa = self.section(text, "ProtoZoa")
         self.assertIn('- **Next:** #5 "First screen", #6 "Second screen" (open_steps.py next).', zoa)
-        self.assertIn("- **Drift:** Ready group #5, #6 has no session while the limit has room (open_steps.py next; ledger coordinator.json, limit).", zoa)
+        self.assertIn("- **Drift:** Ready group #5, #6 has no session, and neither the plan's usage limit nor the PC's load holds its start (open_steps.py next; ledger coordinator.json, limit; journal, supervise).", zoa)
         studio = self.section(text, "Studio")
         self.assertIn("- **Usage:** 3 session turns, 3.75 US dollars as the SDK counts them, in every project (journal, session turn)", studio)
         self.assertIn("- **Usage limit:** reached 1 time; the last at", studio)
@@ -177,13 +177,19 @@ class RecordsCase(Case):
         self.assertNotIn("**Drift:** #3", zoa)
         self.assertIn("- **Drift:** none found", zoa)
 
-    def test_ready_work_is_drift_only_while_the_limit_has_room(self):
+    def test_ready_work_is_drift_only_while_nothing_holds_its_start(self):
         self.ready[slug("ProtoZoa")] = [(5, "First screen")]
-        self.ledger({"session_id": "s1", "repo": slug("Beam"), "issues": [1], "title": "Beam: #1 Work", "branch": "group-1", "sdk": True, "state": "running"}, limit={"value": 1})
+        # No count of sessions holds a start (issue 245), so a session running in another project leaves the Ready group a drift.
+        self.ledger({"session_id": "s1", "repo": slug("Beam"), "issues": [1], "title": "Beam: #1 Work", "branch": "group-1", "sdk": True, "state": "running"})
+        self.assertIn("**Drift:** Ready group #5", self.section(self.build(), "ProtoZoa"))
+        self.ledger(limit={"hold_until": producer.stamp(MORNING + datetime.timedelta(hours=1))})
         self.assertNotIn("**Drift:** Ready", self.section(self.build(), "ProtoZoa"))
-        self.ledger(limit={"value": 1, "hold_until": producer.stamp(MORNING + datetime.timedelta(hours=1))})
+        self.ledger()
+        self.assertIn("**Drift:** Ready group #5", self.section(self.build(), "ProtoZoa"))
+        # A start the last pass held for the PC's load is no drift; once a later pass no longer holds it, it is one again.
+        producer.journal([{"at": producer.stamp(MORNING - datetime.timedelta(minutes=10)), "kind": "supervise", "repo": slug("ProtoZoa"), "did": "held", "why": "the PC's processors are 97% in use, at or over 70%"}])
         self.assertNotIn("**Drift:** Ready", self.section(self.build(), "ProtoZoa"))
-        self.ledger(limit={"value": 1})
+        producer.journal([{"at": producer.stamp(MORNING - datetime.timedelta(minutes=5)), "kind": "supervise", "repo": slug("ProtoZoa"), "did": "passed over", "why": "GitHub could not be read"}])
         self.assertIn("**Drift:** Ready group #5", self.section(self.build(), "ProtoZoa"))
 
     def test_a_ready_group_that_cannot_be_read_is_named_and_the_other_projects_are_reported(self):
