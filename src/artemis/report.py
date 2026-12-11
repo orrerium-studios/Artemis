@@ -320,8 +320,23 @@ def evaluation_lines(moment, repos):
     return [f"- **Evaluation:** the graded run of {record.get('when')}: {record.get('passed')} of {len(record.get('cases') or [])} cases passed, {verdict} (Artemis gate/evaluation.json)."]
 
 
+def distribution_lines(moment, repos):
+    # The marketing and distribution domain's state: each product's slipped steps, public steps waiting for JP and steps with no date, from the
+    # distribution plans on working (issue 92).
+    from artemis import distribution
+    home = next((repo for repo in repos if producer.project_of(repo).lower() == "artemis"), None)
+    text = show_file(home, distribution.PLANS) if home else None
+    try:
+        plans = distribution.read(text) if text else None
+    except ValueError:
+        plans = None
+    if not plans:
+        return [f"- **Plans:** no distribution plan on working (Artemis {distribution.PLANS})."]
+    return distribution.lines(plans, moment.date())
+
+
 # The lines of a domain's own state beside its register lines, by domain (issues 76, 77 and 92).
-DOMAIN_LINES = {"AI policy": evaluation_lines}
+DOMAIN_LINES = {"AI policy": evaluation_lines, "marketing and distribution": distribution_lines}
 
 
 def domain(name, moment, repos):
