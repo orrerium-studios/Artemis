@@ -51,6 +51,7 @@ Issue 29 carries out JP's ruling of 2026-12-05, `docs/DECISIONS.md:14`. An actio
 | `sessions.py:Sessions.resume` | Resumes a session a restart or follow-through ended | `session resumed` | `test_sessions.py:test_a_session_started_and_one_resumed_are_journaled` |
 | `sessions.py:Sessions.send` | Sends a session a message from JP, follow-through or the turn check | `session message`, `session_message_failed` | `test_sessions.py:test_a_message_sent_and_one_that_fails_are_journaled` |
 | `sessions.py:Sessions.stop` | Stops a session, held on JP's word or not | `session stopped`, `session_stop_failed` | `test_sessions.py:test_every_stop_is_journaled_held_or_not_and_a_failed_stop_too` |
+| `sessions.py:Sessions.interrupt` | Stops the turn a session is writing at JP's Stop or Escape and leaves the session running | `session interrupted`, `session_stop_failed` | `test_sessions.py:test_an_interrupt_stops_the_turn_keeps_the_session_and_is_journaled` |
 | `sessions.py:Sessions.archive` | Stops a session and marks it archived | `session archived` | `test_sessions.py:test_an_idle_session_whose_issues_are_closed_is_archived_and_one_with_an_open_issue_runs_on` |
 | `sessions.py:Sessions.rename` | Gives a session a new title | `session renamed` | `test_sessions.py:test_a_session_is_renamed_only_to_a_title_c129_sets_and_resumes_under_it` |
 | `sessions.py:Sessions.close` | Stops every session as the service stops | `session stopped` | `test_sessions.py:test_the_service_stopping_journals_each_session_it_stops` |

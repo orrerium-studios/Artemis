@@ -166,6 +166,55 @@ class SessionsCase(Base):
         self.assertEqual(result.updated_input["answers"], {"Which branch?": f"working\n\n(Artemis: {producer_store.FILE_RULING})"})
         self.assertEqual(result.updated_input["questions"], asked["questions"])
 
+    def test_known_bad_a_reply_to_a_question_is_not_an_answer_and_the_sessions_response_shows_under_it(self):
+        # Issues 135 and 137. Known bad: on 2026-12-10 JP typed "Where do I get the replacement token?" to a session's question; the window sent it
+        # as his answer with the note to file it as a ruling, showed him the next question at once, and his words and the session's response
+        # showed nowhere in the conversation.
+        asked = {"questions": [{"question": "Which token?", "options": [{"label": "The old one"}]}]}
+        again = {"questions": [{"question": "It is in the organization's secrets. Which token now?", "options": [{"label": "The new one"}]}]}
+        running, one = self.start([("AskUserQuestion", asked, None), ("AskUserQuestion", again, None)])
+        found, _ = self.open_question()
+        self.assertTrue(producer.take_answer(found["id"], "Where do I get the replacement token?"))
+        begun = time.monotonic()
+        while time.monotonic() - begun < 5 and not (producer_store.next_question(producer.store()) or {}).get("id", found["id"]) != found["id"]:
+            time.sleep(0.01)
+        second = producer_store.next_question(producer.store())
+        self.assertNotEqual(second["id"], found["id"])
+        # The session heard a reply, with no note to file it as a ruling.
+        heard = self.clients[0].results[0].updated_input["answers"]["Which token?"]
+        self.assertIn("Where do I get the replacement token?", heard)
+        self.assertNotIn(producer_store.FILE_RULING, heard)
+        self.assertIn("not his answer and not a ruling", heard)
+        # The question it asked again carries the thread, and the one he replied to left his window only then.
+        self.assertEqual(second["thread"], [{"asked": "Which token?", "reply": "Where do I get the replacement token?"}])
+        self.assertEqual(producer_store.asked(producer.store(), found["id"])["status"], "superseded")
+        # His reply shows in the conversation with the question it answered, and the session's response under it.
+        items = producer.conversation()["turns"]
+        self.assertEqual([(item.get("exchange"), item.get("asked"), item.get("said")) for item in items[:1]], [("reply", "Which token?", "Where do I get the replacement token?")])
+        self.assertEqual(items[1]["response"], "It is in the organization's secrets. Which token now?")
+        # His answer to the question asked again is an answer, filed as a ruling as before.
+        self.assertTrue(producer.take_answer(second["id"], "The new one"))
+        self.settled(running, one)
+        self.assertEqual(self.clients[0].results[1].updated_input["answers"]["It is in the organization's secrets. Which token now?"], f"The new one\n\n(Artemis: {producer_store.FILE_RULING})")
+        self.assertEqual(producer.conversation()["turns"][2]["exchange"], "answer")
+        # The control: words that ask nothing are an answer, and a question mark inside a link is not a question.
+        self.assertFalse(producer_store.is_reply("Use the new token."))
+        self.assertFalse(producer_store.is_reply("See https://example.com/a?b=1"))
+        self.assertTrue(producer_store.is_reply("Which one? The old one is gone."))
+
+    def test_a_question_jp_replied_to_stays_in_front_of_him_until_he_says_it_is_answered(self):
+        # Issue 135: between his reply and the session asking again, the question stays in his window, and It is answered takes it away.
+        running, one = self.start([("AskUserQuestion", {"questions": [{"question": "Which lane?", "options": [{"label": "A"}]}]}, None)])
+        found, _ = self.open_question()
+        producer.take_answer(found["id"], "Why do you need a lane?")
+        self.settled(running, one)
+        self.assertEqual([(q["id"], q["status"], q["answer"]) for q in producer_store.in_front(producer.store())], [(found["id"], producer_store.REPLIED, "Why do you need a lane?")])
+        self.assertEqual(producer.view()["questions"][0]["replied"], "Why do you need a lane?")
+        self.assertTrue(producer.take_answer(found["id"], "", settle=True))
+        self.assertEqual(producer_store.in_front(producer.store()), [])
+        # Saying it is answered is not an answer the session hears, nor a line of the conversation.
+        self.assertEqual([item.get("exchange") for item in producer.conversation()["turns"]], ["reply"])
+
     def test_jp_sends_a_message_and_stops_the_session(self):
         running, one = self.start([])
         self.settled(running, one)
@@ -517,6 +566,25 @@ class JournalCase(Base):
         self.clients[1].interrupt = stuck
         with self.assertRaises(TimeoutError):
             running.stop(other)
+        self.assertEqual(self.kinds()[-1], "session_stop_failed")
+
+    def test_an_interrupt_stops_the_turn_keeps_the_session_and_is_journaled(self):
+        # Workspace picture, 11, and issue 136: Stop and Escape end the turn a session is writing, and the session stays to take JP's next message.
+        running, one = self.start([])
+        self.settled(running, one)
+        self.assertTrue(running.interrupt(one))
+        self.assertTrue(self.clients[0].stopped)
+        self.assertEqual(running.live[one].state, "idle")
+        self.assertEqual([entry["session"] for entry in self.entries("session interrupted")], [one])
+        self.assertTrue(running.send(one, "Go on with the tests."))
+        self.assertEqual(self.entries("session stopped"), [], "an interrupt is not a stop")
+        self.assertFalse(running.interrupt("no-such-id"))
+
+        async def stuck():
+            raise TimeoutError("the session did not answer")
+        self.clients[0].interrupt = stuck
+        with self.assertRaises(TimeoutError):
+            running.interrupt(one)
         self.assertEqual(self.kinds()[-1], "session_stop_failed")
 
     def test_the_service_stopping_journals_each_session_it_stops(self):

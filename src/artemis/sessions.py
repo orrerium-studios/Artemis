@@ -326,6 +326,22 @@ class Sessions:
         producer.journal([{"at": producer.stamp(), "kind": "session stopped", "session": session_id, "title": session.name, "held": held}])
         return True
 
+    def interrupt(self, session_id, timeout=30):
+        # Stops the turn a session is writing and leaves the session running, to take JP's next message, as Escape does in the assistant's own
+        # command line (Workspace picture, 11; issue 136). False when Artemis runs no session by that id; the stop and a failed one are journaled.
+        session = self.live.get(session_id)
+        if not session or session.client is None:
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(session.client.interrupt(), self.loop).result(timeout)
+        except Exception as error:
+            producer.journal([{"at": producer.stamp(), "kind": "session_stop_failed", "session": session_id, "error": f"interrupt: {type(error).__name__}: {error}"[:500]}])
+            raise
+        session.step("interrupted", "JP stopped this turn in the window")
+        session.state = "idle"
+        producer.journal([{"at": producer.stamp(), "kind": "session interrupted", "session": session_id, "title": session.name}])
+        return True
+
     def archive(self, session_id, why, timeout=30):
         # Archives 1 session: stops it, marks it archived in its window entry, its record and the ledger, and journals it (C29; issue 3). False when Artemis runs no session by that id.
         session = self.live.get(session_id)

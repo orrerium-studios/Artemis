@@ -117,8 +117,8 @@ class ProducerCase(unittest.TestCase):
     def post(self, url, question=""):
         return urllib.request.urlopen(urllib.request.Request(url, data=urllib.parse.urlencode({"q": question}).encode()), timeout=10)
 
-    def state(self, base):
-        return json.loads(urllib.request.urlopen(base + "/state", timeout=10).read().decode("utf-8"))
+    def state(self, base, tab=None):
+        return json.loads(urllib.request.urlopen(base + "/state" + (f"?tab={tab}" if tab else ""), timeout=10).read().decode("utf-8"))
 
     def test_the_page_shows_and_answers_a_question(self):
         base, server = self.served(Runner("It stands at step 3."))
@@ -163,7 +163,7 @@ class ProducerCase(unittest.TestCase):
         producer.chat("And the Moth?", runner)
         self.assertEqual(runner.prompts[1], "JP says: And the Moth?")
         self.assertEqual(runner.resumed, [None, "run-1"])
-        talk = producer.load("chat", {})
+        talk = producer.conversation()
         self.assertEqual([turn["q"] for turn in talk["turns"]], ["Where is Aimia?", "And the Moth?"])
         self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "ask"]), 2)
 
@@ -177,8 +177,8 @@ class ProducerCase(unittest.TestCase):
         self.assertIn("about the project Beam alone", beam.prompts[0])
         producer.chat("And its lightmaps?", beam, project="Beam")
         self.assertEqual(beam.resumed, [None, "run-beam"])
-        self.assertEqual([turn["q"] for turn in producer.load(producer.chat_key("Beam"), {})["turns"]], ["Where is Beam?", "And its lightmaps?"])
-        self.assertEqual([turn["q"] for turn in producer.load("chat", {})["turns"]], ["Where is the studio?"])
+        self.assertEqual([turn["q"] for turn in producer.conversation("Beam")["turns"]], ["Where is Beam?", "And its lightmaps?"])
+        self.assertEqual([turn["q"] for turn in producer.conversation()["turns"]], ["Where is the studio?"])
         self.assertEqual([turn["q"] for turn in producer.view("Beam")["turns"]], ["Where is Beam?", "And its lightmaps?"])
         self.assertEqual([turn["q"] for turn in producer.view()["turns"]], ["Where is the studio?"])
         self.assertEqual(producer.chat_key("Project Beam"), "chat.project_beam")
@@ -197,7 +197,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(producer.chat("And the Moth?", runner), "Second.")
         self.assertEqual(runner.resumed, ["run-1", None])
         self.assertIn("he calls you Artemis", runner.prompts[0])
-        self.assertEqual(producer.load("chat", {})["session"], "run-2")
+        self.assertEqual(producer.conversation()["session"], "run-2")
         self.assertEqual(len([entry for entry in producer.journal_tail(10) if entry["kind"] == "chat_resume_failed"]), 1)
 
     def test_the_window_page_takes_a_question_shows_it_in_flight_and_then_the_answer(self):
@@ -211,10 +211,9 @@ class ProducerCase(unittest.TestCase):
         base, _ = self.served(Slow("| Bug | Step |\n|---|---|\n| Aimia | rig |", session="run-1"))
         self.assertEqual(self.post(base + "/chat", "Where is <Aimia>?").status, 202)
         self.assertEqual(self.state(base)["working"], "Where is &lt;Aimia&gt;?")
-        for path in ("/chat", "/new"):
-            with self.assertRaises(urllib.error.HTTPError) as busy:
-                self.post(base + path, "Again?")
-            self.assertEqual(busy.exception.code, 409)
+        with self.assertRaises(urllib.error.HTTPError) as busy:
+            self.post(base + "/chat", "Again?")
+        self.assertEqual(busy.exception.code, 409)
         gate.set()
         for _ in range(100):
             if not producer.WORKING:
@@ -226,8 +225,63 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.post(base + "/new").status, 200)
         self.assertEqual(self.state(base)["turns"], [])
 
-    def test_new_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
-        # Issue 36: a server that answers with request data unread makes Windows reset the connection, so /new must read the body before its 409. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
+    def test_known_bad_new_conversation_opens_a_tab_and_keeps_every_earlier_one(self):
+        # Issue 129. Known bad: until issue 129 the window held 1 conversation per project and New conversation (POST /new) erased it.
+        base, _ = self.served(Runner("First answer.", session="run-1"))
+        producer.chat("First question?", Runner("First answer.", session="run-1"))
+        first = self.state(base)
+        self.assertEqual([tab["title"] for tab in first["tabs"]], ["First question?"])
+        made = json.loads(self.post(base + "/new").read())
+        second = self.state(base)
+        self.assertEqual(second["tab"], made["tab"])
+        self.assertEqual(second["turns"], [])
+        self.assertEqual(len(second["tabs"]), 2)
+        # The earlier conversation is kept whole, with the run it resumes from, and opens again with 1 click.
+        kept = self.state(base, tab=first["tab"])
+        self.assertEqual([turn["q"] for turn in kept["turns"]], ["First question?"])
+        self.assertEqual(producer.conversation("", first["tab"])["session"], "run-1")
+        runner = Runner("Second answer.", session="run-2")
+        producer.chat("Second question?", runner, tab=made["tab"])
+        self.assertEqual(runner.resumed, [None], "the new tab started its own run")
+        self.assertEqual([turn["q"] for turn in producer.conversation("", first["tab"])["turns"]], ["First question?"])
+        # The control: the old erase, run on the same store, leaves no earlier tab, which this test catches.
+        producer.save(producer.chat_key(""), {})
+        self.assertEqual(len(producer.talks("")["tabs"]), 1)
+        self.assertNotEqual([turn["q"] for turn in producer.conversation()["turns"]], ["First question?"])
+
+    def test_known_bad_events_in_a_project_appear_in_its_conversation_and_the_studios(self):
+        # Issue 130. Known bad: until issue 130 nothing but JP's own turns wrote into a conversation.
+        from artemis import coordinator, feed
+        names = {"o/beam": "Beam"}
+        held = {"started": [{"session_id": "s-1", "repo": "o/beam", "title": "Beam: #4 Place", "issues": [4]}]}
+        real = coordinator.read_ledger
+        coordinator.read_ledger = lambda: held
+        self.addCleanup(setattr, coordinator, "read_ledger", real)
+        merges = {"o/beam": [{"number": 9, "title": "Bake once", "mergedAt": "2026-12-10T10:00:00Z"}]}
+        moment = producer.now()
+        # The first look only sets where it reads from: the past is not poured into the conversations.
+        producer.journal([{"at": producer.stamp(), "kind": "issue opened", "repo": "o/beam", "issue": 3, "title": "Old"}])
+        self.assertEqual(feed.post(moment, names, merges.get), 0)
+        self.assertEqual(producer.conversation("Beam")["turns"], [])
+        producer.journal([{"at": producer.stamp(), "kind": "supervise", "repo": "o/beam", "did": "started", "issues": [4], "session": "s-1", "title": "Beam: #4 Place"},
+                          {"at": producer.stamp(), "kind": "session question", "id": 1, "session": "s-1", "title": "Beam: #4 Place", "question": "Which lane?"},
+                          {"at": producer.stamp(), "kind": "poll", "polled": producer.stamp()}])
+        merges["o/beam"] = [{"number": 10, "title": "Light the moth", "mergedAt": "2026-12-10T11:00:00Z"}] + merges["o/beam"]
+        later = moment + datetime.timedelta(minutes=feed.SPEC["merged_minutes"] + 1)
+        self.assertEqual(feed.post(later, names, merges.get), 3)
+        beam = [turn["event"] for turn in producer.conversation("Beam")["turns"]]
+        self.assertEqual(beam, ["Artemis started the session \"Beam: #4 Place\" for #4.", "The session \"Beam: #4 Place\" asked you: Which lane?", "Pull request #10 \"Light the moth\" merged into working."])
+        self.assertEqual([turn["event"] for turn in producer.conversation()["turns"]], ["Beam: " + line for line in beam])
+        self.assertEqual(feed.post(later, names, merges.get), 0, "an event is added once")
+        # The next answer in the conversation is told what happened since the last one.
+        runner = Runner("Seen.")
+        producer.chat("What changed?", runner, project="Beam")
+        self.assertIn("Pull request #10 \"Light the moth\" merged", runner.prompts[0])
+        # The control: the page shows each event as an event, not as JP's words.
+        self.assertEqual(producer.view("Beam")["turns"][0]["event"], "Artemis started the session &quot;Beam: #4 Place&quot; for #4.")
+
+    def test_chat_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
+        # Issue 36: a server that answers with request data unread makes Windows reset the connection, so a route must read the body before its 409; since issue 129 /new opens a tab at any time, so /chat, which still refuses a second turn, is the route tried. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
         gate = threading.Event()
         self.addCleanup(gate.set)
 
@@ -240,9 +294,9 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.post(base + "/chat", "Where is it?").status, 202)
         body = urllib.parse.urlencode({"q": "Again?"}).encode()
         with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as conn:
-            conn.sendall(b"POST /new HTTP/1.1\r\nHost: 127.0.0.1:" + str(server.server_address[1]).encode() + b"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n")
+            conn.sendall(b"POST /chat HTTP/1.1\r\nHost: 127.0.0.1:" + str(server.server_address[1]).encode() + b"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n")
             conn.settimeout(1)
-            with self.assertRaises(socket.timeout, msg="/new answered before it read the request"):
+            with self.assertRaises(socket.timeout, msg="/chat answered before it read the request"):
                 conn.recv(1024)
             conn.settimeout(10)
             conn.sendall(body)
@@ -250,7 +304,7 @@ class ProducerCase(unittest.TestCase):
             while chunk := conn.recv(4096):
                 answer += chunk
         self.assertTrue(answer.startswith(b"HTTP/1.1 409"), answer)
-        self.assertTrue(answer.endswith(b"A turn is still running."), answer)
+        self.assertTrue(answer.endswith(b"An earlier question is still being answered."), answer)
         # The held turn ends inside this test, so its run is not written into the next test's data folder.
         gate.set()
         for _ in range(100):
@@ -277,7 +331,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 23)
+        self.assertEqual(tried, 7 * 32)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.

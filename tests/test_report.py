@@ -3,6 +3,7 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -244,13 +245,33 @@ class ServedCase(Case):
         with open(os.path.join(self.root, "report.md"), encoding="utf-8") as f:
             self.assertEqual(f.read(), printed.getvalue())
 
-    def test_the_window_opens_with_the_newest_report_and_says_so_until_one_is_written(self):
+    def within_summary(self, opening, text):
+        # Whether the conversation's opening holds only a short summary of the report: within summary_chars and no line of the report itself.
+        lines = [line[2:] for line in text.splitlines() if line.startswith("- ")]
+        shown = re.sub(r"<[^>]+>", "", opening)
+        return len(shown) <= report.SPEC["summary_chars"] and not any(re.sub(r"\*\*", "", line)[:60] in shown for line in lines)
+
+    def test_known_bad_the_conversation_opens_with_a_short_summary_and_the_report_is_its_own_page(self):
+        # Issue 127. Known bad: on 2026-12-10 the conversation opened with the whole report, 120,408 characters, above every turn (JP: "Why is the
+        # entire "plan" pasted in the chat window?").
         self.assertIn("The morning report is not written yet", producer.view()["opening"])
-        report.make(moment=MORNING)
+        lines = ["# Morning report", "Built at 2026-12-10T08:00:00-08:00 from the records alone, with no model run.", "", "# Studio", "- **Drift:** none found (journal).", ""]
+        for n in range(40):
+            lines += [f"# Project{n}", f"- **Merged:** pull request #{n} \"Change {n} of a long night of work\" at 2026-12-10T01:00:00Z, closing #{n} (GitHub, pull request #{n}).",
+                      "- **Blocked:** nothing (ledger coordinator.json).", f"- **Found:** issue #{100 + n} \"A problem {n}\", found by the session titled \"X\" (GitHub, issue #{100 + n}).", "- **Drift:** none found (journal).", ""]
+        text = "\n".join(lines)
+        producer.write_atomic(report.path(), text)
         opening = producer.view()["opening"]
-        self.assertIn("<h1>Morning report</h1>", opening)
-        self.assertIn("<h1>Beam</h1>", opening)
-        self.assertIn("<strong>Next:</strong>", opening)
+        self.assertTrue(self.within_summary(opening, text), opening[:500])
+        self.assertIn("40 merged, 40 found", opening)
+        self.assertIn("and more in the report", opening)
+        # The report itself, whole, is the Report view's.
+        self.assertIn("Change 39 of a long night of work", producer.to_html(report.latest()))
+        # The control: the opening as it was before issue 127, the whole report, fails the check.
+        self.assertFalse(self.within_summary(producer.to_html(text), text))
+        # A report with nothing changed says so in 1 line.
+        quiet = "# Morning report\nBuilt at 2026-12-10T08:00:00-08:00.\n\n# Beam\n- **Merged:** no pull request into working (GitHub).\n- **Blocked:** nothing (ledger).\n"
+        self.assertIn("nothing merged", report.summary(quiet))
 
     def test_the_service_rebuilds_the_report_once_it_is_older_than_its_interval(self):
         self.assertTrue(report.refresh(MORNING))

@@ -537,6 +537,19 @@ def new_conversation(project=""):
     return change_talks(project, change)
 
 
+def rename_conversation(project, tab, title):
+    # Gives 1 conversation the title JP typed in place of the first thing he said in it (Workspace picture, 7); False when the project holds no tab by that id or the title is empty.
+    title = " ".join((title or "").split())[:80]
+
+    def change(held):
+        found = next((one for one in held["tabs"] if one["id"] == tab), None)
+        if not found or not title:
+            return False
+        found["title"] = title
+        return True
+    return change_talks(project, change)
+
+
 def open_conversation(project, tab):
     # Makes 1 tab the open one; False when the project holds no tab by that id.
     def change(held):
@@ -549,6 +562,8 @@ def open_conversation(project, tab):
 
 def tab_title(tab):
     # A tab's name: the first thing JP said in it, cut short, or the day it was opened while he has said nothing in it.
+    if tab.get("title"):
+        return tab["title"]
     said = next((turn["q"] for turn in tab.get("turns", []) if turn.get("q")), "")
     return (said[:40] + ("..." if len(said) > 40 else "")) if said else f"New, {str(tab.get('at', ''))[:10]}"
 
@@ -959,11 +974,25 @@ def site(runner=None, port=None):
         from artemis import company
         return JSONResponse(await run_in_threadpool(company.overview), headers=fresh)
 
+    async def workspace_list(request):
+        # The Workspace's list: every project with its conversations and its sessions (issues 139 and 140).
+        from artemis import workspace
+        return JSONResponse(await run_in_threadpool(workspace.tree), headers=fresh)
+
+    async def workspace_session(request):
+        # 1 session's pane, whether Artemis runs it now or only its record is left (issues 139 and 140).
+        from artemis import workspace
+        found = await run_in_threadpool(workspace.session, request.query_params.get("id") or "")
+        return JSONResponse(found, headers=fresh) if found else PlainTextResponse("The ledger holds no session by that id.", 404)
+
     async def tab_open(request):
         # Moves the Conversation view to 1 of the project's tabs (issue 129).
         given = await form(request)
         if not (given.get("tab") or "").isdigit():
             return PlainTextResponse("A tab is named by its number.", 400)
+        if request.url.path == "/tab/rename":
+            done = await run_in_threadpool(rename_conversation, given.get("project") or "", int(given["tab"]), given.get("title") or "")
+            return PlainTextResponse("Renamed.") if done else PlainTextResponse("A conversation is renamed to a title of words.", 400)
         done = await run_in_threadpool(open_conversation, given.get("project") or "", int(given["tab"]))
         return PlainTextResponse("Opened.") if done else PlainTextResponse("The project holds no conversation by that number.", 404)
 
@@ -1012,6 +1041,13 @@ def site(runner=None, port=None):
         except (RuntimeError, ValueError) as error:
             return PlainTextResponse(str(error), 409)
         return JSONResponse(entry, headers=fresh)
+
+    async def session_interrupt(request):
+        # Stops the turn 1 session is writing, at JP's Stop or Escape, and leaves the session running (Workspace picture, 11).
+        from artemis import sessions
+        given = await form(request)
+        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.interrupt, (given.get("id") or "").strip())
+        return PlainTextResponse("Stopped.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
 
     async def session_stop(request):
         # Stops 1 session at JP's word and keeps it stopped: follow-through does not resume it (issue 3).
@@ -1136,8 +1172,8 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
-        Route("/report", report_page), Route("/company", company_page), Route("/tab", tab_open, methods=["POST"]), Route("/stop", stop, methods=["POST"]), Route("/takeback", take, methods=["POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/interrupt", session_interrupt, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/workspace", workspace_list), Route("/workspace/session", workspace_session), Route("/report", report_page), Route("/company", company_page), Route("/tab", tab_open, methods=["POST"]), Route("/tab/rename", tab_open, methods=["POST"]), Route("/stop", stop, methods=["POST"]), Route("/takeback", take, methods=["POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])

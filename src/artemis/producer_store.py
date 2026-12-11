@@ -128,9 +128,9 @@ class Store:
                 found = db.execute("select value from state where key = ?", (key,)).fetchone()
                 value = change(json.loads(found["value"]) if found else default)
                 db.execute("insert into state (key, value) values (?, ?) on conflict (key) do update set value = excluded.value", (key, json.dumps(value, ensure_ascii=False)))
-                db.execute("commit")
+                db.commit()
             except BaseException:
-                db.execute("rollback")
+                db.rollback()
                 raise
             return value
         finally:

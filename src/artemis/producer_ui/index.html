@@ -10,12 +10,10 @@
 <body>
 <header>
   <h1>{name}</h1>
-  <span class="role">associate producer</span>
   <nav aria-label="Views">
-    <button type="button" data-view="talk" aria-current="page">Conversation</button>
+    <button type="button" data-view="talk" aria-current="page">Workspace</button>
     <button type="button" data-view="company">Company</button>
     <button type="button" data-view="projects">Projects</button>
-    <button type="button" data-view="sessions">Sessions</button>
     <button type="button" data-view="report">Report</button>
     <button type="button" data-view="activity">Activity</button>
     <button type="button" data-view="settings">Settings</button>
@@ -23,20 +21,38 @@
   <span class="meta" id="meta" role="status"></span>
 </header>
 <main>
-  <section id="talk" aria-label="Conversation">
-    <p class="bar" id="about"><span id="about-text">The studio's conversation</span> <button type="button" class="plain" id="studio-talk" hidden>Back to the studio's conversation</button></p>
-    <nav class="bar tabs" id="tabs" aria-label="Conversations"></nav>
-    <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Conversation">
-      <article class="card" aria-label="What changed"><div id="opening"></div><p><button type="button" class="plain" id="to-report">Open the morning report</button></p></article>
-      <article class="card" id="asked" aria-label="A question for you" hidden></article>
-      <div id="log" aria-live="polite"></div>
+  <section id="talk" aria-label="Workspace" class="workspace">
+    <!-- The list (3 to 6 of the approved picture): every project with its conversations and sessions, each project folding on its own. -->
+    <aside id="side" aria-label="Projects, conversations and sessions">
+      <div class="find"><label class="hide" for="find">Find a project, conversation or session</label><input id="find" type="search" autocomplete="off" placeholder="Find a project or session"></div>
+      <p class="folds"><button type="button" class="plain small" id="unfold-all">Expand all</button> <button type="button" class="plain small" id="fold-all">Fold all</button></p>
+      <ul id="tree" role="tree" aria-label="Projects"></ul>
+    </aside>
+    <!-- The pane (7 to 11): the conversation or session picked. -->
+    <div class="pane">
+      <div class="pane-head">
+        <button type="button" class="plain small" id="show-side" aria-controls="side" aria-expanded="false">List</button>
+        <div class="titles">
+          <h2 id="pane-title"><button type="button" class="title" id="rename-start" title="Rename">The studio</button></h2>
+          <form id="rename" hidden><label class="hide" for="rename-to">New title</label><input id="rename-to" type="text" autocomplete="off"><button>Rename</button><button type="button" class="plain" id="rename-cancel">Cancel</button><span role="status" id="rename-status" class="wait"></span></form>
+          <p class="wait" id="pane-sub"></p>
+        </div>
+        <div class="menu-wrap">
+          <button type="button" class="plain small" id="menu-button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" aria-label="More actions">...</button>
+          <ul id="menu" role="menu" hidden></ul>
+        </div>
+      </div>
+      <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Conversation">
+        <article class="card" id="asked" aria-label="Questions waiting for you" hidden></article>
+        <article class="card" id="opening-card" aria-label="What changed"><div id="opening"></div><p><button type="button" class="plain" id="to-report">Open the morning report</button></p></article>
+        <div id="log" aria-live="polite"></div>
+      </div>
+      <form id="form" class="bar">
+        <label class="hide" for="q">Message</label>
+        <textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message." required></textarea>
+        <button id="send">Send</button>
+      </form>
     </div>
-    <form id="form" class="bar">
-      <label class="hide" for="q">Message to {name}</label>
-      <textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message." required></textarea>
-      <button id="send">Send</button>
-      <button type="button" class="plain" id="fresh">New conversation</button>
-    </form>
   </section>
   <section id="company" aria-label="Company" hidden>
     <div class="scroll" tabindex="0" role="region" aria-label="The studio overview"><div id="company-body" aria-live="polite"><p>Reading the records.</p></div></div>
@@ -57,9 +73,6 @@
       </div>
       <div class="scroll" tabindex="0" role="region" aria-label="The project's own view"><div id="project" aria-live="polite"></div></div>
     </div>
-  </section>
-  <section id="sessions" aria-label="Sessions" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="The sessions {name} runs"><div id="sessions-body" aria-live="polite"><p>{name} runs no session.</p></div></div>
   </section>
   <section id="activity" aria-label="Activity" hidden>
     <div class="scroll" tabindex="0" role="region" aria-label="Runs and their cost">
