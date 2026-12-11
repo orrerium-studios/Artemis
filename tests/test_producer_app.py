@@ -27,6 +27,10 @@ REPORT = "# Morning report\nBuilt at 2026-12-10T08:00:00-08:00 from the records.
 user = ctypes.windll.user32
 user.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
+user.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+# The setting that has the app put its window off the screen, out of the taskbar and the tray (issue 170): every start in this file carries it, so the
+# sessions that run the suite on JP's PC never show him a window.
+TEST_WINDOW = {"ARTEMIS_TEST_WINDOW": "offscreen"}
 
 
 def free_port():
@@ -72,6 +76,17 @@ def window_of(pid):
     return found[0] if found else None
 
 
+def on_screen(handle):
+    # The part of the window that lies on the screen JP sees, as left, top, right, bottom, or None. The screen is every monitor together (the virtual
+    # screen) and always the point (0, 0), so a desktop that reports no monitor, as on the check's runner, still has the place a window opens by default.
+    rect = (ctypes.c_long * 4)()
+    user.GetWindowRect(ctypes.c_void_p(handle), rect)
+    left, top = user.GetSystemMetrics(76), user.GetSystemMetrics(77)
+    screen = (min(left, 0), min(top, 0), max(left + user.GetSystemMetrics(78), 1), max(top + user.GetSystemMetrics(79), 1))
+    shared = (max(rect[0], screen[0]), max(rect[1], screen[1]), min(rect[2], screen[2]), min(rect[3], screen[3]))
+    return shared if shared[0] < shared[2] and shared[1] < shared[3] else None
+
+
 def present(page, selector, seconds=30):
     # Waits until the page holds the element, asking the page at intervals. With no screen, as on the check's runner, the engine draws no frames, and a wait that follows the drawing never ends.
     ends = time.time() + seconds
@@ -113,7 +128,7 @@ class AppCase(unittest.TestCase):
 
     def launch(self, *extra):
         # The program's window opens off the screen, out of the taskbar and the tray, so no test shows a window on JP's screen.
-        env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", "ARTEMIS_TEST_WINDOW": "offscreen"}
+        env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", **TEST_WINDOW}
         proc = subprocess.Popen([EXE, f"--remote-debugging-port={self.debug}", f"--user-data-dir={self.profile}", *extra], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.procs.append(proc)
         return proc
@@ -142,7 +157,10 @@ class AppCase(unittest.TestCase):
 
     def state(self, pid):
         # Whether the app's window exists, shows and answers. With no desktop, as on the check's runner, Windows reports no window as showing, so there a window that exists counts as showing; the 2 tests of hiding and showing run only where a desktop is.
+        # Each look also fails the test when the window lies on the screen (issue 170).
         exists, visible, answers = window_state(pid)
+        if exists:
+            self.assertIsNone(on_screen(window_of(pid)), "the app's window lies on the screen")
         return exists, visible if DESKTOP else exists, answers
 
     def stop(self):
@@ -182,6 +200,16 @@ class AppCase(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(self.state(pid), (True, True, True))
             time.sleep(1)
+
+    def test_every_window_the_file_starts_is_shown_off_the_screen_and_never_takes_the_focus(self):
+        # Issue 170: a start of the app in this file never shows JP a window, and Windows still counts the window as shown, so the tests of hiding and showing judge it.
+        self.serve()
+        pid = self.launch().pid
+        present(self.page(), "#main .conv .opening h1")
+        self.assertTrue(wait_for(lambda: window_state(pid)[:2] == (True, DESKTOP)), window_state(pid))
+        handle = window_of(pid)
+        self.assertIsNone(on_screen(handle))
+        self.assertNotEqual(user.GetForegroundWindow(), handle)
 
     def test_a_pasted_or_dropped_picture_lands_in_the_message_and_no_file_address_replaces_the_page(self):
         # Issue 113. A picture made in the page has no path on disk, so the shell gives none and the page saves it through the service, as it does a paste.
