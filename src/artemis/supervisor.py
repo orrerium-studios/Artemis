@@ -165,9 +165,20 @@ def blockers(reason, repo):
 
 
 def blocked_on(entry):
-    # The issues a blocked entry waits on; a ledger written before issue 107 holds 1 pair, not a list of them.
+    # The issues a blocked entry waits on. A ledger written before issue 107 holds 1 pair, which that release read with the session's own repository
+    # for "frappe-stack #1", so the pair is read again from the BLOCKED: line it keeps (issue 119: [studiopolicy, 1], closed, resumed the session at once).
     on = entry.get("blocked_on") or []
-    return [on] if on and isinstance(on[0], str) else [list(pair) for pair in on]
+    if on and isinstance(on[0], str):
+        return blockers(entry.get("blocked") or "", entry["repo"]) or [list(on)]
+    return [list(pair) for pair in on]
+
+
+def item_state(slug, number):
+    # "open" or "closed" for 1 issue or pull request, as GitHub's issues API gives both; None when GitHub cannot be read or has no such item.
+    # The open-issue list holds no pull request, so an open draft pull request a BLOCKED: line names was read as closed (issue 119).
+    found = producer.gh_json("api", f"repos/{slug}/issues/{number}")
+    state = found.get("state") if isinstance(found, dict) else None
+    return state if state in ("open", "closed") else None
 
 
 def ended_blocked(session_id):
@@ -241,15 +252,21 @@ def follow(held, running, lister, puller):
         if not entry.get("sdk"):
             continue
         if entry.get("state") == "blocked" and entry.get("blocked_on"):
-            # It waits until 1 of the issues its BLOCKED: line names closes; an issue GitHub cannot be read about counts as unchanged (issue 107).
+            # It waits until 1 of the issues or pull requests its BLOCKED: line names closes; 1 GitHub cannot be read about counts as unchanged (issue 107).
+            # One missing from the open-issue list is closed only when GitHub says so: it may be an open pull request (issue 119).
             closed, still = None, []
-            for slug, number in blocked_on(entry):
+            entry["blocked_on"] = blocked_on(entry)
+            for slug, number in entry["blocked_on"]:
                 issues = lister(slug)
                 if issues is None:
                     continue
                 if number in {issue["number"] for issue in issues}:
                     still.append(slug)
-                elif closed is None:
+                    continue
+                state = item_state(slug, number)
+                if state == "open":
+                    still.append(slug)
+                elif state == "closed" and closed is None:
                     closed = f"{slug}#{number}"
             if closed:
                 entry["state"], entry["attempts"] = "running", 0

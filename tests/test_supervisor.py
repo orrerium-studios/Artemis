@@ -65,6 +65,9 @@ class Case(unittest.TestCase):
         self.running, self.started, self.load = Running(), [], 10
         self.issues = {"orrerium-studios/" + os.path.basename(repo): [] for repo in REPOS}
         self.ready, self.pulls = {}, {}
+        # GitHub's state of 1 issue or pull request: open when the open-issue list holds it or it is an open pull request of self.open_pulls, unread when its repository is.
+        self.open_pulls = {}
+        self.patch(supervisor, "item_state", lambda slug, number: None if self.issues.get(slug) is None else "open" if number in {one["number"] for one in self.issues[slug]} or number in self.open_pulls.get(slug, ()) else "closed")
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -287,6 +290,11 @@ class FollowCase(Case):
 SAID_212 = ("BLOCKED: frappe-stack #1 (in progress), studio-issues #1 and studio-issues #3 (decided \"do\", not claimed) must give those repositories "
             "a `working` line with required checks before they can take `auto-merge.yml`.")
 ON_212 = [["orrerium-studios/frappe-stack", 1], ["orrerium-studios/studio-issues", 1], ["orrerium-studios/studio-issues", 3]]
+# The same session's line at 00:34 UTC on 2026-12-11, which the release before issue 107 recorded as StudioPolicy #1 (issue 119).
+SAID_212_LATER = ("frappe-stack #1 (labeled in progress, unchanged since 2026-12-06) and studio-issues #1 (in progress, draft pull request #7 not merged, "
+                  "default branch still `release`) must give those repositories a `working` line with required checks before they can take `auto-merge.yml`. "
+                  "studio-issues #3 is decided \"do\" and not claimed.")
+ON_212_LATER = [["orrerium-studios/frappe-stack", 1], ["orrerium-studios/studio-issues", 1], ["orrerium-studios/studio-issues", 7], ["orrerium-studios/studio-issues", 3]]
 
 
 class BlockedCase(Case):
@@ -364,6 +372,48 @@ class BlockedCase(Case):
         self.ledger(state="blocked", blocked="Nowhere #1", blocked_on=[["orrerium-studios/Nowhere", 1]])
         self.supervise()
         self.assertEqual(self.running.resumed, [])
+
+    def test_known_bad_issues_of_2_other_repositories_never_resume_on_the_closed_issue_of_the_same_number_in_its_own(self):
+        # Issue 119: StudioPolicy #1 is a closed pull request; the line names #1 of frappe-stack and of studio-issues, both open.
+        self.assertNotIn(1, {one["number"] for one in self.issues["orrerium-studios/StudioPolicy"]})
+        self.assertEqual(supervisor.blockers(SAID_212_LATER, "orrerium-studios/StudioPolicy"), ON_212_LATER)
+        self.assertEqual(supervisor.blockers("#1", "orrerium-studios/StudioPolicy"), [["orrerium-studios/StudioPolicy", 1]])
+        self.ledger()
+        self.running.live["p"] = Live("idle", "BLOCKED: " + SAID_212_LATER)
+        self.open_pulls["orrerium-studios/studio-issues"] = [7]
+        for _ in range(3):
+            self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.assertEqual((self.entry()["state"], self.entry()["blocked_on"]), ("blocked", ON_212_LATER))
+
+    def test_known_bad_a_ledger_pair_written_before_issue_107_is_read_again_from_its_line(self):
+        # Issue 119: the release before 107 recorded "frappe-stack #1 ..." as [studiopolicy, 1], which is closed, and the next pass resumed the session at once.
+        self.ledger(state="blocked", blocked=SAID_212_LATER, blocked_on=["orrerium-studios/StudioPolicy", 1])
+        self.open_pulls["orrerium-studios/studio-issues"] = [7]
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.assertEqual(self.entry()["blocked_on"], ON_212_LATER)
+
+    def test_known_bad_an_open_draft_pull_request_the_line_names_is_not_read_as_closed(self):
+        # Issue 119: studio-issues #7 is an open draft pull request, which no open-issue list holds, and the session was resumed as if it had closed.
+        self.ledger(state="blocked", blocked="orrerium-studios/studio-issues#7", blocked_on=[["orrerium-studios/studio-issues", 7]])
+        self.open_pulls["orrerium-studios/studio-issues"] = [7]
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.open_pulls["orrerium-studios/studio-issues"] = []
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.running.why), (["p"], "orrerium-studios/studio-issues#7, which blocked it, is closed"))
+
+
+class ItemStateCase(unittest.TestCase):
+    # Issue 119: the state of an issue or pull request is GitHub's, from its issues API, which serves both.
+    def test_the_state_is_read_from_the_issues_api_and_an_unread_item_has_none(self):
+        asked, answers = [], iter([{"state": "open", "pull_request": {"merged_at": None}}, {"state": "closed"}, [], {"message": "Not Found"}])
+        real = producer.gh_json
+        producer.gh_json = lambda *words: asked.append(words) or next(answers)
+        self.addCleanup(setattr, producer, "gh_json", real)
+        self.assertEqual([supervisor.item_state("orrerium-studios/studio-issues", 7) for _ in range(4)], ["open", "closed", None, None])
+        self.assertEqual(asked[0], ("api", "repos/orrerium-studios/studio-issues/issues/7"))
 
 
 class ResetCase(unittest.TestCase):
