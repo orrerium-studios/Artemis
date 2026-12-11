@@ -156,9 +156,11 @@ async function loadProject() {
   const p = await reply.json();
   const sessions = p.sessions.length ? "<ul>" + p.sessions.map(s => "<li><b>" + plain(s.title || s.id) + "</b>: " + plain(s.state || s.ledger) + (s.blocked ? ", blocked: " + plain(s.blocked) : "") + "</li>").join("") + "</ul>" : "<p>Artemis started no session here.</p>";
   const issues = p.issues.length ? "<ul>" + p.issues.map(i => "<li>#" + i.number + " " + plain(i.title) + (i.labels.length ? ' <span class="wait">' + plain(i.labels.join(", ")) + "</span>" : "") + "</li>").join("") + "</ul>" : "<p>No open issue.</p>";
+  // A parked project's handed-off issues wait with it, and start once it is active again (issue 194).
+  const held = "<h2>Waiting with the project</h2>" + ((p.waiting || []).length ? "<p>Each starts once the project is active again, defects first.</p><ul>" + p.waiting.map(i => "<li>#" + i.number + " " + plain(i.title) + "</li>").join("") + "</ul>" : "<p>No handed-off issue waits here.</p>");
   body.innerHTML = "<h1>" + plain(p.name) + (p.active ? "" : " (parked)") + "</h1>" + (p.slug ? '<p class="wait">' + plain(p.slug) + "</p>" : "") +
     "<h2>State</h2><ul>" + p.state.map(line => "<li>" + plain(line) + "</li>").join("") + "</ul>" +
-    "<h2>Sessions</h2>" + sessions + "<h2>Open issues</h2>" + issues +
+    "<h2>Sessions</h2>" + sessions + (p.active ? "" : held) + "<h2>Open issues</h2>" + issues +
     '<h2>Morning report</h2><div class="card">' + (p.report || "<p>The morning report has no section for this project yet.</p>") + "</div>" +
     '<p><button type="button" id="talk-about">Talk with ' + plain(document.title) + " about " + plain(p.name) + "</button></p>" +
     '<h2>Change</h2><p>A change is a pull request into StudioOperations, made by a session ' + plain(document.title) + " starts; it takes effect once it merges and installs.</p>" +

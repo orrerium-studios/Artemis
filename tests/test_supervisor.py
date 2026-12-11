@@ -72,6 +72,9 @@ class Case(unittest.TestCase):
         self.patch(producer, "DATA", self.root)
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
         self.patch(supervisor, "started_elsewhere", lambda since=None: set())
+        # The parked repositories' names, which StudioOperations' studio_audit.json lists as routine.parked (issue 194).
+        self.parked = set()
+        self.patch(supervisor, "parked_names", lambda: self.parked)
         # The open handed-off issues of the organization as GitHub's search gives them, as (slug, number, title, labels) (issue 181).
         self.search = []
         # No test pass builds a real knowledge index, which reads GitHub.
@@ -118,8 +121,8 @@ class Case(unittest.TestCase):
         self.adopted.append((slug, entry["issues"], entry["title"]))
         return entry
 
-    def supervise(self):
-        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull,
+    def supervise(self, repos=REPOS):
+        return supervisor.supervise(repos, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull,
                                     lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
 
     def pull(self, slug, branch, issues=()):
@@ -228,6 +231,49 @@ class StartCase(Case):
         self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "asked JP", "issues": [4], "why": "its repository is not one the routine covers"}, first)
         self.assertNotIn("asked JP", [one["did"] for one in second])
         self.assertEqual([one["did"] for one in second if one["repo"].endswith("Beam")], ["start failed"])
+
+    def test_known_bad_a_parked_repositorys_handed_off_issue_waits_with_its_project_and_is_no_question(self):
+        # Known bad: on 2026-12-11 00:25 Artemis put questions 56 to 59 to JP, 1 for each of Starscream #3 and #4 and SlowLight #4 and #5, as their
+        # repositories are not covered; a parked one's issues wait with its project instead (JP, 2026-12-11, issue 194). A repository neither covered
+        # nor parked still raises its question, as the gap C101 names.
+        coordinator.write_ledger({"limit": {"value": 3}})
+        before = supervisor.ask_not_started("orrerium-studios/Starscream", 3, "Fly", "its repository is not one the daily routine covers (C101), so Artemis starts no session for it")
+        self.parked = {"slowlight", "starscream"}
+        self.search = [("orrerium-studios/SlowLight", 4, "Fix the sky", {"handed off", "found", "do"}), ("orrerium-studios/SlowLight", 5, "A crash", {"handed off", "found", "do", "bug"}),
+                       ("orrerium-studios/Starscream", 3, "Fly", {"handed off", "found", "do"}), ("orrerium-studios/Starscream", 6, "Claimed", {"handed off", "found", "do", "in progress"}),
+                       ("orrerium-studios/Elsewhere", 2, "Uncovered", {"handed off", "found", "do"})]
+        done = self.supervise()
+        self.assertEqual([one["question"] for one in producer.store().questions("open")],
+                         ["Artemis cannot start orrerium-studios/Elsewhere#2 Uncovered, which a session handed off to it: its repository is not one the daily routine covers (C101), so Artemis starts no session for it"])
+        self.assertEqual(producer_store.asked(producer.store(), before)["status"], "withdrawn")
+        self.assertIn({"did": "withdrew", "question": before, "why": "its repository is parked, so its issue waits with its project"}, done)
+        self.assertEqual(coordinator.read_ledger()["held"], [["orrerium-studios/slowlight", 4], ["orrerium-studios/slowlight", 5], ["orrerium-studios/starscream", 3]])
+        self.assertEqual(self.started, [])
+        # A later pass whose search GitHub could not answer keeps the record of the repositories still parked.
+        self.search = []
+        self.supervise()
+        self.assertEqual(len(coordinator.read_ledger()["held"]), 3)
+
+    def test_known_bad_once_a_project_is_active_again_its_held_issues_start_defects_first_at_the_pace_of_every_start(self):
+        # Issue 194: when SlowLight leaves routine.parked, its held issues start on the next passes, the defect first, at most adoptions_per_pass in
+        # 1 pass and none while the processors are busy; a handed-off issue that never waited with a parked project starts as before.
+        coordinator.write_ledger({"limit": {"value": 5}, "held": [["orrerium-studios/slowlight", 4], ["orrerium-studios/slowlight", 5], ["orrerium-studios/starscream", 3]]})
+        self.parked = {"starscream"}
+        self.issues["orrerium-studios/SlowLight"] = [issue(4, "handed off", "found", "do"), issue(5, "handed off", "found", "do", "bug")]
+        self.issues["orrerium-studios/Beam"] = [issue(9, "handed off", "found", "do")]
+        repos = REPOS + ["C:/s/SlowLight"]
+        self.cpu = 95
+        done = self.supervise(repos)
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [9])])
+        self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "held", "issues": [5], "why": "the PC's processors are 95% in use, at or over 85%"}, done)
+        self.cpu = 10
+        done = self.supervise(repos)
+        self.assertEqual(self.started[1:], [("orrerium-studios/SlowLight", [5])])
+        self.assertEqual([one["did"] for one in done if one.get("issues") == [4]], ["waiting"])
+        self.assertEqual(coordinator.read_ledger()["held"], [["orrerium-studios/slowlight", 4], ["orrerium-studios/starscream", 3]])
+        self.supervise(repos)
+        self.assertEqual(self.started[2:], [("orrerium-studios/SlowLight", [4])])
+        self.assertEqual(coordinator.read_ledger()["held"], [["orrerium-studios/starscream", 3]])
 
     def test_a_start_that_fails_leaves_the_others_going(self):
         self.ready = {"orrerium-studios/Beam": [(1, "Work")], "orrerium-studios/StudioPolicy": [(2, "Work")]}
