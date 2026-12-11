@@ -984,6 +984,67 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(json.loads(urllib.request.urlopen(base + "/settings", timeout=10).read())["effort"], "")
         self.assertEqual(len(json.loads(urllib.request.urlopen(base + "/activity", timeout=10).read())["days"]), 7)
 
+    def state_while_held(self, path, held):
+        # Asks path in a thread of its own while held keeps its file read waiting, and returns what /state answers meanwhile and what path
+        # answers once let go: a handler that reads a file on the event loop holds every request of the page while the file stalls (issue 248).
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        held(entered, release)
+        base, _ = self.served(Runner())
+        answered = []
+        asked = threading.Thread(target=lambda: answered.append(json.loads(urllib.request.urlopen(base + path, timeout=10).read())), daemon=True)
+        asked.start()
+        self.assertTrue(entered.wait(10), f"{path} never reached its file read")
+        try:
+            status = urllib.request.urlopen(base + "/state", timeout=3).status
+        except OSError as error:
+            status = f"{type(error).__name__}: {error}"
+        release.set()
+        asked.join(10)
+        return status, answered
+
+    def test_state_answers_while_sessions_waits_on_the_ledger(self):
+        from artemis import coordinator, sessions
+        read_ledger = coordinator.read_ledger
+        stopped = {"session_id": "s1", "title": "Artemis: #1 One", "repo": "orrerium-studios/artemis", "sdk": True, "state": "stopped"}
+
+        def held(entered, release):
+            # Only the read /sessions makes for its stopped sessions waits: /state reads the ledger too, off the event loop.
+            def waiting():
+                if sys._getframe(1).f_code.co_name == "stopped_views":
+                    entered.set()
+                    release.wait(10)
+                return {"started": [stopped]}
+            self.addCleanup(setattr, coordinator, "read_ledger", read_ledger)
+            coordinator.read_ledger = waiting
+            self.addCleanup(setattr, sessions, "RUNNING", sessions.RUNNING)
+            sessions.RUNNING = None
+        status, answered = self.state_while_held("/sessions", held)
+        self.assertEqual((status, [[one["id"] for one in listed] for listed in answered]), (200, [["s1"]]))
+
+    def test_state_answers_while_one_session_waits_on_its_process_records(self):
+        from artemis import sessions
+
+        def held(entered, release):
+            # /state lists the running sessions through view and the service's pass tidies them; only the read of 1 session's records waits.
+            class Running:
+                def one(self, session_id):
+                    entered.set()
+                    release.wait(10)
+                    return {"id": session_id, "state": "running"}
+
+                def view(self):
+                    return []
+
+                def tidy(self):
+                    pass
+
+                def close(self):
+                    pass
+            self.addCleanup(setattr, sessions, "RUNNING", sessions.RUNNING)
+            sessions.RUNNING = Running()
+        self.assertEqual(self.state_while_held("/sessions/one?id=s1", held), (200, [{"id": "s1", "state": "running"}]))
+
     def test_an_open_event_stream_reads_through_1_kept_connection_and_lets_go_of_it_when_it_ends(self):
         # Issue 216: opening the store's file stalled for seconds at times on this PC, so the stream's quarter-second reads and the window
         # app's fetch of the question it announces open no file while the stream runs, and still see each question as it is written.

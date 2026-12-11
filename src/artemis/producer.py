@@ -833,7 +833,8 @@ def site(runner=None, port=None):
         return {key: values[0] for key, values in urllib.parse.parse_qs((await request.body()).decode("utf-8")).items()}
 
     async def home(request):
-        return HTMLResponse(page(), headers=fresh)
+        # The page's file is read off the event loop, as each file of the service is, so a stall of it holds no other request (issue 248).
+        return HTMLResponse(await run_in_threadpool(page), headers=fresh)
 
     async def state(request):
         return JSONResponse(await run_in_threadpool(view, request.query_params.get("project", "")), headers=fresh)
@@ -845,8 +846,12 @@ def site(runner=None, port=None):
         # Every session Artemis runs, with its state and its steps (issue 69).
         from artemis import sessions
         # With them, each session the ledger holds stopped that no process of Artemis runs, so a stop from before a restart keeps its Resume (issue 193).
-        live = sessions.running().view() if sessions.RUNNING else []
-        return JSONResponse(live + sessions.stopped_views({one["id"] for one in live}), headers=fresh)
+        # Both read files, the session program's process records and the ledger, so they run off the event loop: a stall of either holds no other
+        # request of the page (issue 248).
+        def listed():
+            live = sessions.running().view() if sessions.RUNNING else []
+            return live + sessions.stopped_views({one["id"] for one in live})
+        return JSONResponse(await run_in_threadpool(listed), headers=fresh)
 
     async def session_message(request):
         # JP's message to 1 session, sent as its next turn.
@@ -947,16 +952,20 @@ def site(runner=None, port=None):
     async def session_one(request):
         # The live state of 1 session with every step the window keeps (issue 3).
         from artemis import sessions
-        found = sessions.RUNNING and sessions.RUNNING.one(request.query_params.get("id") or "")
+        # Its view reads the session program's process records, so it runs off the event loop (issue 248).
+        found = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.one, request.query_params.get("id") or "")
         return JSONResponse(found, headers=fresh) if found else PlainTextResponse("Artemis runs no session by that id.", 404)
 
+    def ui_file(name):
+        with open(os.path.join(UI, name), encoding="utf-8") as f:
+            return f.read()
+
     async def asset(request):
-        # The page's own 2 files, and no other file of the folder.
+        # The page's own 2 files, and no other file of the folder, read off the event loop (issue 248).
         name = request.path_params["name"]
         if name not in ("app.css", "app.js"):
             return PlainTextResponse("Not found", 404)
-        with open(os.path.join(UI, name), encoding="utf-8") as f:
-            return PlainTextResponse(f.read(), media_type="text/css; charset=utf-8" if name.endswith(".css") else "text/javascript; charset=utf-8", headers=fresh)
+        return PlainTextResponse(await run_in_threadpool(ui_file, name), media_type="text/css; charset=utf-8" if name.endswith(".css") else "text/javascript; charset=utf-8", headers=fresh)
 
     async def acts(request):
         return JSONResponse(await run_in_threadpool(activity), headers=fresh)
