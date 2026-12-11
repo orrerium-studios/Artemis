@@ -146,7 +146,8 @@ class AppCase(unittest.TestCase):
         env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", **TEST_WINDOW}
         # The program's own output goes to a file in its profile, so a test that fails to reach it can say what the program reported.
         with open(os.path.join(self.profile, f"output-{len(self.procs)}.txt"), "wb") as output:
-            proc = subprocess.Popen([EXE, "--remote-debugging-port=0", f"--user-data-dir={self.profile}", *extra], env=env, stdout=output, stderr=output)
+            # The browser engine's own log, with its time stamps, goes there too (16 lines for a whole start), so a stall shows the last step it reached (issue 187).
+            proc = subprocess.Popen([EXE, "--remote-debugging-port=0", f"--user-data-dir={self.profile}", "--enable-logging=stderr", "--v=1", *extra], env=env, stdout=output, stderr=output)
         self.procs.append(proc)
         return proc
 
@@ -156,7 +157,7 @@ class AppCase(unittest.TestCase):
         for number, proc in enumerate(self.procs):
             with open(os.path.join(self.profile, f"output-{number}.txt"), "rb") as output:
                 lines = [line for line in output.read().decode("utf-8", "replace").splitlines() if line.strip()]
-            told.append(f"program {number}: exit {proc.poll()}, processor seconds {cpu_seconds(proc.pid)}, processes under it {len(children(proc.pid))}, output: {' | '.join(lines[-5:])}")
+            told.append(f"program {number}: exit {proc.poll()}, processor seconds {cpu_seconds(proc.pid)}, processes under it {len(children(proc.pid))}, output: {' | '.join(line[:200] for line in lines[-12:])}")
         return "; ".join(told)
 
     def debug_port(self):
