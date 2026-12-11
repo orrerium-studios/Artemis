@@ -545,8 +545,11 @@ def talk_now(project=""):
 
 def sweep_questions(moment=None):
     # Withdraws each open question of a working session that nothing waits on any more, and journals each (issue 84).
-    from artemis import sessions
+    from artemis import coordinator, sessions
     live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")] if sessions.RUNNING else []
+    # A session of Artemis's the ledger still holds running waits on its questions too: a restart of the service ended its program, and it
+    # resumes on the next pass and gets JP's answer then (issue 208).
+    live += [entry["session_id"] for entry in coordinator.read_ledger()["started"] if entry.get("sdk") and entry.get("state", "running") == "running" and entry.get("session_id")]
     gone = producer_store.stale(store(), live, CONFIG["question_wait_seconds"], moment or now())
     for one in gone:
         if producer_store.withdraw(store(), one, "nothing waits on it any more", stamp()):
