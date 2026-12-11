@@ -1030,7 +1030,7 @@ def site(runner=None, port=None):
 
 
 class Served:
-    # The page on this PC only, on uvicorn; it offers the 4 calls the service and the tests use: the address, run, stop and close.
+    # The page on this PC only, on uvicorn; it offers the 5 calls the service and the tests use: the address, run, wait until it listens, stop and close.
     def __init__(self, runner=None, port=None):
         import uvicorn
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1045,6 +1045,16 @@ class Served:
             self.server.run(sockets=[self.socket])
         finally:
             self.ended.set()
+
+    def listening(self, seconds):
+        # True once uvicorn listens on the socket, False when the server ended first or the seconds passed. The socket is bound before uvicorn
+        # listens on it, and Windows refuses a request to a port bound but not listening after 2.05 s (WinError 10061, issue 200).
+        deadline = time.monotonic() + seconds
+        while not self.server.started:
+            if self.ended.is_set() or time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
 
     def shutdown(self):
         # Asks the server to stop and waits for it, so the socket is closed only once nothing is using it.
