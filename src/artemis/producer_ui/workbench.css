@@ -145,8 +145,11 @@ button.title:disabled { opacity: 1; cursor: default; }
 .moves { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .asks { font-weight: 600; white-space: pre-wrap; }
 .choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-.own { display: flex; gap: 6px; align-items: flex-end; flex-wrap: wrap; }
-.own textarea { flex: 1 1 16rem; }
+/* The answer box takes the card's whole width, with Answer, Reply and Skip on the row below it, at every width (draft 4; the master's review, fix 3). */
+.own { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.own > label { flex: 1 1 100%; display: block; }
+.own textarea { width: 100%; }
+.asked .context { margin: 8px 0 4px; white-space: pre-wrap; }
 .opening-card { margin-bottom: 12px; }
 .opening h1 { margin-top: 0; font-size: 16px; line-height: 22px; }
 .composer { display: flex; gap: 8px; align-items: flex-end; padding: 12px 20px 16px; border-top: 1px solid var(--stroke2); background: var(--bg1); }
@@ -258,7 +261,6 @@ button.status-item:hover { background: var(--bg-hover); }
 .asked { background: var(--bg1); border: 1px solid var(--stroke2); border-left: 4px solid var(--warn); margin: 12px 20px; }
 .asked + .scroll { border-top: 1px solid var(--stroke2); }
 .asked .source { color: var(--warn); font-size: 13px; font-weight: 600; margin: 0; flex: 1; }
-.own textarea { flex: 1 1 100%; }
 .editor > .group > .group-body > .pane { flex: 1; }
 
 /* The master chat panel docked on the right (Teams' and Outlook's Copilot pane; VS Code, Secondary Side Bar): a slim tab, or the master chat. */

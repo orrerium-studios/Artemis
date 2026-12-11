@@ -150,7 +150,7 @@ const STEP_WORDS = {
   Read: ["read 1 file", "read N files"], Edit: ["edited 1 file", "edited N files"], MultiEdit: ["edited 1 file", "edited N files"], Write: ["wrote 1 file", "wrote N files"],
   NotebookEdit: ["edited 1 notebook", "edited N notebooks"], Bash: ["ran 1 command", "ran N commands"], PowerShell: ["ran 1 command", "ran N commands"],
   Glob: ["listed files once", "listed files N times"], Grep: ["searched once", "searched N times"], WebSearch: ["searched the web once", "searched the web N times"],
-  WebFetch: ["read 1 web page", "read N web pages"], Agent: ["handed 1 task to a helper", "handed N tasks to helpers"], Task: ["handed 1 task to a helper", "handed N tasks to helpers"],
+  WebFetch: ["read 1 web page", "read N web pages"], AskUserQuestion: ["asked you 1 question", "asked you N questions"], Agent: ["handed 1 task to a helper", "handed N tasks to helpers"], Task: ["handed 1 task to a helper", "handed N tasks to helpers"],
 };
 function stepsSummary(steps) {
   const counts = new Map();
@@ -176,6 +176,34 @@ function stepsSummary(steps) {
   const line = said.join(", ") || plural(steps.length, "step", "steps");
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
+
+// A question as the card shows it, as draft 4 draws it: the 1 question sentence in bold, the context before it in normal weight, and the lines
+// that say which standards were checked with Artemis's grey note of what it checked; a record's path reads as words (the master's review, fix 1).
+function askedParts(question, checked) {
+  // The lines that name the standards checked go grey; of the rest, the last sentence that ends in "?" is the question, all else its context.
+  const lines = String(question || "").split(/\r?\n/);
+  const standards = lines.filter(line => /^\s*(No standard decides|Standards? checked|Standard:)/i.test(line));
+  const rest = lines.filter(line => !standards.includes(line)).join("\n").trim();
+  const end = rest.lastIndexOf("?");
+  let context = "", asks = rest;
+  if (end >= 0) {
+    const before = rest.slice(0, end);
+    const start = Math.max(before.lastIndexOf(". "), before.lastIndexOf("\n"));
+    const after = rest.slice(end + 1).trim();
+    context = [rest.slice(0, start + 1).trim(), after].filter(Boolean).join("\n");
+    asks = rest.slice(start + 1, end + 1).trim();
+  }
+  const grey = standards.concat(checked ? [checked] : []).join(" ");
+  return (context ? '<p class="context">' + inWords(context) + "</p>" : "") + '<p class="asks">' + inWords(asks) + "</p>" + (grey ? '<p class="note screened">' + inWords(grey) + "</p>" : "");
+}
+
+// What a session's answer step says: JP's words, each without the note Artemis adds for the session.
+function answeredWords(text) {
+  let said = [];
+  try { said = Object.values(JSON.parse(text || "{}")).map(one => String(one).split("\n\n")[0]); } catch { said = [String(text || "")]; }
+  return said.length ? "You answered: " + said.join("; ") : "Your answer reached it.";
+}
+
 // A session's start or resume in words: who started or resumed it, for which issues, and why it was resumed when its prompt says so.
 function startedWords(text, issues) {
   const said = text || "";
@@ -370,8 +398,10 @@ class Conv {
       // What the session wrote, as the service rendered it, made safe there (workspace.rendered); plain text when the service sent none.
       if (step.kind === "text") parts.push('<div class="a">' + (step.html != null ? step.html : plain(step.text)) + "</div>");
       else if (step.kind === "message") parts.push('<div class="q">' + plain(step.text) + "</div>");
-      else if (step.kind === "question") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>Asked you: " + plain(step.text) + "</p>");
-      else if (step.kind === "answer") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>Your answer reached it.</p>");
+      // The question itself is in the card while it waits; its line says only that it asked, and the answer once it has one (the master's
+      // review of draft 4, fix 2).
+      else if (step.kind === "question") parts.push('<p class="event" title="' + plain(step.text || "") + '"><span class="at">' + clock(step.at) + "</span>Asked you a question</p>");
+      else if (step.kind === "answer") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>" + plain(answeredWords(step.text)) + "</p>");
       // Its start or resume reads as words; the prompt it was given, commands and all, is in the line's tooltip (the master's review of draft 4, fix 2).
       else if (step.kind === "started") parts.push('<p class="event" title="' + plain(step.text || "") + '"><span class="at">' + clock(step.at) + "</span>" + plain(startedWords(step.text, s.issues)) + "</p>");
       else if (step.kind !== "turn ended") parts.push('<p class="event"><span class="at">' + clock(step.at) + "</span>" + plain(step.kind) + (step.text ? ": " + plain(step.text.slice(0, 300)) : "") + "</p>");
@@ -435,9 +465,9 @@ class Conv {
     const thread = (q.thread || []).map(one => '<p class="note">Asked: ' + plain(one.asked) + '</p><p class="mine">You replied: ' + plain(one.reply) + "</p>").join("");
     const own = q.replied != null
       ? '<p class="mine">You replied: ' + plain(q.replied) + '</p><p class="note">The session has your reply; its response comes here when it asks again.</p><p><button type="button" class="subtle settle">It is answered</button></p>'
-      : '<div class="choices"></div><form class="own"><label class="grow"><span class="hide">Your answer or reply in your own words</span><textarea class="words" rows="1" placeholder="Or answer in your own words"></textarea></label><button>Answer</button><button type="button" class="subtle reply">Reply</button><button type="button" class="subtle skip">Skip</button></form>';
+      : '<div class="choices"></div><form class="own"><label class="grow"><span class="hide">Your answer or reply in your own words</span><textarea class="words" rows="2" placeholder="Or answer in your own words"></textarea></label><button>Answer</button><button type="button" class="subtle reply">Reply</button><button type="button" class="subtle skip">Skip</button></form>';
     const moves = list.length > 1 ? '<span class="moves note"><button type="button" class="subtle icon-button previous" aria-label="Previous question">&lsaquo;</button>' + (at + 1) + " of " + list.length + '<button type="button" class="subtle icon-button next" aria-label="Next question">&rsaquo;</button></span>' : "";
-    box.innerHTML = '<div class="card-head"><h2 class="source">' + plain(sourceOf(q, this.item.kind === "session")) + "</h2>" + moves + "</div>" + thread + '<p class="asks">' + plain(q.question) + "</p>" + (screened(q.why) ? '<p class="note screened">' + plain(screened(q.why)) + "</p>" : "") + own;
+    box.innerHTML = '<div class="card-head"><h2 class="source">' + plain(sourceOf(q, this.item.kind === "session")) + "</h2>" + moves + "</div>" + thread + askedParts(q.question, screened(q.why)) + own;
     const field = box.querySelector(".words");
     if (typing && field) { field.value = typing; if (hadFocus) field.focus(); }
     // Every answer goes into the master chat, with the question it answers (#137); an answer given in 1 place clears the question in both.

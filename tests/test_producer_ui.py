@@ -174,6 +174,15 @@ class PageCase(unittest.TestCase):
         self.assertIn("Beam #4 asks", asked)
         self.assertIn("1 of 2", asked)
         self.assertEqual(self.page.locator(self.main(".asked .choices button")).all_inner_texts(), ["lane-i", "lane-k", "game-build"])
+        # The answer box spans the card, with Answer, Reply and Skip on the row below it, wide or narrow (the second review of draft 4, fix 3).
+        for width in (1280, 420):
+            self.page.set_viewport_size({"width": width, "height": 900})
+            box = self.page.evaluate("""(() => { const f = document.querySelector('#main .asked .own'), t = f.querySelector('.words'), b = f.querySelector('button');
+                const r = f.getBoundingClientRect(), w = t.getBoundingClientRect(), a = b.getBoundingClientRect();
+                return {spare: r.width - w.width, below: a.top >= w.bottom - 1}; })()""")
+            self.assertLess(box["spare"], 4, width)
+            self.assertTrue(box["below"], width)
+        self.page.set_viewport_size({"width": 1100, "height": 860})
         self.assertTrue(self.page.evaluate("document.activeElement.classList.contains('box')"))
         # No row of the list repeats a question (docs/DECISIONS.md:40), and the panel is hidden while the master chat is open here.
         self.assertNotIn("Which place holds the game?", self.page.inner_text("#list-body"))
@@ -195,8 +204,9 @@ class PageCase(unittest.TestCase):
         self.assertTrue(self.page.evaluate("!!document.querySelector('#main .conv .scroll .asked')"))
         # A session's run of tool calls reads in plain words, as draft 4 draws it (fix 1).
         said = self.page.evaluate("""stepsSummary([{kind: "tool", text: "Bash: git status"}, {kind: "allowed", text: "Bash: git status"}, {kind: "tool", text: "Bash: ls"},
-                                                    {kind: "tool", text: "Read: a.py"}, {kind: "tool", text: "Grep: Open in"}, {kind: "denied", text: "Bash: rm"}])""")
-        self.assertEqual(said, "Ran 2 commands, read 1 file, searched for Open in, 1 call refused")
+                                                    {kind: "tool", text: "Read: a.py"}, {kind: "tool", text: "Grep: Open in"}, {kind: "denied", text: "Bash: rm"},
+                                                    {kind: "tool", text: "AskUserQuestion: {}"}])""")
+        self.assertEqual(said, "Ran 2 commands, read 1 file, searched for Open in, asked you 1 question, 1 call refused")
         self.assertEqual(self.errors, [])
 
     def test_the_message_box_stays_inside_the_window_at_every_size_and_nothing_scrolls_sideways(self):
@@ -547,6 +557,17 @@ class PageCase(unittest.TestCase):
         shown = self.page.evaluate("inWords('its last pass at 2026-12-11T01:54:33-08:00; question 52 from ProtoZoa docs/DECISIONS.md:217')")
         self.assertNotIn("2026-12-11T", shown)
         self.assertIn('title="ProtoZoa docs/DECISIONS.md:217">a ruling of ProtoZoa</span>', shown)
+        # The second review, fixes 1 and 2. Known bad: the card showed a session's whole message in bold, paths and the standards line with it,
+        # and the session's line above it repeated the whole question. Only the question sentence is bold; its context is plain, the standards
+        # line grey, a path a ruling's words; the session's line says it asked, and what JP answered once he has.
+        card = self.page.evaluate("""(() => { const d = document.createElement('div'); d.innerHTML = askedParts(
+            'ProtoZoa pricing moves into its own repository (StudioPolicy docs/DECISIONS.md:32). What is the new repository named?\\nNo standard decides: PEP 8 sets only the import name.',
+            'Artemis checked the decision logs.');
+            return {context: d.querySelector('.context').innerText, asks: d.querySelector('.asks').innerText, grey: d.querySelector('.screened').innerText}; })()""")
+        self.assertEqual(card["asks"], "What is the new repository named?")
+        self.assertEqual(card["context"], "ProtoZoa pricing moves into its own repository (a ruling of StudioPolicy).")
+        self.assertEqual(card["grey"], "No standard decides: PEP 8 sets only the import name. Artemis checked the decision logs.")
+        self.assertEqual(self.page.evaluate("answeredWords(JSON.stringify({'Which name?': 'ModelPricing\\n\\n(Artemis: file it)'}))"), "You answered: ModelPricing")
         self.assertEqual(self.errors, [])
 
     def test_jp_resumes_a_stopped_session_from_its_pane_and_a_resume_the_pace_holds_says_it_is_queued(self):
