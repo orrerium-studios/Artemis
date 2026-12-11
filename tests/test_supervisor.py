@@ -15,6 +15,8 @@ from studio_jobs import jobs
 REPOS = ["C:/s/StudioPolicy", "C:/s/Beam", "C:/s/ProtoZoa"]
 # The real hold on the PC's sleep, which every pass of these tests replaces with a stand-in.
 KEEP_AWAKE = supervisor.keep_awake
+# The real read of the starts other sessions recorded, which every pass of these tests replaces with a stand-in.
+STARTED_ELSEWHERE = supervisor.started_elsewhere
 
 
 def issue(number, *tags, title="Work"):
@@ -69,7 +71,9 @@ class Case(unittest.TestCase):
         self.root = os.path.realpath(tempfile.mkdtemp())
         self.patch(producer, "DATA", self.root)
         self.patch(jobs, "github_slug", lambda repo: "orrerium-studios/" + os.path.basename(repo))
-        self.patch(supervisor, "started_elsewhere", lambda: set())
+        self.patch(supervisor, "started_elsewhere", lambda since=None: set())
+        # The open handed-off issues of the organization as GitHub's search gives them, as (slug, number, title, labels) (issue 181).
+        self.search = []
         # No test pass builds a real knowledge index, which reads GitHub.
         self.patch(knowledge, "start_if_due", lambda: None)
         # No test pass starts a real night of forward planning.
@@ -115,7 +119,8 @@ class Case(unittest.TestCase):
         return entry
 
     def supervise(self):
-        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull, self.adopt, lambda: self.names, lambda: self.cpu)
+        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull,
+                                    lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
 
     def pull(self, slug, branch, issues=()):
         # The pull request of the branch, or else 1 that closes an issue of the group, kept in self.pulls under "closes #<number>" (issue 121).
@@ -158,13 +163,71 @@ class StartCase(Case):
         self.assertEqual(self.adopted, [])
         self.assertIn({"repo": "orrerium-studios/Beam", "did": "passed over", "why": "group #5 is in progress in another session (C27)"}, done)
 
-    def test_a_handed_off_issue_starts_when_no_group_is_ready_unless_a_session_started_it(self):
+    def test_a_handed_off_issue_starts_unless_a_session_started_it_in_the_grace_period(self):
         self.issues["orrerium-studios/Beam"] = [issue(9, "handed off", "found", "do")]
         self.issues["orrerium-studios/ProtoZoa"] = [issue(10, "handed off", "found", "do")]
-        self.patch(supervisor, "started_elsewhere", lambda: {("orrerium-studios/protozoa", 10)})
+        self.patch(supervisor, "started_elsewhere", lambda since=None: {("orrerium-studios/protozoa", 10)})
         coordinator.write_ledger({"limit": {"value": 3}})
         self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/Beam", [9])])
+
+    def test_only_a_start_recorded_in_the_grace_period_holds_a_handed_off_issue(self):
+        # Issue 181: a start another session recorded whose session never claimed its issue held it from Artemis forever.
+        folder = os.path.join(self.root, "local")
+        os.makedirs(os.path.join(folder, "OrreriumStudios", "sessions"))
+        with open(os.path.join(folder, "OrreriumStudios", "sessions", "started.jsonl"), "w", encoding="utf-8") as f:
+            f.write('{"started": "2026-12-10T22:00:00+00:00", "repo": "orrerium-studios/Beam", "issue": 1}\n')
+            f.write('{"started": "2026-12-10T23:00:00+00:00", "repo": "orrerium-studios/Beam", "issue": 2}\n')
+            f.write('{"assigned": "2026-12-10T23:10:00+00:00", "repo": "orrerium-studios/Beam", "issue": 3}\nnot json\n')
+        self.patch(os, "environ", {**os.environ, "LOCALAPPDATA": folder})
+        since = datetime.datetime(2026, 12, 10, 22, 30, tzinfo=datetime.timezone.utc)
+        self.assertEqual(STARTED_ELSEWHERE(since), {("orrerium-studios/beam", 2)})
+        self.assertEqual(STARTED_ELSEWHERE(), {("orrerium-studios/beam", 1), ("orrerium-studios/beam", 2), ("orrerium-studios/beam", 3)})
+
+    def test_known_bad_a_handed_off_blocker_starts_ahead_of_other_work_and_beside_a_group_in_progress(self):
+        # Known bad: on 2026-12-10 Artemis #162 blocked the session of #74, which held Artemis's 1 group in progress, so #162 was never started
+        # and the session waited forever (issue 181). The blocker starts first, then a defect, then the rest, then the Ready group.
+        coordinator.write_ledger({"limit": {"value": 1}, "started": [{"session_id": "b", "repo": "orrerium-studios/Beam", "issues": [74], "title": "Beam: #74 Work", "folder": "C:/b",
+                                                                      "branch": "group-74", "sdk": True, "state": "blocked", "blocked": "orrerium-studios/Beam#162", "blocked_on": [["orrerium-studios/Beam", 162]]}]})
+        self.issues["orrerium-studios/Beam"] = [issue(74, "in progress", "do"), issue(162, "handed off", "found", "do")]
+        self.issues["orrerium-studios/StudioPolicy"] = [issue(30, "handed off", "found", "do")]
+        self.issues["orrerium-studios/ProtoZoa"] = [issue(20, "handed off", "found", "do", "bug")]
+        self.ready["orrerium-studios/StudioPolicy"] = [(31, "Work")]
+        done = self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [162])])
+        self.assertIn({"repo": "orrerium-studios/ProtoZoa", "did": "waiting", "issues": [20], "why": "1 sessions run and the limit is 1"}, done)
+        held = coordinator.read_ledger()
+        self.assertTrue(held["started"][1]["handed_off"])
+        coordinator.write_ledger({**held, "limit": {"value": 4}})
+        self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [162]), ("orrerium-studios/ProtoZoa", [20]), ("orrerium-studios/StudioPolicy", [30]), ("orrerium-studios/StudioPolicy", [31])])
+        self.assertEqual(self.running.resumed, [])
+
+    def test_a_ready_group_that_names_a_handed_off_issue_just_started_does_not_start_it_again(self):
+        self.issues["orrerium-studios/Beam"] = [issue(9, "handed off", "found", "do")]
+        self.ready["orrerium-studios/Beam"] = [(9, "Work")]
+        coordinator.write_ledger({"limit": {"value": 3}})
+        done = self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [9])])
+        self.assertIn({"repo": "orrerium-studios/Beam", "did": "passed over", "why": "#9 of its Ready group is held by a session Artemis started"}, done)
+
+    def test_known_bad_a_handed_off_issue_artemis_cannot_start_becomes_1_question_to_jp(self):
+        # Known bad: an issue in a repository the routine does not cover, or whose start was refused, was passed over with no question (issue 181).
+        self.issues["orrerium-studios/Beam"] = [issue(9, "handed off", "found", "do", title="Fix the loader")]
+        self.search = [("orrerium-studios/Beam", 9, "Fix the loader", {"handed off", "found", "do"}), ("orrerium-studios/SlowLight", 4, "Fix the sky", {"handed off", "found", "do"}),
+                       ("orrerium-studios/Starscream", 5, "Claimed", {"handed off", "found", "do", "in progress"})]
+
+        def refused(repo, slug, group):
+            raise RuntimeError("Beam is not in the session titles list (C129)")
+        self.start = refused
+        coordinator.write_ledger({"limit": {"value": 3}})
+        first, second = self.supervise(), self.supervise()
+        asked = sorted(one["question"] for one in producer.store().questions("open"))
+        self.assertEqual(asked, ["Artemis cannot start orrerium-studios/Beam#9 Fix the loader, which a session handed off to it: its start was refused: RuntimeError: Beam is not in the session titles list (C129)",
+                                 "Artemis cannot start orrerium-studios/SlowLight#4 Fix the sky, which a session handed off to it: its repository is not one the daily routine covers (C101), so Artemis starts no session for it"])
+        self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "asked JP", "issues": [4], "why": "its repository is not one the routine covers"}, first)
+        self.assertNotIn("asked JP", [one["did"] for one in second])
+        self.assertEqual([one["did"] for one in second if one["repo"].endswith("Beam")], ["start failed"])
 
     def test_a_start_that_fails_leaves_the_others_going(self):
         self.ready = {"orrerium-studios/Beam": [(1, "Work")], "orrerium-studios/StudioPolicy": [(2, "Work")]}
@@ -382,7 +445,7 @@ ON_212_LATER = [["orrerium-studios/frappe-stack", 1], ["orrerium-studios/studio-
 
 
 class BlockedCase(Case):
-    # Issue 107: a session whose last turn ended BLOCKED: is not resumed, after a pass or a restart, until 1 of the issues its line names closes.
+    # Issue 107: a session whose last turn ended BLOCKED: is not resumed, after a pass or a restart, until every issue its line names is closed (issue 181).
     def setUp(self):
         super().setUp()
         self.issues.update({"orrerium-studios/StudioPolicy": [issue(212, "in progress", "do")], "orrerium-studios/frappe-stack": [issue(1, "in progress")],
@@ -434,11 +497,15 @@ class BlockedCase(Case):
         self.supervise()
         self.assertEqual((self.running.resumed, self.running.why), (["p"], "the PC or its service restarted"))
 
-    def test_a_restart_with_a_session_whose_blocker_closed_resumes_it_once(self):
+    def test_known_bad_a_blocked_session_resumes_once_every_blocker_is_closed_and_only_once(self):
+        # Known bad: the session was resumed when 1 of the 3 issues its line named closed, and blocked again on the other 2 (issue 181).
         self.ledger(state="blocked", blocked="frappe-stack #1", blocked_on=ON_212)
         self.issues["orrerium-studios/studio-issues"] = [issue(1, "do")]
         self.supervise()
-        self.assertEqual((self.running.resumed, self.running.why), (["p"], "orrerium-studios/studio-issues#3, which blocked it, is closed"))
+        self.assertEqual(self.running.resumed, [])
+        self.issues["orrerium-studios/studio-issues"], self.issues["orrerium-studios/frappe-stack"] = [], []
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.running.why), (["p"], "orrerium-studios/frappe-stack#1, orrerium-studios/studio-issues#1, orrerium-studios/studio-issues#3, which blocked it, are closed"))
         self.assertEqual(self.entry()["state"], "running")
         self.running.live["p"].state = "working"
         self.supervise()

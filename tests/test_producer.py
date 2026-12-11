@@ -238,6 +238,59 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(self.post(base + "/new").status, 200)
         self.assertEqual(self.state(base)["turns"], [])
 
+    def in_the_gap(self, look):
+        # Runs look in the turn's own thread just after the turn keeps its answer and leaves CHAT_LOCK, where it journals the ask: the moment the
+        # old code still held the question in flight (issue 145).
+        journal = producer.journal
+
+        def looked(entries):
+            if any(entry.get("kind") == "ask" for entry in entries):
+                look()
+            journal(entries)
+        self.addCleanup(setattr, producer, "journal", journal)
+        producer.journal = looked
+        self.addCleanup(producer.WORKING.clear)
+
+    def test_known_bad_no_read_of_the_state_shows_an_answer_both_kept_and_in_flight(self):
+        # Known bad (issue 145): a turn kept its answer and only then ended its question in flight, so a read of the state between the two showed
+        # the answer twice, as a kept turn and as the answer being written, and tests/test_producer_ui.py failed now and then. Each read here falls in that gap.
+        seen = []
+        self.in_the_gap(lambda: seen.append((producer.view(), producer.pulse())))
+        self.assertTrue(producer.start_chat("Where is Aimia?", Runner()))
+        for _ in range(200):
+            if seen and not producer.WORKING:
+                break
+            time.sleep(0.05)
+        (state, beat), = seen
+        self.assertEqual(([turn["q"] for turn in state["turns"]], state["working"], state["partial"]), (["Where is Aimia?"], None, ""))
+        self.assertEqual((beat["turns"], beat["working"]), (1, None))
+
+    def test_a_turn_that_starts_as_the_last_one_ends_keeps_its_question_in_flight(self):
+        # The turn that ended its question in the step that kept its answer never clears the question of a turn JP sent right after it (issue 145).
+        gate, started = threading.Event(), []
+        self.addCleanup(gate.set)
+
+        class Held(Runner):
+            def __call__(self, prompt, resume=None):
+                gate.wait(10)
+                return super().__call__(prompt, resume)
+        self.in_the_gap(lambda: started.append(producer.start_chat("And the Moth?", Held())) if not started else None)
+        self.assertTrue(producer.start_chat("Where is Aimia?", Runner()))
+        for _ in range(200):
+            if started and [turn["q"] for turn in producer.load("chat", {}).get("turns", [])] == ["Where is Aimia?"]:
+                break
+            time.sleep(0.05)
+        # The first turn's thread runs on past its journal; a clear it made would land within this wait.
+        time.sleep(0.3)
+        self.assertEqual(started, [True])
+        self.assertEqual(producer.WORKING.get("question"), "And the Moth?")
+        gate.set()
+        for _ in range(200):
+            if not producer.WORKING:
+                break
+            time.sleep(0.05)
+        self.assertEqual([turn["q"] for turn in producer.load("chat", {})["turns"]], ["Where is Aimia?", "And the Moth?"])
+
     def test_new_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
         # Issue 36: a server that answers with request data unread makes Windows reset the connection, so /new must read the body before its 409. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
         gate = threading.Event()

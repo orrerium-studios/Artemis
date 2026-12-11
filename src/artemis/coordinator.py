@@ -150,7 +150,7 @@ def brief(slug, issues, claim):
         f"Then read each issue with `gh issue view <number> --repo {slug}` and work the group in 1 pull request into working whose text closes each of its issues. "
         "Stay on this group until its pull request merges or it is blocked (JP, 2026-12-10, Artemis docs/DECISIONS.md, compartments). "
         "A problem you find outside this group, or one that blocks it, you open at once with `open_steps.py open --hand-off` and do not fix here: Artemis starts it as its own session. "
-        "When this group is blocked, end your turn with a line that starts `BLOCKED:` and names each issue that blocks it as `owner/repo#number`: Artemis resumes you once 1 of them closes. "
+        "When this group is blocked, end your turn with a line that starts `BLOCKED:` and names each issue that blocks it as `owner/repo#number`: Artemis resumes you once every one of them is closed. "
         "Start and propose no other session (C29)."
     )
 

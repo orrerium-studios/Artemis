@@ -15,7 +15,7 @@ from artemis import coordinator, producer
 SPEC = producer.AUDIT["supervisor"]
 NO_WINDOW = producer.NO_WINDOW
 # The labels that put an issue in a state: open_steps.json of StudioPolicy names them, and the supervisor reads the same names.
-PROGRESS, FOUND, HANDED_OFF = "in progress", "found", "handed off"
+PROGRESS, FOUND, HANDED_OFF, BUG = "in progress", "found", "handed off", "bug"
 # The states of a session the ledger records: a session is "running" until its issues close ("done") or follow-through blocks it ("blocked").
 ACTIVE = ("starting", "working", "waiting on JP", "idle")
 
@@ -49,8 +49,10 @@ def held_by_another(issues, mine):
     return sorted(issue["number"] for issue in issues if PROGRESS in labels(issue) and FOUND not in labels(issue) and issue["number"] not in mine)
 
 
-def started_elsewhere():
-    # The issues a session started for an issue it handed off, from the record the guard writes (StudioPolicy issue 259), as (repository, number).
+def started_elsewhere(since=None):
+    # The issues a session started for an issue it handed off, from the record the guard writes (StudioPolicy issue 259), as (repository, number),
+    # each started at or after `since` when it is given. A start older than that whose issue is still not in progress never claimed it, so Artemis
+    # starts it (issue 181: 37 handed-off issues waited on starts that never claimed them).
     path = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OrreriumStudios", "sessions", "started.jsonl")
     seen = set()
     try:
@@ -58,9 +60,10 @@ def started_elsewhere():
             for line in f:
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                    recent = since is None or datetime.datetime.fromisoformat(str(entry.get("started")).replace("Z", "+00:00")) >= since
+                except (ValueError, TypeError):
                     continue
-                if entry.get("repo") and entry.get("issue"):
+                if entry.get("repo") and entry.get("issue") and recent:
                     seen.add((entry["repo"].lower(), int(entry["issue"])))
     except OSError:
         pass
@@ -78,13 +81,50 @@ def next_ready(repo, slug):
     return [] if code or start is None else coordinator.next_group(lines[start:])
 
 
-def handed_off(slug, issues, elsewhere, mine):
-    # A handed-off issue no session claimed or started, as a group of 1: Artemis starts it (JP, 2026-12-10, docs/DECISIONS.md, what Artemis starts).
-    for issue in sorted(issues, key=lambda one: one["number"]):
-        tags = labels(issue)
-        if HANDED_OFF in tags and PROGRESS not in tags and (slug.lower(), issue["number"]) not in elsewhere and issue["number"] not in mine:
-            return [(issue["number"], issue["title"])]
-    return []
+def handed_off(held, repos, slugs, lister, elsewhere):
+    # Every open handed-off issue in a repository the routine covers that no session claimed, started or holds, as (repo, slug, number, title):
+    # Artemis starts each as its own session, outside the 1-group limit (C130), the blockers of a blocked session first, then defects, then the
+    # rest (JP, 2026-12-10, docs/DECISIONS.md, compartments and what Artemis starts; Kanban, the expedite class; issue 181: only 1 was ever
+    # tried, and only in a repository with no group in progress and an empty Ready queue, so the blockers of 5 blocked sessions waited forever).
+    blocking = {(slug.lower(), number) for entry in held["started"] if entry.get("state") == "blocked" for slug, number in blocked_on(entry)}
+    holding = {(entry["repo"].lower(), number) for entry in held["started"] if entry.get("state", "running") in ("running", "blocked") for number in entry.get("issues") or []}
+    found = []
+    for rank, repo in enumerate(repos):
+        slug = slugs[repo]
+        for issue in (lister(slug) or []) if slug else []:
+            tags, key = labels(issue), (slug.lower(), issue["number"])
+            if HANDED_OFF in tags and PROGRESS not in tags and key not in elsewhere and key not in holding:
+                found.append((key not in blocking, BUG not in tags, rank, issue["number"], repo, slug, issue["title"]))
+    return [(repo, slug, number, title) for *_, number, repo, slug, title in sorted(found)]
+
+
+def handed_off_everywhere(owner):
+    # The open handed-off issues of every repository of the owner on GitHub, as (slug, number, title, labels); [] when GitHub cannot be read.
+    found = producer.gh_json("search", "issues", "--owner", owner, "--label", HANDED_OFF, "--state", "open", "--limit", str(SPEC["issue_limit"]), "--json", "repository,number,title,labels")
+    return [((one.get("repository") or {}).get("nameWithOwner") or "", one["number"], one.get("title") or "", labels(one)) for one in found] if isinstance(found, list) else []
+
+
+def ask_not_started(slug, number, title, why):
+    # Puts 1 question to JP about a handed-off issue Artemis cannot start, with the reason, once per issue, and journals it (issue 181: such an
+    # issue was passed over with no error and no question). Returns the question's id, or None when it was already asked.
+    from artemis import producer_store
+    store = producer.store()
+    key = f"supervisor.not_started.{producer_store.norm_key(slug)}.{number}"
+    if store.rows("select id from questions where fact_key = ?", (key,)):
+        return None
+    question = f"Artemis cannot start {slug}#{number} {title}, which a session handed off to it: {why}"
+    one = store.ask({"fact_key": key, "question": question, "choices": ["Seen"], "why": "A handed-off issue Artemis cannot start (C130; issue 181)", "decisions": [f"{slug}#{number}"], "score": producer_store.SESSION_SCORE, "status": "open"}, producer.stamp())
+    producer.journal([{"at": producer.stamp(), "kind": "question", "id": one, "repo": slug, "issue": number, "question": question, "choices": ["Seen"]}])
+    return one
+
+
+def no_room(limit, busy):
+    # Why no session may start now, as (what was done, why): the plan's usage limit holds every start, or the adaptive limit is reached; None when 1 may.
+    if limit.get("hold_until"):
+        return "held", f"the plan's usage limit holds every start until {limit['hold_until']}"
+    if busy >= int(limit.get("value") or SPEC["start_limit"]):
+        return "waiting", f"{busy} sessions run and the limit is {limit.get('value')}"
+    return None
 
 
 def memory_load():
@@ -249,7 +289,6 @@ def last_turn(session):
 
 def block(entry, running, reason, on=None):
     # Marks the item blocked with its reason, stops its session, and puts the reason in JP's window at once (T7).
-    from artemis import producer_store
     entry["state"], entry["blocked"] = "blocked", reason
     if on:
         entry["blocked_on"] = on
@@ -262,8 +301,7 @@ def block(entry, running, reason, on=None):
     if not on:
         # The reason put to JP is journaled as every question to him is (issue 29).
         question = f"{entry['title']} is blocked: {reason}"
-        one = producer_store.ask_for_session(producer.store(), entry["session_id"], entry["title"], question, ["Seen"], producer.stamp())
-        producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": entry["session_id"], "title": entry["title"], "question": question, "choices": ["Seen"]}])
+        producer.put_question(entry["session_id"], entry["title"], question, ["Seen"])
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "blocked", "why": reason}
 
 
@@ -354,9 +392,10 @@ def follow(held, running, lister, puller):
         if not entry.get("sdk"):
             continue
         if entry.get("state") == "blocked" and entry.get("blocked_on"):
-            # It waits until 1 of the issues or pull requests its BLOCKED: line names closes; 1 GitHub cannot be read about counts as unchanged (issue 107).
-            # One missing from the open-issue list is closed only when GitHub says so: it may be an open pull request (issue 119).
-            closed, still = None, []
+            # It waits until every issue or pull request its BLOCKED: line names is closed (issue 181: it was resumed when 1 of them closed, only to
+            # block again on the rest); 1 GitHub cannot be read about counts as unchanged (issue 107). One missing from the open-issue list is closed
+            # only when GitHub says so: it may be an open pull request (issue 119).
+            closed, still = [], []
             entry["blocked_on"] = blocked_on(entry)
             for slug, number in entry["blocked_on"]:
                 issues = lister(slug)
@@ -368,12 +407,12 @@ def follow(held, running, lister, puller):
                 state = item_state(slug, number)
                 if state == "open":
                     still.append(slug)
-                elif state == "closed" and closed is None:
-                    closed = f"{slug}#{number}"
-            if closed:
+                elif state == "closed":
+                    closed.append(f"{slug}#{number}")
+            if closed and len(closed) == len(entry["blocked_on"]):
                 entry["state"], entry["attempts"] = "running", 0
                 entry.pop("blocked", None), entry.pop("blocked_on", None)
-                done.append(resumed(entry, running, f"{closed}, which blocked it, is closed", held, lister))
+                done.append(resumed(entry, running, f"{', '.join(closed)}, which blocked it, {'is' if len(closed) == 1 else 'are'} closed", held, lister))
             else:
                 expedite += still
             continue
@@ -550,12 +589,15 @@ def adopt(repo, slug, marked, group, held, running, starter=None):
     return {"repo": slug, "did": "adopted", "issues": numbers, "session": entry["session_id"], "title": entry["title"], "why": f"its group {named} is in progress and no session worked it, so a new session works it under its claim (C28)"}
 
 
-def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, adopter=None, names=None, cpu=None):
+def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, searcher=None, adopter=None, names=None, cpu=None):
     # 1 pass. Returns what it did, 1 entry per repository it acted on or passed over, and journals each.
     from artemis import sessions as session_module
     from studio_jobs import jobs
     running = running or session_module.running()
-    lister, ready, starter, memory, puller = lister or open_issues, ready or next_ready, starter or coordinator.start, memory or memory_load, puller or pull_of
+    lister, ready, starter, memory, puller, searcher = lister or open_issues, ready or next_ready, starter or coordinator.start, memory or memory_load, puller or pull_of, searcher or handed_off_everywhere
+    # Each repository's open issues are read once a pass, however many steps of the pass use them.
+    read, listed = lister, {}
+    lister = lambda slug: listed[slug] if slug in listed else listed.setdefault(slug, read(slug))
     # The knowledge index is brought up to the records on each pass (issue 122), and each ended turn of a session is checked against the rules (issues 71 and 75).
     try:
         from artemis import knowledge, review
@@ -572,7 +614,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
         producer.journal([{"at": producer.stamp(), "kind": "plan_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
     held = coordinator.read_ledger()
     limit = held.get("limit") or {"value": SPEC["start_limit"]}
-    done, elsewhere = [], started_elsewhere()
+    done, elsewhere = [], started_elsewhere(now() - datetime.timedelta(minutes=SPEC["handoff_grace_minutes"]))
     repos = ordered(jobs.routine_repositories() if repos is None else repos)
     slugs = {repo: jobs.github_slug(repo) for repo in repos}
 
@@ -597,7 +639,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
         return looked[slug.lower()]
 
     # A session of Artemis whose program a restart ended resumes under its own id (T2), unless its last turn ended BLOCKED: then it is blocked on
-    # what that line names, and follow-through resumes it once 1 of those issues closes (issue 107).
+    # what that line names, and follow-through resumes it once every one of those issues is closed (issues 107 and 181).
     live = running.live
     for entry in held["started"]:
         if entry.get("sdk") and entry.get("state", "running") == "running" and entry["session_id"] not in live:
@@ -666,11 +708,42 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             if one["did"] in ("adopted", "resumed"):
                 busy, adopted = busy + 1, adopted + 1
             done.append(one)
+
+    # Each handed-off issue starts as its own session before any Ready group, outside the 1-group limit (C130), the blockers of a blocked session
+    # first (issue 181). One that cannot start, as its repository is not one the routine covers or its start was refused, goes to JP as 1 question.
+    for repo, slug, number, name in handed_off(held, repos, slugs, lister, elsewhere):
+        full = no_room(limit, busy)
+        if full:
+            waited = waited or full[0] == "waiting"
+            done.append({"repo": slug, "did": full[0], "issues": [number], "why": full[1]})
+            continue
+        coordinator.write_ledger(held)
+        try:
+            entry = starter(repo, slug, [(number, name)])
+        except Exception as error:  # 1 issue that cannot start leaves the others going, and JP is told.
+            why = f"{type(error).__name__}: {error}"[:500]
+            ask_not_started(slug, number, name, f"its start was refused: {why}")
+            done.append({"repo": slug, "did": "start failed", "issues": [number], "error": why})
+            continue
+        held = coordinator.read_ledger()
+        for one in held["started"]:
+            if one.get("session_id") == entry["session_id"]:
+                one["handed_off"] = True
+        busy += 1
+        done.append({"repo": slug, "did": "started", "issues": [number], "session": entry["session_id"], "title": entry["title"], "why": "handed off"})
+    covered = {slug.lower() for slug in slugs.values() if slug}
+    for owner in sorted({slug.split("/")[0] for slug in covered if "/" in slug}):
+        for slug, number, name, tags in searcher(owner):
+            if slug and slug.lower() not in covered and PROGRESS not in tags and (slug.lower(), number) not in elsewhere:
+                if ask_not_started(slug, number, name, "its repository is not one the daily routine covers (C101), so Artemis starts no session for it"):
+                    done.append({"repo": slug, "did": "asked JP", "issues": [number], "why": "its repository is not one the routine covers"})
+
     for repo in repos:
         slug = slugs[repo]
         if not slug:
             continue
-        ours = [entry for entry in held["started"] if entry.get("repo") == slug and entry.get("sdk") and entry.get("state", "running") == "running"]
+        # A session started for a handed-off issue is outside the 1-group limit (C130), so it holds the repository for no Ready group.
+        ours = [entry for entry in held["started"] if entry.get("repo") == slug and entry.get("sdk") and entry.get("state", "running") == "running" and not entry.get("handed_off")]
         if any(getattr(running.live.get(entry["session_id"]), "state", None) in ACTIVE for entry in ours):
             continue
         if ours:
@@ -680,21 +753,21 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
         if issues is None:
             done.append({"repo": slug, "did": "passed over", "why": "GitHub could not be read"})
             continue
-        mine = set()
-        others = held_by_another(issues, mine)
+        others = held_by_another(issues, set())
         group = [] if others else ready(repo, slug)
-        if not others and not group:
-            group = handed_off(slug, issues, elsewhere, mine)
+        # A Ready group may name a handed-off issue this pass already started, whose claim its session makes only when it begins (C28).
+        taken = sorted({number for number, _ in group} & {number for entry in held["started"] if entry.get("repo") == slug and entry.get("state", "running") in ("running", "blocked") for number in entry.get("issues") or []})
+        if taken:
+            done.append({"repo": slug, "did": "passed over", "why": f"{', '.join('#' + str(n) for n in taken)} of its Ready group is held by a session Artemis started"})
+            continue
         if not group:
             if others:
                 done.append({"repo": slug, "did": "passed over", "why": f"group {', '.join('#' + str(n) for n in others)} is in progress in another session (C27)"})
             continue
-        if limit.get("hold_until"):
-            done.append({"repo": slug, "did": "held", "why": f"the plan's usage limit holds every start until {limit['hold_until']}"})
-            continue
-        if busy >= int(limit.get("value") or SPEC["start_limit"]):
-            waited = True
-            done.append({"repo": slug, "did": "waiting", "why": f"{busy} sessions run and the limit is {limit.get('value')}"})
+        full = no_room(limit, busy)
+        if full:
+            waited = waited or full[0] == "waiting"
+            done.append({"repo": slug, "did": full[0], "why": full[1]})
             continue
         coordinator.write_ledger(held)
         try:

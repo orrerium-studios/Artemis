@@ -712,16 +712,6 @@ class JournalCase(Base):
     def entries(self, kind):
         return [entry for entry in producer.journal_tail(50) if entry["kind"] == kind]
 
-    def journaled(self, kind, limit=1.0):
-        # The entries of 1 kind once the first is in the journal, waiting as long as open_question does (issue 125).
-        begun = time.monotonic()
-        while time.monotonic() - begun < limit:
-            found = self.entries(kind)
-            if found:
-                return found
-            time.sleep(0.01)
-        self.fail(f"no {kind} entry reached the journal within {limit} seconds")
-
     def ledgered(self, running, session_id="s-9"):
         from artemis import coordinator
         entry = {"session_id": session_id, "repo": "o/r", "issues": [9], "title": "Artemis: #9 Work", "folder": self.root, "branch": "group-9", "sdk": True, "state": "running"}
@@ -784,8 +774,8 @@ class JournalCase(Base):
         # Known bad: a call Artemis let a session run in sign-off mode auto, and JP's Allow or Deny, left no entry that named the call.
         running, one = self.start([("Bash", {"command": "git push -u origin group-7"}, "run git push"), ("Bash", {"command": "rm x"}, None)])
         found, _ = self.open_question()
-        # The session journals its question just after the question reaches the broker, so the test waits for the entry.
-        self.assertEqual(self.journaled("session question")[0]["id"], found["id"])
+        # The session journals its question before the question can be read from the broker, so the entry is there at once (issue 160).
+        self.assertEqual(self.entries("session question")[0]["id"], found["id"])
         producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
         begun = time.monotonic()
         while len(producer_store.ranked(producer.store())) == 0 and time.monotonic() - begun < 5:
@@ -799,6 +789,34 @@ class JournalCase(Base):
         running, other = self.start([("Bash", {"command": "git status"}, None)])
         self.settled(running, other)
         self.assertEqual([(entry["session"], entry["allowed"], entry["by"]) for entry in self.entries("session permission")][-1], (other, True, "guard"))
+
+    def test_known_bad_a_sessions_question_is_journaled_before_any_reader_can_take_it_from_the_broker(self):
+        # Known bad: on 2026-12-10 a session's question reached the broker before its `session question` entry, so a reader of the broker
+        # and then the journal found no entry, and this case's sibling failed in 2 of 4 runs (issue 160). Each of the 3 places that put a
+        # session's question is checked: at the moment the entry is written, no reader of the broker sees the question yet.
+        from artemis import supervisor
+        seen = []
+        write = producer.journal
+
+        def journal(entries):
+            for entry in entries:
+                if entry["kind"] == "session question":
+                    readable = [found["id"] for status in producer_store.PENDING for found in producer.store().questions(status)]
+                    seen.append((entry["question"], entry["id"] in readable))
+            return write(entries)
+
+        self.addCleanup(setattr, producer, "journal", write)
+        producer.journal = journal
+        running, one = self.start([])
+        self.settled(running, one)
+        put = running.live[one].put("May I push?", ["Allow", "Deny"])
+        asked, _ = producer.ask_jp("abc-123", "StudioPolicy: #9 A thing", "Retire main?", ["Yes", "No"], wait=False)
+        # Once each entry is written, its question is in the broker in the state it was put in.
+        states = [producer_store.asked(producer.store(), found)["status"] for found in (put, asked)]
+        self.assertEqual(states, ["open", producer_store.SCREENING])
+        supervisor.block({"session_id": one, "repo": "o/r", "issues": [7], "title": "Artemis: #7 A session"}, running, "3 attempts made no progress")
+        self.assertEqual(seen, [("May I push?", False), ("Retire main?", False), ("Artemis: #7 A session is blocked: 3 attempts made no progress", False)])
+        self.assertEqual([question["question"] for question in producer.store().questions("open")][-1], "Artemis: #7 A session is blocked: 3 attempts made no progress")
 
     def test_follow_through_journals_the_message_it_sends(self):
         from artemis import supervisor

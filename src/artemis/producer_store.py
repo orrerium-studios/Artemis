@@ -22,6 +22,8 @@ ADDED = ("ruling", "source", "session", "overturned")
 # rulings and the standards; the window shows only "open" questions, and a question still in either state is still waited on.
 SCREENING, CHECKING = "screening", "checking"
 PENDING = ("open", SCREENING, CHECKING)
+# A session's question held until its `session question` entry is in the journal: no reader takes it and nothing waits on it (issue 160).
+HELD = "held"
 MAX_CHOICES = 4
 # The store files this process has set up: WAL mode, the tables and the ruling column. A later Store of a file in it opens no connection for
 # the setup, which took a second connection on every call and slept 0.1 seconds on each lock it met, in the path of a session's question to JP (issue 147).
