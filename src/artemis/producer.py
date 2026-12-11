@@ -484,16 +484,24 @@ def view(project=""):
     sweep_questions()
     asked = producer_store.next_question(store())
     listed = producer_store.ranked(store())
+    turns, working = talk_now(project)
     return {
         "questions": [{"id": one["id"], "question": one["question"], "choices": one["choices"], "why": one["why"]} for one in listed],
         "meta": f"Today: {runs} runs, {cost} US dollars.",
         "opening": to_html(report.latest() or "The morning report is not written yet: the service writes it after its first pass."),
         "question": {"id": asked["id"], "question": asked["question"], "choices": asked["choices"], "why": asked["why"], "decisions": asked["decisions"], "waiting": len(store().questions("open"))} if asked else None,
-        "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in load(chat_key(project), {}).get("turns", [])],
+        "turns": [{"q": html.escape(turn["q"]), "a": to_html(turn["a"])} for turn in turns],
         "project": project,
-        "working": html.escape(WORKING["question"]) if WORKING and WORKING.get("project", "") == project else None,
-        "partial": to_html(WORKING.get("text") or "") if WORKING and WORKING.get("project", "") == project else "",
+        "working": html.escape(working["question"]) if working and working.get("project", "") == project else None,
+        "partial": to_html(working.get("text") or "") if working and working.get("project", "") == project else "",
     }
+
+
+def talk_now(project=""):
+    # The conversation's turns and a copy of the question in flight, read together under CHAT_LOCK, which keeps a turn and ends its question in 1 step:
+    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145).
+    with CHAT_LOCK:
+        return load(chat_key(project), {}).get("turns", []), dict(WORKING)
 
 
 def sweep_questions(moment=None):
@@ -515,7 +523,8 @@ def session_marks():
 
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    return {"working": WORKING.get("question"), "written": len(WORKING.get("text") or ""), "partial": WORKING.get("text") or "", "partial_html": to_html(WORKING.get("text") or ""), "turns": len(load("chat", {}).get("turns", [])), "questions": len(store().questions("open")), "sessions": session_marks()}
+    turns, working = talk_now()
+    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(store().questions("open")), "sessions": session_marks()}
 
 
 def retrieved(question):
@@ -533,8 +542,9 @@ def retrieved(question):
     return f"\n\nThe records the knowledge index retrieves for this, best first; check each against its file before you rely on it:\n{shown}"
 
 
-def chat(question, runner=None, heard=None, project=""):
+def chat(question, runner=None, heard=None, project="", done=None):
     # 1 turn of JP's conversation with the agent in its window, the studio's or 1 project's (issue 4). A later turn resumes the same run of the SDK, so the agent keeps what was said. The turn is kept for the page and journaled with its cost.
+    # done, when given, runs under CHAT_LOCK in the same step that keeps the turn, so the question in flight ends as its answer is kept (issue 145).
     talk = load(chat_key(project), {})
     about = f" This conversation is about the project {project} alone: keep to its records, its sessions and its issues." if project else ""
     answer = None
@@ -551,6 +561,8 @@ def chat(question, runner=None, heard=None, project=""):
         talk = {**load(chat_key(project), {}), "session": answer.get("session") or talk.get("session")}
         talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": text, "run": answer.get("run")}])[-CONFIG["chat_turns"]:]
         save(chat_key(project), talk)
+        if done:
+            done()
     journal([{"at": stamp(), "kind": "ask", "project": project, "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     return text
 
@@ -580,15 +592,31 @@ def start_chat(question, runner=None, project=""):
         # A new turn of the model starts its text again, so what shows is the turn being written, and at the end the final answer.
         WORKING["text"] = "" if text is None else WORKING.get("text", "") + text
 
+    ended = []
+
+    def end():
+        # Ends this turn's question in flight, once; a later turn that started since is never cleared by this one.
+        if not ended:
+            ended.append(True)
+            WORKING.clear()
+
     def turn():
         try:
-            chat(question, runner, heard, project)
+            chat(question, runner, heard, project, done=end)
         except Exception as error:  # A failed turn is shown to JP as the answer, with its cause, and the window stays usable.
-            talk = load(chat_key(project), {})
-            talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": f"I could not answer: the run failed. {type(error).__name__}: {error}"[:600]}])[-CONFIG["chat_turns"]:]
-            save(chat_key(project), talk)
+            if ended:
+                return
+            with CHAT_LOCK:
+                try:
+                    talk = load(chat_key(project), {})
+                    talk["turns"] = (talk.get("turns", []) + [{"at": stamp(), "q": question, "a": f"I could not answer: the run failed. {type(error).__name__}: {error}"[:600]}])[-CONFIG["chat_turns"]:]
+                    save(chat_key(project), talk)
+                finally:
+                    end()
         finally:
-            WORKING.clear()
+            if not ended:
+                with CHAT_LOCK:
+                    end()
 
     threading.Thread(target=turn, daemon=True).start()
     return True
