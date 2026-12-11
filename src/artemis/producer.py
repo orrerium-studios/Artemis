@@ -779,7 +779,14 @@ def chat(question, runner=None, heard=None, project="", tab=None, stop=None):
         found["session"] = answer.get("session") or found.get("session")
         found["taken_back"] = []
 
-    change_talks(project, change)
+    # The answer is kept and the answer in flight cleared together, under the chat's lock that view reads them under, so no view shows the answer
+    # twice, kept and still being written; an answer JP stopped meanwhile is not kept, as stop_chat kept the stopped turn (issue 136).
+    with LOCK:
+        if stop is not None and stop.is_set():
+            raise Stopped()
+        change_talks(project, change)
+        if stop is not None and WORKING.get("stop") is stop:
+            WORKING.clear()
     journal([{"at": stamp(), "kind": "ask", "project": project, "question": question, "run": answer.get("run"), "cost_usd": answer.get("cost_usd"), "usage": answer.get("usage"), "turns": answer.get("turns")}])
     return text
 
@@ -1354,7 +1361,8 @@ def service(runner=None, rounds=None, pause=None):
             try:
                 from artemis import places
                 if places.stale(places.snapshot()):
-                    places.refresh()
+                    # In a process of its own, so its reads never slow a view this service serves.
+                    places.refresh_apart()
             except Exception as error:  # A failed read of GitHub is journaled and the service goes on.
                 journal([{"at": stamp(), "kind": "places_refresh_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
             if looked != last and sessions.RUNNING:
@@ -1564,6 +1572,11 @@ def main(args=None):
         service()
     elif job == "status":
         print(status())
+    elif job == "places":
+        # The snapshot of what GitHub alone holds for the Portfolio and Studio places, read in a process of its own, which the service starts so
+        # its reads never slow a view the service serves (docs/DECISIONS.md:51).
+        from artemis import places
+        places.refresh_quietly()
     elif job == "report":
         # The morning report, built from the records, written to report.md in the data folder and printed for the start of day (issue 90).
         from artemis import report

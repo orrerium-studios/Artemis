@@ -8,6 +8,7 @@ import concurrent.futures
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 
@@ -69,6 +70,8 @@ def warm():
     # after the service starts does not wait on it (docs/DECISIONS.md:51). The service runs it in the background at its start.
     try:
         merges([row for row in repositories() if row["folder"]])
+        # The sessions' records, read once into their cache, so a place's counts of sessions are read from it.
+        workspace.sessions_by_repo()
     except Exception as error:  # A failed warm-up leaves the views to read for themselves; it must not stop the service.
         producer.journal([{"at": producer.stamp(), "kind": "places_warm_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
 
@@ -158,9 +161,33 @@ def stale(held, moment=None):
 def revalidate(held, starter=None):
     # A snapshot missing or older than refresh_minutes is refreshed in the background; the view goes on with what it has (RFC 5861).
     if stale(held) and not REFRESHING.locked():
-        (starter or (lambda: threading.Thread(target=refresh_quietly, daemon=True).start()))()
+        try:
+            (starter or refresh_apart)()
+        except OSError:
+            pass  # refresh_apart journaled it; the view goes on with the snapshot it has.
         return True
     return False
+
+
+# The process refreshing the snapshot, while one runs.
+CHILD = {}
+
+
+def refresh_apart(opener=None):
+    # Starts the refresh in a process of its own, `python -m artemis places`, and returns at once. Its reads of GitHub run apart from the
+    # service's: on a thread of the service they held its interpreter lock, and a view opened during a refresh on JP's records took up to 2.3
+    # seconds (docs/DECISIONS.md:51). 1 such process at a time; False while one runs.
+    running = CHILD.get("process")
+    if running is not None and running.poll() is None:
+        return False
+    try:
+        CHILD["process"] = (opener or subprocess.Popen)([sys.executable, "-m", "artemis", "places"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                        stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as error:
+        producer.journal([{"at": producer.stamp(), "kind": "places_refresh_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+        raise
+    producer.journal([{"at": producer.stamp(), "kind": "places refresh started", "pid": CHILD["process"].pid}])
+    return True
 
 
 def refresh_quietly():

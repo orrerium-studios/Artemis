@@ -143,6 +143,37 @@ class PlacesCase(Case):
         places.portfolio(starter=lambda: None)
         self.assertEqual(reads, [])
 
+    def test_known_bad_the_refresh_runs_in_a_process_of_its_own_one_at_a_time_and_is_journaled(self):
+        # Known bad: on a thread of the service the refresh held its interpreter lock, and a view opened during it on JP's records took 2.3 seconds.
+        class Child:
+            pid, done = 4242, None
+
+            def poll(self):
+                return self.done
+        started = []
+
+        def opener(command, **given):
+            started.append((command, given["creationflags"]))
+            return Child()
+        self.addCleanup(places.CHILD.clear)
+        self.assertTrue(places.refresh_apart(opener))
+        self.assertEqual(started, [([sys.executable, "-m", "artemis", "places"], getattr(subprocess, "CREATE_NO_WINDOW", 0))])
+        self.assertFalse(places.refresh_apart(opener), "a 2nd refresh started while the 1st runs")
+        places.CHILD["process"].done = 0
+        self.assertTrue(places.refresh_apart(opener))
+        self.assertEqual([entry["pid"] for entry in producer.journal_tail(10) if entry["kind"] == "places refresh started"], [4242, 4242])
+        # A view that finds the snapshot stale asks for it by the same way, and opens at once.
+        self.keep(age_minutes=places.SPEC["refresh_minutes"] + 1)
+        places.CHILD["process"].done = 0
+        asked = []
+        self.patch(places, "refresh_apart", lambda: asked.append(1))
+        places.portfolio()
+        self.assertEqual(asked, [1])
+
+    def test_the_places_command_refreshes_the_snapshot(self):
+        producer.main(["places"])
+        self.assertEqual(sorted(places.snapshot()["repos"]), ["o/artemis", "o/beam", "o/user-folder"])
+
     def test_a_refresh_reads_github_once_per_repository_and_keeps_the_snapshot(self):
         # The service's poll, not a view, reads GitHub; what it reads is the snapshot the views open with, and when it was read.
         found = places.refresh()

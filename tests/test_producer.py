@@ -371,7 +371,13 @@ class ProducerCase(unittest.TestCase):
         port = producer.CONFIG["port"]
         producer.CONFIG["port"] = 0
         self.addCleanup(producer.CONFIG.__setitem__, "port", port)
+        # The snapshot of the places is refreshed in a process of its own, which would not use this test's data folder: it is recorded here.
+        from artemis import places
+        asked = []
+        self.addCleanup(setattr, places, "refresh_apart", places.refresh_apart)
+        places.refresh_apart = lambda: asked.append(1)
         producer.service(Runner(), rounds=1, pause=0)
+        self.assertEqual(asked, [1], "a missing snapshot is refreshed on the service's pass")
         self.assertTrue(os.path.isfile(producer.POLL))
         self.assertEqual(producer.store().runs(10), [])
 
