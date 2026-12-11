@@ -351,7 +351,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 38)
+        self.assertEqual(tried, 7 * 39)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.

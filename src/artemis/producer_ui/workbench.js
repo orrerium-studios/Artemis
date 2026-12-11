@@ -334,8 +334,12 @@ class Conv {
     log.innerHTML = parts.join("") || '<p class="wait">No step yet.</p>';
     const folds = log.querySelectorAll("details");
     for (const n of opened) if (folds[n]) folds[n].open = true;
-    this.setWorking(!!s.working, !s.live);
-    this.keys(s.live ? "Message this session" : "This session is not running", s.live ? "Enter sends, Shift+Enter makes a new line, Escape stops its turn." : "This session is not running, so it takes no message.");
+    // A stopped or failed session takes a message too: it resumes the session with the words as its next turn (issue 193).
+    const resumable = resumableSession(s);
+    this.setWorking(!!s.working, !s.live && !resumable);
+    if (resumable) this.keys("Message to resume this session", "This session is stopped. What you send resumes it, with your words as its next turn; Resume in its ... menu resumes it with or without them.");
+    else if (s.live) this.keys("Message this session", "Enter sends, Shift+Enter makes a new line, Escape stops its turn.");
+    else this.keys("This session is not running", "This session is not running, so it takes no message.");
   }
 
   keys(placeholder, help) {
@@ -419,8 +423,26 @@ class Conv {
     delete drafts[itemKey(this.item)];
     this.part(".send").disabled = true;
     const talk = this.talk;
-    await (talk ? send("/chat", { q: said, project: talk.project, tab: talk.tab || "" }) : send("/sessions/message", { id: this.item.id, words: said }));
+    const reply = await (talk ? send("/chat", { q: said, project: talk.project, tab: talk.tab || "" }) : send("/sessions/message", { id: this.item.id, words: said }));
+    if (!talk) this.said(reply.ok ? await reply.text() : "Not sent: " + (await reply.text()));
     refreshAll();
+  }
+
+  async resume() {
+    // Resumes a stopped session, with what JP typed in its box as its next turn when he typed something (issue 193).
+    const box = this.part(".box"), words = box.value.trim();
+    const reply = await send("/sessions/resume", { id: this.item.id, words });
+    const text = await reply.text();
+    if (reply.ok) { box.value = ""; delete drafts[itemKey(this.item)]; }
+    this.said(reply.ok ? text : "Not resumed: " + text);
+    refreshAll();
+  }
+
+  said(text) {
+    // What the service answered a message or a resume, under the box, unless it is a plain "Sent.".
+    const line = this.part(".send-status");
+    line.hidden = !text || text === "Sent.";
+    line.textContent = line.hidden ? "" : text;
   }
 
   stop() {
@@ -706,6 +728,9 @@ function drawPanelCount() {
 }
 
 // The ... menu of a conversation, and the same menu on a right-click in the list: the rare actions (Nielsen's heuristic 8; WAI-ARIA menu button).
+// A session no process runs that stopped or failed, which a resume runs again (issue 193).
+const resumableSession = s => s.mark === "stopped" || ["stopped", "failed"].includes(s.state);
+
 function menuFor(item, session, conv) {
   const items = [];
   if (!conv || conv.where === "main") items.push(["Open to the side", () => openSide(item)]);
@@ -713,6 +738,7 @@ function menuFor(item, session, conv) {
     const pinned = layout.pinned.includes(item.id);
     items.push([pinned ? "Unpin" : "Pin to top", () => { layout.pinned = pinned ? layout.pinned.filter(id => id !== item.id) : layout.pinned.concat(item.id); keep(); listSeen = ""; drawList(); }]);
     items.push(["Rename", () => { if (conv) conv.startRename(); else { openMain(item); setTimeout(() => convs.main && convs.main.startRename(), 300); } }]);
+    if (session && resumableSession(session)) items.push(["Resume", () => conv ? conv.resume() : send("/sessions/resume", { id: item.id }).then(refreshAll)]);
     items.push(["Archive", () => send("/sessions/archive", { id: item.id, why: "Archived in the window" }).then(refreshAll)]);
     if (session && session.pull) items.push(["Open the pull request", () => window.open(session.pull.url)]);
     if (session && session.repo) for (const n of session.issues || []) items.push(["Open issue #" + n, () => window.open("https://github.com/" + session.repo + "/issues/" + n)]);

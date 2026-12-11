@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|stop|archive|rename ... | status | report | setup
+# Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|resume|stop|archive|rename ... | status | report | setup
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02; docs/PLAN.md): a service that starts with the PC, runs the supervisor's
 # passes, holds the questions for JP, serves the page JP opens and answers him there. The agent he talks to is the definition `associate-producer`,
 # run inside this program by run_agent.
@@ -1184,7 +1184,9 @@ def site(runner=None, port=None):
     async def sessions_view(request):
         # Every session Artemis runs, with its state and its steps (issue 69).
         from artemis import sessions
-        return JSONResponse(sessions.running().view() if sessions.RUNNING else [], headers=fresh)
+        # With them, each session the ledger holds stopped that no process of Artemis runs, so a stop from before a restart keeps its Resume (issue 193).
+        live = sessions.running().view() if sessions.RUNNING else []
+        return JSONResponse(live + sessions.stopped_views({one["id"] for one in live}), headers=fresh)
 
     async def session_message(request):
         # JP's message to 1 session, sent as its next turn.
@@ -1192,8 +1194,32 @@ def site(runner=None, port=None):
         given = await form(request)
         if not (given.get("id") or "").strip() or not (given.get("words") or "").strip():
             return PlainTextResponse("A message names the session's id and holds words.", 400)
-        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
-        return PlainTextResponse("Sent.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
+        # A session no process runs any more is resumed with the words as its next turn, at the supervisor's pace, and a send that fails answers
+        # its reason: the message never answers 500 (issue 193).
+        try:
+            done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
+        except Exception as error:
+            return PlainTextResponse(f"The message was not sent: {type(error).__name__}: {error}", 409)
+        if done:
+            return PlainTextResponse("Sent.")
+        return await resume_answer(given["id"].strip(), given["words"].strip())
+
+    async def resume_answer(session_id, words=None):
+        from artemis import supervisor
+        try:
+            code, text = await run_in_threadpool(supervisor.resume_now, session_id, words)
+        except Exception as error:
+            journal([{"at": stamp(), "kind": "session_resume_failed", "session": session_id, "error": f"{type(error).__name__}: {error}"[:500]}])
+            return PlainTextResponse(f"It is not resumed: {type(error).__name__}: {error}", 409)
+        return PlainTextResponse(text, code)
+
+    async def session_resume(request):
+        # Resumes 1 session at JP's word, from its own conversation, with his words as its next turn when he gives them (issue 193).
+        given = await form(request)
+        session_id = (given.get("id") or "").strip()
+        if not session_id:
+            return PlainTextResponse("A resume names the session's id.", 400)
+        return await resume_answer(session_id, (given.get("words") or "").strip() or None)
 
     async def session_start(request):
         # Starts a session from the command line's `start`, in this program, so it runs in the window (issue 69): existing issues by number, or a new issue by its title and body.
@@ -1359,7 +1385,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/interrupt", session_interrupt, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]), Route("/folders", folders_page, methods=["GET", "POST"]), Route("/folders/find", folders_find, methods=["POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/interrupt", session_interrupt, methods=["POST"]), Route("/sessions/resume", session_resume, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]), Route("/folders", folders_page, methods=["GET", "POST"]), Route("/folders/find", folders_find, methods=["POST"]),
         Route("/workspace", workspace_list), Route("/workspace/session", workspace_session), Route("/report", report_page), Route("/company", company_page), Route("/portfolio", portfolio_page), Route("/studio", studio_page), Route("/place/project", place_project), Route("/tab", tab_open, methods=["POST"]), Route("/tab/rename", tab_open, methods=["POST"]), Route("/stop", stop, methods=["POST"]), Route("/takeback", take, methods=["POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
@@ -1534,7 +1560,7 @@ def read_service(path, timeout=30):
         return None
 
 
-SESSION_USAGE = "Usage: py -3.13 -m artemis session list | show <id> | message <id> <words> | stop <id> | archive <id> | rename <id> <title>"
+SESSION_USAGE = "Usage: py -3.13 -m artemis session list | show <id> | message <id> <words> | resume <id> [<words>] | stop <id> | archive <id> | rename <id> <title>"
 
 
 def session_command(words):
@@ -1546,6 +1572,8 @@ def session_command(words):
         answered = read_service("/sessions/one?" + urllib.parse.urlencode({"id": rest[0]}))
     elif verb == "message" and len(rest) > 1:
         answered = through_service("/sessions/message", {"id": rest[0], "words": " ".join(rest[1:])}, timeout=60)
+    elif verb == "resume" and rest:
+        answered = through_service("/sessions/resume", {"id": rest[0], "words": " ".join(rest[1:])}, timeout=60)
     elif verb in ("stop", "archive") and len(rest) == 1:
         answered = through_service(f"/sessions/{verb}", {"id": rest[0], **({"why": "JP archived it through Artemis"} if verb == "archive" else {})}, timeout=60)
     elif verb == "rename" and len(rest) > 1:
@@ -1555,7 +1583,8 @@ def session_command(words):
     if answered is None:
         sys.exit(f"{TITLE}'s service is not running, so it runs no session.")
     code, text = answered
-    if code != 200:
+    # 202 is a resume queued for a later pass, which the command prints as it prints a done one (issue 193).
+    if code not in (200, 202):
         sys.exit(text)
     if verb == "list":
         found = json.loads(text)
@@ -1663,7 +1692,7 @@ def main(args=None):
         from artemis import folders
         print(folders.told(folders.setup()))
     else:
-        sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|stop|archive|rename ... | status | report | setup")
+        sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|resume|stop|archive|rename ... | status | report | setup")
 
 
 if __name__ == "__main__":

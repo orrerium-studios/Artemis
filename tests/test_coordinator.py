@@ -628,6 +628,36 @@ class WorktreeCase(unittest.TestCase):
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
         self.assertFalse(os.path.exists(old))
 
+    # Issue 203: a studio_jobs installed before StudioOperations had new_worktrees_folder and worktrees_folders failed every start with AttributeError.
+    def older_studio_jobs(self):
+        # studio_jobs.jobs as an install older than issue 186 holds it: without the 2 functions.
+        for name in ("new_worktrees_folder", "worktrees_folders"):
+            if hasattr(jobs, name):
+                self.addCleanup(setattr, jobs, name, getattr(jobs, name))
+                delattr(jobs, name)
+
+    def test_with_an_older_studio_jobs_and_the_setting_unset_worktrees_go_to_the_first_company_roots_worktrees_folder(self):
+        self.older_studio_jobs()
+        self.setting(None)
+        self.assertEqual(coordinator.worktrees_folder(), os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees"))
+        self.assertEqual(coordinator.worktrees_folders(), [os.path.join(jobs.path(root), "Worktrees") for root in [jobs.COMPANY["roots"][0], *jobs.COMPANY["roots"]]])
+
+    def test_with_an_older_studio_jobs_a_start_makes_its_worktree_in_the_folder_the_setting_names(self):
+        self.older_studio_jobs()
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder = coordinator.worktree(self.repo, "group-2")
+        self.assertEqual(folder, os.path.join(self.root, "DevDrive", "RepoGroup2"))
+        self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
+        self.assertEqual(coordinator.worktrees_folders()[0], os.path.join(self.root, "DevDrive"))
+
+    def test_with_an_older_studio_jobs_a_removed_worktree_is_made_again_in_the_folder_the_setting_names(self):
+        old, made = self.removed("group-3")
+        self.older_studio_jobs()
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder, reason = coordinator.rebuild("o/Repo", "group-3", old)
+        self.assertEqual((folder, reason), (os.path.join(self.root, "DevDrive", "RepoGroup3"), None))
+        self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
+
 
 if __name__ == "__main__":
     unittest.main()

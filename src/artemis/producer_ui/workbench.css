@@ -344,3 +344,5 @@ table.grid tbody tr.link:hover { background: var(--bg-hover); }
 @media (max-width: 760px) { .status-item.wide { display: none; } }
 /* A step's own lines, as its "You see:" line, under it inside its list item (C131). */
 li > .more { display: block; color: var(--fg2); }
+/* What the service answered a session's message or resume, under its box (issue 193). */
+.send-status { margin: -8px 20px 12px; }

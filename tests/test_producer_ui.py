@@ -513,6 +513,48 @@ class PageCase(unittest.TestCase):
         self.page.wait_for_selector("#list-body button.row[data-session='s-3']")
         return running
 
+    def test_jp_resumes_a_stopped_session_from_its_pane_and_a_resume_the_pace_holds_says_it_is_queued(self):
+        # Issue 193: a session stopped on JP's word had no way back; Resume in its ... menu runs it again with the words he typed as its next turn.
+        from artemis import coordinator, supervisor
+        running = self.running()
+        self.patch(supervisor, "open_issues", lambda slug: [])
+        self.patch(supervisor, "cpu_load", lambda seconds=1.0: 10)
+        self.addCleanup(supervisor.PACE.__setitem__, "count", 0)
+        supervisor.PACE["count"] = 0
+        held = coordinator.read_ledger()
+        next(one for one in held["started"] if one["session_id"] == "s-3")["folder"] = producer.DATA
+        coordinator.write_ledger(held)
+        self.page.click("#list-body button.row[data-session='s-3']")
+        running.stop("s-3", held=True)
+        self.page.evaluate("refreshAll()")
+        self.page.wait_for_function("document.querySelector('#main .conv .box').placeholder === 'Message to resume this session'")
+        self.assertFalse(self.page.is_disabled(self.main(".send")))
+        self.page.fill(self.main(".box"), "Push the branch now.")
+        self.page.click(self.main("[data-act='more']"))
+        self.page.click("#menu button:has-text('Resume')")
+        deadline = time.monotonic() + 5
+        while not getattr(running.live["s-3"], "resume", False) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        session = running.live["s-3"]
+        self.assertEqual((session.resume, session.held_as, session.steps[0]["text"]), (True, None, "Push the branch now."))
+        state = lambda: next(one for one in coordinator.read_ledger()["started"] if one["session_id"] == "s-3")["state"]
+        deadline = time.monotonic() + 5
+        while state() != "running" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(state(), "running")
+        # Stopped again in the same pass, its resume waits for the next pass, and the pane says so under its box.
+        deadline = time.monotonic() + 5
+        while session.state != "idle" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        running.stop("s-3", held=True)
+        self.page.evaluate("refreshAll()")
+        self.page.wait_for_function("document.querySelector('#main .conv .box').placeholder === 'Message to resume this session'")
+        self.page.fill(self.main(".box"), "Again.")
+        self.page.click(self.main(".send"))
+        self.page.wait_for_function("document.querySelector('#main .conv .send-status').innerText.startsWith('Queued')")
+        self.assertIn("the most 1 pass gives", self.page.inner_text(self.main(".send-status")))
+        self.assertEqual(self.errors, [])
+
     def test_known_bad_a_session_opens_as_a_conversation_keeps_what_jp_types_and_hides_its_rare_actions_in_a_menu(self):
         # Issues 139 and 140 (draft 4, docs/DECISIONS.md:50). Known bad: until issue 139 the sessions were a separate view of cards, each with
         # standing Stop, Archive and Rename buttons, and each step of any session drew every card again, erasing what JP typed.

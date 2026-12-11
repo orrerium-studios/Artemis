@@ -157,9 +157,22 @@ def brief(slug, issues, claim):
 
 def worktrees_folder():
     # The folder each worktree Artemis makes goes to, new or rebuilt: the one StudioOperations names, from the setting STUDIO_WORKTREES when it
-    # is set, else the first company root's Worktrees folder (StudioPolicy issue 358; issue 186), so no folder name is written here.
+    # is set, else the first company root's Worktrees folder (StudioPolicy issue 358; issue 186). An installed studio_jobs older than that
+    # function gets the same folder from Artemis, so every start does not fail with AttributeError (issue 203).
     from studio_jobs import jobs
-    return jobs.new_worktrees_folder()
+    if hasattr(jobs, "new_worktrees_folder"):
+        return jobs.new_worktrees_folder()
+    named = os.environ.get("STUDIO_WORKTREES", "").strip()
+    return jobs.path(named) if named else os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees")
+
+
+def worktrees_folders():
+    # Every folder that holds worktrees: the one new worktrees go to, then each company root's Worktrees folder, from StudioOperations, or
+    # from Artemis where the installed studio_jobs is older than that function (issues 186 and 203).
+    from studio_jobs import jobs
+    if hasattr(jobs, "worktrees_folders"):
+        return jobs.worktrees_folders()
+    return [worktrees_folder()] + [os.path.join(jobs.path(root), "Worktrees") for root in jobs.COMPANY["roots"]]
 
 
 def worktree(repo, branch, place=None):
