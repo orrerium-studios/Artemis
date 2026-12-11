@@ -848,7 +848,7 @@ class ResumeOnWordCase(Base):
         self.cpu = 97
         code, text = self.supervisor.resume_now("s-7", "First.", running)
         self.assertEqual(code, 202)
-        self.assertIn("97% in use, at or over 85%", text)
+        self.assertIn("97% in use, at or over 70%", text)
         self.assertEqual(self.entry()["state"], "stopped")
         self.assertEqual(len(self.clients), 1)
         # A second request for the same session adds its words; 1 for another session waits behind it.
