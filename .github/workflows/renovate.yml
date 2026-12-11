@@ -40,6 +40,11 @@ jobs:
           RENOVATE_REPOSITORIES: ${{ github.repository }}
           RENOVATE_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
           LOG_LEVEL: debug
+          # Renovate clones into a folder under the temp folder and runs copier there. The account's default temp folder reaches Node in its 8.3 short form
+          # (C:\Users\RUNART~1\...) and copier resolves it to its long form, so copier update fails its subpath check (issue 141; ProjectTemplate issue 114).
+          # The runner's temp folder is a long path under its work folder.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           copier --version
           "$RUNNER_TEMP/renovate/node_modules/.bin/renovate"
