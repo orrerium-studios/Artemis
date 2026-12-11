@@ -30,6 +30,10 @@ ctypes.windll.kernel32.OpenProcess.restype = ctypes.c_void_p
 # The setting that has the app put its window off the screen, out of the taskbar and the tray (issue 170): every start in this file carries it, so the
 # sessions that run the suite on JP's PC never show him a window.
 TEST_WINDOW = {"ARTEMIS_TEST_WINDOW": "offscreen"}
+# The seconds a start of the app may take to open its debugging port and its page, Playwright's own default for a browser's start (180 s, the
+# timeout of browserType.launch). Issue 187: in a full run on JP's PC a start at times waits on its own files, with the processor idle, for over
+# 20 s: measured 2026-12-11, 12.9 s before its main script ran and 23.6 s to its page in 1 start, 52.5 s to its page in another.
+START = 180
 
 
 def agent(prompt, resume=None):
@@ -177,12 +181,7 @@ class AppCase(unittest.TestCase):
                 return bool(self.debug_port() and json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.debug_port()}/json", timeout=2).read()))
             except OSError:
                 return False
-        started = time.monotonic()
-        if not wait_for(ready):
-            # Issue 187: the state at the 20 s mark, then how much longer the port takes, so a slow start and one that never ends are told apart.
-            at_limit = self.said()
-            late = wait_for(ready, 60)
-            self.fail(f"the app did not open its debugging port in 20 s; then: {at_limit}; it {'opened' if late else 'had not opened'} it after {time.monotonic() - started:.1f} s; {self.said()}")
+        self.assertTrue(wait_for(ready, START), f"the app did not open its debugging port with its page in {START} s; {self.said()}")
         found = []
 
         def listed():
@@ -193,7 +192,7 @@ class AppCase(unittest.TestCase):
                 return True
             browser.close()
             return False
-        self.assertTrue(wait_for(listed), "the app listed no page")
+        self.assertTrue(wait_for(listed, START), f"the app listed no page in {START} s; {self.said()}")
         self.last = found[0]
         return self.last
 
@@ -278,7 +277,7 @@ class AppCase(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.state(first.pid)[:2] == (True, False)), self.state(first.pid))
         self.assertIsNone(first.poll())
         second = self.launch()
-        self.assertEqual(second.wait(20), 0)
+        self.assertEqual(second.wait(START), 0)
         self.assertTrue(wait_for(lambda: self.state(first.pid) == (True, True, True)), self.state(first.pid))
         self.assertIsNone(first.poll())
 
@@ -289,7 +288,7 @@ class AppCase(unittest.TestCase):
         present(self.page(), "#opening h1")
         time.sleep(1)
         self.assertEqual(self.state(first.pid)[:2], (True, False))
-        self.launch().wait(20)
+        self.launch().wait(START)
         self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
         self.assertIsNone(first.poll())
 
