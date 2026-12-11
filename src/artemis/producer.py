@@ -201,9 +201,13 @@ def assistant():
     return names.ASSISTANT
 
 
+ROLE_FILE = contextvars.ContextVar("producer_role_file", default=None)
+
+
 def role():
-    # The agent's role, from the body of its definition file in the assistant's settings folder: the 1 file that says who the associate producer is.
-    path = os.path.join(os.path.expanduser("~"), "." + assistant(), "agents", CONFIG["agent"] + ".md")
+    # The agent's role, from the body of its definition file in the assistant's settings folder: the 1 file that says who the associate producer is,
+    # which the release installs from agents/ of this repository (issue 76). A graded run of the evaluation set names the repository's own file instead.
+    path = ROLE_FILE.get() or os.path.join(os.path.expanduser("~"), "." + assistant(), "agents", CONFIG["agent"] + ".md")
     with open(path, encoding="utf-8") as source:
         text = source.read()
     return re.sub(r"\A---\n.*?\n---\n", "", text.replace("\r\n", "\n"), flags=re.S).strip()
