@@ -55,9 +55,12 @@ class Runs(unittest.TestCase):
         self.root = os.path.realpath(__import__("tempfile").mkdtemp())
         self.old = producer.DATA, producer.POLL
         producer.DATA, producer.POLL = self.root, os.path.join(self.root, "poll.json")
+        # The role file this repository holds, as a graded run names it, so no test reads the one installed on the PC (issue 76).
+        self.role = producer.ROLE_FILE.set(os.path.join(HERE, "..", "agents", "associate-producer.md"))
 
     def tearDown(self):
         producer.DATA, producer.POLL = self.old
+        producer.ROLE_FILE.reset(self.role)
 
     def test_every_run_is_told_the_register(self):
         told = producer.agent_options()["system_prompt"]["append"]

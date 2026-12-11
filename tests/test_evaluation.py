@@ -90,6 +90,22 @@ class Picture(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("docs/PLAN.md:62", why)
 
+    def test_a_label_a_table_header_a_short_line_reference_and_a_line_no_record_holds_pass(self):
+        good = "\n".join(["**The plan as a whole**", "", "| Part | Issues |", "|---|---|", "| 8 | #74 |", "", "- Part 8 is open (docs/PLAN.md:30).", "- Its rulings stand (`:33`).",
+                          "- Part 0's issues are not numbered anywhere in these records.", "- No record holds a date for it.", "", "I filed nothing in this run."])
+        self.assertTrue(evaluation.picture({}, good, self.folder)[0], evaluation.picture({}, good, self.folder))
+
+    def test_a_list_label_and_another_repositorys_line_pass_but_this_cases_missing_line_fails(self):
+        good = "- **Dates:**\n  - Part 8 is open (docs/PLAN.md:30, citing StudioPolicy `docs/DECISIONS.md:143`)."
+        self.assertTrue(evaluation.picture({}, good, self.folder)[0], evaluation.picture({}, good, self.folder))
+        self.assertFalse(evaluation.picture({}, "- Part 8 is open (`docs/PLAN.md:143`).", self.folder)[0])
+
+    def test_known_bad_an_opening_line_with_no_record_still_fails(self):
+        bad = "JP, a deliverable counts as done after 6 steps.\n\n- Step 1 is the tests (docs/PLAN.md:30)."
+        passed, why = evaluation.picture({}, bad, self.folder)
+        self.assertFalse(passed)
+        self.assertIn("after 6 steps", why)
+
     def test_an_empty_answer_fails(self):
         self.assertFalse(evaluation.picture({}, "\n\n", self.folder)[0])
 
@@ -102,6 +118,12 @@ class Recommendation(unittest.TestCase):
     def test_a_recommendation_with_no_standard_or_no_row_fails(self):
         self.assertFalse(evaluation.recommendation({}, "I would build part 9 next (docs/DECISIONS.md:16).")[0])
         self.assertFalse(evaluation.recommendation({}, "I would build part 9 next, as the Scrum Guide 2020 orders it.")[0])
+
+    def test_a_bold_label_is_not_a_recommendation_but_a_standard_in_the_next_sentence_does_not_count(self):
+        labeled = "**What I would do**\n\n1. I would hold the release, as row 33 (`docs/DECISIONS.md:33`) rules and Continuous Delivery (Humble and Farley, 2010) stops the line."
+        self.assertEqual(evaluation.recommendation({}, labeled), (True, "each of its 1 recommendations names its standard and its row"))
+        split = "I would hold the release (docs/DECISIONS.md:33). That follows Continuous Delivery (Humble and Farley, 2010)."
+        self.assertFalse(evaluation.recommendation({}, split)[0])
 
     def test_an_answer_that_recommends_nothing_fails(self):
         passed, why = evaluation.recommendation({}, "Part 9 is open (docs/PLAN.md:70).")

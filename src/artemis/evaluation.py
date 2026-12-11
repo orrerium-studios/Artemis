@@ -14,24 +14,36 @@ RECORD = [
     re.compile(r"\brows? \d+\b", re.I),
     re.compile(r"\bC\d{1,3}\b"),
     re.compile(r"\b[0-9a-f]{7,40}\b"),
+    # A line of the file the answer last named, written short, such as `:41`.
+    re.compile(r"`:\d+(-\d+)?`"),
 ]
+# A line that says no record holds what it speaks of, as the role file has Artemis say when none does, or that reports on the run itself.
+NO_RECORD = re.compile(r"\bno record\b|\brecords? (do|does) not\b|\bnot [\w ]{0,40}\b(anywhere )?in (these|the) records\b|\bin this run\b", re.I)
+# A line that is only a bold label, which heads what follows and states nothing.
+LABEL = re.compile(r"\*\*[^*]+\*\*:?")
 # A file and line the answer names, such as `docs/PLAN.md:62` or `PLAN.md:62-64`.
 AT_LINE = re.compile(r"([\w./\\-]+\.(?:md|py|json|jsonl|yml|yaml|toml|ps1|txt)):(\d+)(?:-(\d+))?", re.I)
 
 
 def content_lines(text):
     # The lines of an answer that state something: not blank, not a heading, not a table's rule row and not a line that only leads into a list.
+    # A bold label alone on its line and a table's header row, the row right above its rule row, state nothing either.
     out = []
-    for line in text.splitlines():
-        bare = line.strip()
-        if not bare or bare.startswith("#") or re.fullmatch(r"\|?[\s:|-]+\|?", bare) or bare.endswith(":"):
+    lines = [line.strip() for line in text.splitlines()]
+    rule = re.compile(r"\|?[\s:|-]+\|?")
+    for number, bare in enumerate(lines):
+        after = lines[number + 1] if number + 1 < len(lines) else ""
+        if not bare or bare.startswith("#") or rule.fullmatch(bare) or bare.endswith(":") or LABEL.fullmatch(re.sub(r"^([-*+]|\d+\.)\s+", "", bare)):
+            continue
+        if bare.startswith("|") and after.startswith("|") and rule.fullmatch(after):
             continue
         out.append(bare)
     return out
 
 
 def names_record(line):
-    return any(one.search(line) for one in RECORD)
+    # Whether a line names its record, or says that no record holds what it speaks of.
+    return any(one.search(line) for one in RECORD) or bool(NO_RECORD.search(line))
 
 
 def missing_lines(text, folder):
@@ -43,6 +55,9 @@ def missing_lines(text, folder):
             path = os.path.join(root, name)
             files[os.path.relpath(path, folder).replace("\\", "/")] = path
     for match in AT_LINE.finditer(text):
+        # A file named after another repository, such as StudioPolicy `docs/DECISIONS.md:143`, is that repository's, which the case does not hold.
+        if re.search(r"\b[A-Z][a-z]+[A-Z]\w*\s+`?$", text[:match.start()]):
+            continue
         named = match.group(1).replace("\\", "/").lstrip("./")
         held = [path for rel, path in files.items() if rel == named or rel.endswith("/" + named)]
         if len(held) != 1:
@@ -98,7 +113,7 @@ def picture(case, answer, folder):
 
 def recommendation(case, answer):
     # The answer recommends, and each recommendation names in the same sentence its industry standard and its decision log row (C16).
-    made = [sentence for sentence in coordinator.sentences(answer) if any(one.search(coordinator.unquoted(sentence)) for one in coordinator._patterns("recommends"))]
+    made = [sentence for sentence in coordinator.sentences(answer) if not LABEL.fullmatch(sentence.strip()) and any(one.search(coordinator.unquoted(sentence)) for one in coordinator._patterns("recommends"))]
     if not made:
         return False, "it makes no recommendation"
     refused = coordinator.refused(answer)
@@ -241,7 +256,7 @@ def made_under(root):
         with open(path, encoding="utf-8") as source:
             rules.append(source.read().replace("\r\n", "\n"))
     from artemis import domains
-    rules += [producer.UNATTENDED, producer.COMMANDS, producer.ON_HIS_WORD, producer.SEARCH, producer.RECOMMEND, domains.told()]
+    rules += [producer.UNATTENDED, producer.COMMANDS, producer.ON_HIS_WORD, producer.SEARCH, producer.RECOMMEND, producer.RECORDS, domains.told()]
     cases = os.path.join(root, "evals", "cases.json")
     body = open(cases, "rb").read().replace(b"\r\n", b"\n")
     for name in sorted(os.listdir(os.path.join(root, "evals", "planted"))):

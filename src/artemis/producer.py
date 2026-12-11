@@ -167,7 +167,14 @@ SEARCH = (
 # The rule every recommendation of Artemis is held to (C16; StudioPolicy docs/DECISIONS.md:176; issue 110). coordinator.refused is the check that enforces it.
 RECOMMEND = (
     "Every recommendation you give, each sentence with \"I would\" or \"recommend\" in it, names in that same sentence the industry standard it comes from, as a named standard or an (Author, Title, Year) citation, and the decision log row it rests on, as `DECISIONS.md:<line>` or \"row <number>\". "
+    "A sentence ends at its period, so a standard or a row in the sentence after it does not count: write each recommendation as 1 sentence that holds \"I would\", its standard and its row together, such as \"I would hold the release, as row 33 (`DECISIONS.md:33`) rules and Continuous Delivery (Humble and Farley, 2010) stops the line on a failed check.\" "
     "A recommendation that names either one alone, or neither, is refused and taken out of what you wrote. Where no standard applies, state the facts and leave the decision to JP."
+)
+# The rule every line of Artemis's answers is held to, from its role file's "Every statement names the record that proves it" (issue 76): the
+# evaluation set grades it line by line.
+RECORDS = (
+    "Every line of your answer that states something names, on that same line, the record it comes from: a file and its line, an issue, a pull request or a decision log row; "
+    "your opening line too. A line about something no record holds says that no record holds it. A bold label or a heading alone states nothing and needs none."
 )
 
 
@@ -233,7 +240,7 @@ def agent_options(approving=False, domain=None):
     from artemis import coordinator
     trees = coordinator.worktrees_folder()
     from artemis import domains
-    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD.replace("<worktrees folder>", trees), SEARCH, RECOMMEND, domains.told())
+    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD.replace("<worktrees folder>", trees), SEARCH, RECOMMEND, RECORDS, domains.told())
     allowed = domains.tools(domain)
     log = "/*Ruling*/docs/DECISIONS.md)"
     covered = {spec if spec.startswith("//") else rule_path(os.path.expanduser(spec)) for spec in (one[len("Edit("):-len(log)] for one in allowed if one.startswith("Edit(") and one.endswith(log))}
