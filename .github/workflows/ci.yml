@@ -96,6 +96,8 @@ jobs:
           python -m pip install --disable-pip-version-check "$STUDIO_JOBS" playwright==1.65.2 axe-playwright-python==0.1.9
           python -m pip install --disable-pip-version-check --force-reinstall --no-deps "$STUDIO_JOBS"
           python -m pip install --disable-pip-version-check --no-deps .
+          # The shared evaluation harness, which tests/test_evaluation.py checks the graded run in gate/ with (issue 76), at the commit of its tag v0.1.0.
+          python -m pip install --disable-pip-version-check --force-reinstall --no-deps "evalharness @ git+https://github.com/orrerium-studios/EvalHarness@fda2e0b254a50c10cf9740f0b30401b716fc8f1f"
           python -m pip install --disable-pip-version-check --quiet -c install/meaning-constraints.txt fastembed==0.9.1
       - name: Build the window app
         shell: bash

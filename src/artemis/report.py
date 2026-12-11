@@ -292,6 +292,95 @@ def studio(moment, held, entries, per, hits):
     return lines
 
 
+def heading(name):
+    return name[:1].upper() + name[1:]
+
+
+def show_file(repo, path):
+    # A file of a checkout's records as origin/working holds it, or None when it cannot be read.
+    try:
+        done = subprocess.run(["git", "-C", repo, "show", f"origin/{BASE}:{path}"], capture_output=True, text=True, encoding="utf-8", timeout=30, creationflags=producer.NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def evaluation_lines(moment, repos):
+    # The AI policy domain's state: the newest graded run of the evaluation set in Artemis's gate report, read from origin/working (issue 76).
+    home = next((repo for repo in repos if producer.project_of(repo).lower() == "artemis"), None)
+    text = show_file(home, "gate/evaluation.json") if home else None
+    try:
+        record = json.loads(text) if text else None
+    except ValueError:
+        record = None
+    if not record:
+        return ["- **Evaluation:** no graded run on working (Artemis gate/evaluation.json)."]
+    failed = [one["id"] for one in record.get("cases") or [] if one.get("passed") is not True]
+    verdict = "every case passed" if record.get("run_passed") else f"failed {', '.join(failed) or 'with no case'}"
+    return [f"- **Evaluation:** the graded run of {record.get('when')}: {record.get('passed')} of {len(record.get('cases') or [])} cases passed, {verdict} (Artemis gate/evaluation.json)."]
+
+
+def plans_on_working(repos):
+    # The distribution plans as Artemis's checkout holds them on working, or None when they cannot be read (issue 92).
+    from artemis import distribution
+    home = next((repo for repo in repos if producer.project_of(repo).lower() == "artemis"), None)
+    text = show_file(home, distribution.PLANS) if home else None
+    try:
+        return distribution.read(text) if text else None
+    except ValueError:
+        return None
+
+
+def work_rate(slug, today):
+    # The measured rate of a product's work: its open issues and the issues closed in the days the rate is measured over, or None when GitHub
+    # could not be read (Beam ROADMAP.md:21; docs/DECISIONS.md:43).
+    from artemis import distribution
+    since = (today - datetime.timedelta(days=distribution.RATE_DAYS)).isoformat()
+    most = str(SPEC["github_limit"])
+    opened = gh("issue", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number")
+    closed = gh("issue", "list", "--repo", slug, "--state", "closed", "--search", f"closed:>={since}", "--limit", most, "--json", "number")
+    return {"open": len(opened), "closed": len(closed)} if opened is not None and closed is not None else None
+
+
+def distribution_lines(moment, repos, rate=None):
+    # The marketing and distribution domain's state: each product's slipped steps, public steps waiting for JP and steps with no date, an
+    # estimate from the measured rate of its work or date not set, from the distribution plans on working (issue 92; docs/DECISIONS.md:43).
+    from artemis import distribution
+    plans = plans_on_working(repos)
+    if not plans:
+        return [f"- **Plans:** no distribution plan on working (Artemis {distribution.PLANS})."]
+    today = moment.date()
+    rate = rate or work_rate
+    rates = {product["repository"]: rate(product["repository"], today) for product in plans["products"] if (product.get("dates") or {}).get("how") == "measured"}
+    return distribution.lines(plans, today, rates)
+
+
+def finance_lines(moment, repos):
+    # The finance domain's state: each recent day whose spend on Artemis's runs is above the median of the 7 days before it, with its runs and
+    # their causes (issue 77).
+    from artemis import finance
+    runs = producer.store().runs(SPEC["runs_read"])
+    return finance.lines(finance.high_days(runs, moment.date(), producer.file("runs")))
+
+
+# The lines of a domain's own state beside its register lines, by domain (issues 76, 77 and 92).
+DOMAIN_LINES = {"AI policy": evaluation_lines, "finance": finance_lines, "marketing and distribution": distribution_lines}
+
+
+def domain(name, moment, repos):
+    # The lines of 1 domain of the register, in the shape of a project's: its record homes, who rules, what Artemis may do, and its own state (issue 74).
+    from artemis import domains
+    held = domains.DOMAINS[name]
+    lines = [f"# {heading(name)}"]
+    for home in held["homes"]:
+        built = f"not built yet, {home['issue']} gives it" if home.get("issue") else "in place"
+        lines.append(f"- **Records:** {home['record']}, {home['holds']}: {built} (domain register, domains.json).")
+    lines.append(f"- **Rules:** {held['rules']} (domain register, domains.json).")
+    lines.append(f"- **Artemis may:** {', '.join(held['tools'])} (domain register, domains.json).")
+    extra = DOMAIN_LINES.get(name)
+    return lines + (extra(moment, repos) if extra else [])
+
+
 def build(moment=None, repos=None, reader=None, ready=None):
     # The report as markdown, from the records alone. Returns the text; the journal records the build (T8).
     from studio_jobs import jobs
@@ -308,6 +397,10 @@ def build(moment=None, repos=None, reader=None, ready=None):
     room = count < int(limit.get("value") or supervisor.SPEC["start_limit"]) and not (limit.get("hold_until") and (parse(limit["hold_until"]) or moment) > moment)
     out = ["# Morning report", f"Built at {producer.stamp(moment)} from the records alone, with no model run. It covers from {producer.stamp(start)}, {why}, to the time it was built.", ""]
     out += studio(moment, held, entries, per, hits) + [""]
+    # 1 section per domain of the register, the projects domain last, right above the projects' own sections (issue 74).
+    from artemis import domains
+    for name in sorted(domains.DOMAINS, key=lambda name: name == domains.DEFAULT):
+        out += domain(name, moment, repos) + [""]
     for repo in repos:
         slug = jobs.github_slug(repo)
         found = reader(slug, start) if slug else {}
@@ -333,6 +426,12 @@ def make(**given):
     # Builds the report, writes it to report.md in the data folder and returns it.
     text = build(**given)
     producer.write_atomic(path(), text)
+    # The dates no record sets go to JP as 1 question per product, once (issue 92; docs/DECISIONS.md:43).
+    from artemis import distribution
+    from studio_jobs import jobs
+    plans = plans_on_working(given["repos"] if given.get("repos") is not None else jobs.routine_repositories())
+    if plans:
+        distribution.ask_dates(plans)
     return text
 
 

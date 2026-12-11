@@ -11,6 +11,7 @@ A deliverable is done only when each step in the table below has met its pass cr
 | 3 Required checks | the job `test` of `ci` on GitHub | the run on the pull request's commit | passed; its link is the evidence |
 | 4 Install | StudioPolicy `deploy\pull_release.ps1`, running `install\install_release.ps1` and `install\smoke.py` | `%ProgramData%\OrreriumStudios\deploy\Artemis.log` | `smoke: passed`, and `py -3.13 -m artemis status` answers from the installed package |
 | 5 Measured run | the service after a pull request that closes an issue merges | the coordinator's ledger and the session it opens | Artemis starts the next group's session, titled as C129 sets |
+| 6 Evaluation | `py -3.13 scripts\evaluate.py` on this PC, under the plan's sign-in, before a pull request that changes the role file, the run instructions, the domain register, the cases or their checks merges | the gate report `gate\evaluation.json` and the last line `EVALUATION \| <count> passed, 0 failed` | every case of `evals\cases.json` passed, as 1 failure blocks the release (`docs\DECISIONS.md:33`); `tests\test_evaluation.py`, in steps 1 and 3, fails while the report holds a failed case or was made under other cases, checks, role file, register or instructions |
 
 ## Automated tests
 

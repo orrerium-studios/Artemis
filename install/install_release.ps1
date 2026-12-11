@@ -1,4 +1,4 @@
-# Puts one built Artemis release in place: the wheel of artemis into Python 3.13, the skill associate-producer into one user's profile, the window app under the user's programs and, unless -NoTasks, the task \Orrerium\Associate producer that runs the service.
+# Puts one built Artemis release in place: the wheel of artemis into Python 3.13, the skill and the role file associate-producer into one user's profile, the window app under the user's programs and, unless -NoTasks, the task \Orrerium\Associate producer that runs the service.
 # Usage: install_release.ps1 -Config <settings file of the release pull>, which StudioPolicy's deploy\pull_release.ps1 runs as SYSTEM from the package's install folder; or install_release.ps1 -Wheels <folder> for the signed-in user
 param(
     # The settings file deploy\register_task.ps1 wrote for this project: python, user, user_profile, documents and local_app_data.
@@ -89,6 +89,16 @@ foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $root 'skills') -Direct
     $wrote = Write-Changed $target $text
     if ([IO.File]::ReadAllText($target) -cne $text) { throw "$target does not hold the $($skill.Name) skill." }
     Write-Host "Skill $($skill.Name) $(if ($wrote) { 'written to' } else { 'unchanged at' }) $target"
+}
+
+# The agent's role file, kept in this repository and written where the assistant reads agent definitions, so the role Artemis answers under is the one this release carries (issue 76; The Twelve-Factor App, I Codebase).
+foreach ($agent in Get-ChildItem -LiteralPath (Join-Path $root 'agents') -Filter '*.md' -File) {
+    $text = [IO.File]::ReadAllText($agent.FullName)
+    $target = Join-Path $UserProfile "$($tool.user_dir)\agents\$($agent.Name)"
+    New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+    $wrote = Write-Changed $target $text
+    if ([IO.File]::ReadAllText($target) -cne $text) { throw "$target does not hold the $($agent.BaseName) role file." }
+    Write-Host "Role file $($agent.BaseName) $(if ($wrote) { 'written to' } else { 'unchanged at' }) $target"
 }
 
 # The window app. Each version is unpacked into a folder of its own and the folder `current` is pointed at it, as Squirrel installs keep 1 folder per version, so an open window never blocks an install: it goes on running its own version and the next start runs the new one.

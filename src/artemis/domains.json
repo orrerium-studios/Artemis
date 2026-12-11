@@ -1,0 +1,75 @@
+{
+ "note": "The domain register (issue 74): the 5 domains Artemis works in, each with its record home, who rules in it, and what Artemis may read and do there as its own allowed tools and folders (ISO 15489-1:2016, records classification; NIST SP 800-53 AC-6, least privilege). A home with an issue is not built yet: that issue gives it one, and nothing in it is invented. tool_groups name the rules of producer.allowed_tools in artemis.json; a run scoped to 1 domain is given only that domain's tools and folders, and a run over every domain the union of them. repositories: the repository names, lower case, whose records belong to the domain; every other repository the routine covers is in default_domain. words: words of a record that put it in the domain as well, for the knowledge index. A question's key starts with its domain, and a question whose domain is not in this register is set aside.",
+ "tool_groups": {
+  "read": ["Read", "Grep", "Glob", "Bash(git -C * log:*)", "Bash(git -C * show:*)", "Bash(git -C * rev-list:*)", "Bash(git -C * merge-base:*)", "Bash(git -C * status:*)", "Bash(git -C * branch:*)", "Bash(git -C * worktree list:*)", "Bash(git -C * ls-tree:*)", "Bash(git -C * diff:*)", "Bash(git -C * fetch:*)", "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)"],
+  "file a ruling": ["Bash(git -C * worktree add -b ruling-*)", "Bash(git -C * commit -am *)", "Bash(git -C * push -u origin ruling-*)", "Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Bash(gh pr create --repo * --base working --head ruling-*)"],
+  "studio record": ["Bash(py -3.13 -m studio_jobs record:*)", "PowerShell(py -3.13 -m studio_jobs record:*)"],
+  "book": ["Bash(py -3.13 -m studio_jobs book:*)", "PowerShell(py -3.13 -m studio_jobs book:*)"],
+  "sessions": ["Bash(py -3.13 -m artemis start:*)", "PowerShell(py -3.13 -m artemis start:*)", "Bash(py -3.13 -m artemis session:*)", "PowerShell(py -3.13 -m artemis session:*)"],
+  "web": ["WebSearch", "WebFetch"],
+  "media": ["Bash(ffmpeg:*)", "Bash(ffprobe:*)"]
+ },
+ "default_domain": "projects",
+ "domains": [
+  {
+   "name": "studio policy",
+   "homes": [
+    {"record": "StudioPolicy's managed rules file, `docs/CONTROLS.md` and `docs/DECISIONS.md`", "holds": "the studio's rules, their controls and JP's studio-wide rulings"},
+    {"record": "StudioOperations `docs/DECISIONS.md` and `src/studio_jobs/studio_audit.json`", "holds": "the daily routine's rulings and settings"}
+   ],
+   "rules": "JP, in StudioPolicy `docs/DECISIONS.md`; a rule ships with its guard in the same merge (C99)",
+   "repositories": ["studiopolicy", "studiooperations", "projecttemplate", "studioissues", "artemis", "evalharness"],
+   "words": [],
+   "tools": ["read", "file a ruling", "studio record", "sessions"],
+   "folders": ["~/Orrery", "%LOCALAPPDATA%/OrreriumStudios", "~/.{assistant}/projects"]
+  },
+  {
+   "name": "AI policy",
+   "homes": [
+    {"record": "StudioPolicy `docs/AI_POLICY.md`", "holds": "the studio's AI rules"},
+    {"record": "Artemis `evals/cases.json` and `gate/evaluation.json`", "holds": "the evaluation set and its newest graded run"},
+    {"record": "the terms and model changes of the AI vendors and model licenses the studio uses, read on the web", "holds": "what the vendors allow and changed (Artemis `docs/DECISIONS.md:29`)"}
+   ],
+   "rules": "JP, in StudioPolicy `docs/DECISIONS.md` and Artemis `docs/DECISIONS.md:29`",
+   "repositories": [],
+   "words": ["model", "effort", "evaluation", "agent sdk", "prompt"],
+   "tools": ["read", "file a ruling", "web"],
+   "folders": ["~/Orrery", "%LOCALAPPDATA%/OrreriumStudios"]
+  },
+  {
+   "name": "projects",
+   "homes": [
+    {"record": "each project's `docs/DECISIONS.md`, `ROADMAP.md`, `DEFINITION_OF_DONE.md` and GitHub issues", "holds": "the project's rulings, order of work, bar and open work"},
+    {"record": "StudioOperations `src/studio_jobs/studio_audit.json`, `routine`", "holds": "which projects the routine covers"}
+   ],
+   "rules": "JP decides \"do\", \"later\" and \"won't do\", every question no ruling answers, and art and looks (C36); sessions build",
+   "repositories": ["beam", "protozoa", "starscream", "slowlight"],
+   "words": [],
+   "tools": ["read", "file a ruling", "studio record", "book", "sessions", "web", "media"],
+   "folders": ["~/Orrery", "%LOCALAPPDATA%/OrreriumStudios", "~/.{assistant}/projects"]
+  },
+  {
+   "name": "finance",
+   "homes": [
+    {"record": "the runs table of Artemis's store and the session turns of its journal", "holds": "Artemis's own spend and the sessions' spend"},
+    {"record": "the ERPNext site of FrappeStack: Accounts and Budget, read through a read-only key", "holds": "budget against actual per cost center", "issue": "orrerium-studios/FrappeStack#9"}
+   ],
+   "rules": "JP sets each budget in ERPNext and Artemis only reads them (Artemis `docs/DECISIONS.md:31`); no spending cap (StudioPolicy `docs/DECISIONS.md:68`)",
+   "repositories": ["frappestack"],
+   "words": ["budget", "spend", "erpnext", "invoice", "cost"],
+   "tools": ["read", "file a ruling"],
+   "folders": ["~/Orrery", "%LOCALAPPDATA%/OrreriumStudios"]
+  },
+  {
+   "name": "marketing and distribution",
+   "homes": [
+    {"record": "Artemis `distribution/plans.json`", "holds": "each product's distribution plan with dates, and JP's approval of each public step"}
+   ],
+   "rules": "JP approves every public post, store change or send; Artemis plans, drafts and tracks (Artemis `docs/DECISIONS.md:32`)",
+   "repositories": [],
+   "words": ["marketing", "store page", "launch", "distribution", "steam"],
+   "tools": ["read", "file a ruling", "web", "media"],
+   "folders": ["~/Orrery"]
+  }
+ ]
+}

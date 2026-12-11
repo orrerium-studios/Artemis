@@ -64,12 +64,14 @@ def vectors(texts, query=False):
 
 
 def domains(name, text):
-    # The domains an entry belongs to: its repository's, from the settings, and each domain whose words it holds.
-    found = {SPEC["repository_domains"].get(name.lower(), SPEC["default_domain"])}
+    # The domains an entry belongs to, in lower case: its repository's and each domain whose words it holds, from the domain register (issue 74).
+    from artemis import domains as register
+    found = {register.of_repository(name).lower()}
     low = text.lower()
-    for domain, words in SPEC["domain_words"].items():
+    for domain in register.DOMAINS:
+        words = register.words(domain)
         if any(re.search(r"\b" + re.escape(word) + r"\b", low) for word in words):
-            found.add(domain)
+            found.add(domain.lower())
     return " ".join(sorted(found))
 
 

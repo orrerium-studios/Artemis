@@ -1,0 +1,97 @@
+{
+ "note": "The distribution plan of each product (issue 92), the record home of the marketing and distribution domain (src/artemis/domains.json). Artemis plans, drafts and tracks; every public step, a post, a store change or a send, waits for JP's approval (docs/DECISIONS.md:32). Each step: id; step, what it is; record, the record it comes from; public, whether it is a post, a store change or a send; due, its date as YYYY-MM-DD, or null while no date is set; approved, the decision log row of JP's approval of a public step, or null; done, the record that shows it done, or null. A public step is never done before it is approved. The morning report names each step past its date and not done as slipped, each public step not approved as waiting for JP, and each step with no date. dates: how a product's dates are set, by the record named: measured, each step with no date estimated from the rate its repository's issues close at, shown with the rate and its period and marked an estimate; or not set, each step named 'date not set' in the report and the product's dates put to JP as 1 question (docs/DECISIONS.md:43). ProtoZoa comes first.",
+ "products": [
+  {
+   "product": "ProtoZoa",
+   "repository": "orrerium-studios/ProtoZoa",
+   "steps": [
+    {
+     "id": "protozoa-price",
+     "step": "The price, the plans and the payment provider of the paid product",
+     "record": "ProtoZoa docs/DECISIONS.md:174",
+     "public": false,
+     "due": null,
+     "approved": null,
+     "done": null
+    },
+    {
+     "id": "protozoa-server",
+     "step": "The move to an Akamai Cloud Linode 4 GB server in Seattle before the first paying customer",
+     "record": "ProtoZoa docs/DECISIONS.md:213",
+     "public": false,
+     "due": null,
+     "approved": null,
+     "done": null
+    },
+    {
+     "id": "protozoa-launch",
+     "step": "The first paying customer",
+     "record": "ProtoZoa docs/DECISIONS.md:189",
+     "public": true,
+     "due": null,
+     "approved": null,
+     "done": null
+    }
+   ],
+   "dates": {
+    "how": "not set",
+    "record": "Artemis docs/DECISIONS.md:43"
+   }
+  },
+  {
+   "product": "Beam",
+   "repository": "orrerium-studios/Beam",
+   "steps": [
+    {
+     "id": "beam-clearance",
+     "step": "The clearance searches on the title",
+     "record": "Beam ROADMAP.md:21",
+     "public": false,
+     "due": null,
+     "approved": null,
+     "done": null
+    },
+    {
+     "id": "beam-store-accounts",
+     "step": "The store accounts",
+     "record": "Beam ROADMAP.md:21",
+     "public": true,
+     "due": null,
+     "approved": null,
+     "done": null
+    },
+    {
+     "id": "beam-store-page",
+     "step": "The store page",
+     "record": "Beam ROADMAP.md:21",
+     "public": true,
+     "due": null,
+     "approved": null,
+     "done": null
+    },
+    {
+     "id": "beam-campaign",
+     "step": "The marketing campaign, launched from the slice",
+     "record": "Beam ROADMAP.md:14",
+     "public": true,
+     "due": null,
+     "approved": null,
+     "done": null
+    },
+    {
+     "id": "beam-release",
+     "step": "The release of the full game, on PC first, with no Early Access",
+     "record": "Beam ROADMAP.md:10",
+     "public": true,
+     "due": null,
+     "approved": null,
+     "done": null
+    }
+   ],
+   "dates": {
+    "how": "measured",
+    "record": "Beam ROADMAP.md:21"
+   }
+  }
+ ]
+}

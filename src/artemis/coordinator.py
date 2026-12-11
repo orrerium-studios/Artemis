@@ -71,6 +71,9 @@ def refused(text):
     out = []
     for sentence in sentences(text):
         bare = unquoted(sentence)
+        # A bold label alone, such as **What I would do**, heads the recommendations below it and recommends nothing itself (issue 76).
+        if re.fullmatch(r"\*\*[^*]+\*\*:?", sentence.strip()):
+            continue
         if not any(one.search(bare) for one in _patterns("recommends")):
             continue
         has_standard = any(one.search(sentence) for one in _patterns("standard"))
