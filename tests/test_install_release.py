@@ -1,5 +1,5 @@
 # Runs install/install_release.ps1 and install/smoke.py on a package built from this checkout, into a virtual environment and stand-in user folders, with -NoTasks, so no real folder and no scheduled task is touched.
-# Usage: py -3.13 tests/test_install_release.py (Windows; the virtual environment sees the studio-jobs this Python has)
+# Usage: py -3.13 tests/test_install_release.py (Windows; the virtual environment sees the studio-jobs this Python has, and the wheel is built with the setuptools 61.0 or later this Python has)
 import importlib.util
 import json
 import os
@@ -67,9 +67,21 @@ def main():
         for rel in plan["files"]:
             (package / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / rel, package / rel)
-        built = run([sys.executable, "-m", "pip", "wheel", "--disable-pip-version-check", "--quiet", "--no-deps", "--wheel-dir", package / "wheels", ROOT])
+        # The wheel is built from a copy of the files it is made of, so the build writes no build folder and no egg-info into the checkout, and with the
+        # setuptools this Python has, so the build fetches nothing from the package index: a build that could not reach the index left the wheels folder
+        # empty, and the install refused it with "holds 0 wheels of artemis" (issue 199).
+        source = work / "source"
+        source.mkdir()
+        shutil.copyfile(ROOT / "pyproject.toml", source / "pyproject.toml")
+        shutil.copytree(ROOT / "src", source / "src", ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
+        built = run([sys.executable, "-m", "pip", "wheel", "--disable-pip-version-check", "--quiet", "--no-deps", "--no-build-isolation", "--no-index", "--wheel-dir", package / "wheels", source])
         wheels = sorted(path.name for path in (package / "wheels").glob("*.whl")) if (package / "wheels").is_dir() else []
-        case("pip builds 1 wheel of artemis at the version of pyproject.toml", built.returncode == 0 and len(wheels) == 1 and wheels[0].startswith(f"artemis-{version}-"), said(built) + str(wheels))
+        made_wheel = built.returncode == 0 and len(wheels) == 1 and wheels[0].startswith(f"artemis-{version}-")
+        case("pip builds 1 wheel of artemis at the version of pyproject.toml", made_wheel, said(built) + str(wheels))
+        if not made_wheel:
+            # Every later case needs the wheel: the file stops here and its last lines are pip's own, which the runner keeps (issue 199).
+            print(f"install release: stopped after {len(RESULTS)} cases, as pip wheel exited {built.returncode} with wheels {wheels}:\n{said(built)}")
+            sys.exit(1)
         made = run([sys.executable, "-m", "venv", "--system-site-packages", work / "venv"])
         python = work / "venv" / "Scripts" / "python.exe"
         case("a virtual environment stands in for the PC's Python 3.13", made.returncode == 0 and python.is_file(), said(made))
