@@ -84,7 +84,11 @@ class Case(unittest.TestCase):
         return entry
 
     def supervise(self):
-        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, lambda slug, branch: self.pulls.get(branch))
+        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull)
+
+    def pull(self, slug, branch, issues=()):
+        # The pull request of the branch, or else 1 that closes an issue of the group, kept in self.pulls under "closes #<number>" (issue 121).
+        return self.pulls.get(branch) or next((self.pulls[f"closes #{n}"] for n in issues if f"closes #{n}" in self.pulls), None)
 
 
 class StartCase(Case):
@@ -232,6 +236,30 @@ class FollowCase(Case):
         self.assertEqual(self.entry()["attempts"], 1)
 
     def test_a_session_that_stopped_with_no_pull_request_is_told_to_carry_on(self):
+        self.supervise()
+        self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
+
+    def test_known_bad_a_group_whose_pull_request_is_on_another_branch_is_not_told_to_open_one(self):
+        # Known bad (issue 121): StudioPolicy group 333 was told twice to open a pull request while #329, on another branch, closed it.
+        self.pulls["closes #4"] = {"number": 329, "state": "OPEN", "head": "h1", "checks": "pending", "failed": []}
+        self.supervise()
+        self.assertEqual(self.running.sent, [])
+
+    def test_known_bad_a_group_whose_issues_are_all_closed_gets_no_nudge(self):
+        # Known bad (issue 121): the second nudge came after #329 merged and closed #333.
+        self.issues["orrerium-studios/Beam"] = []
+        self.supervise()
+        self.assertEqual(self.running.sent, [])
+
+    def test_a_group_github_cannot_read_gets_no_nudge(self):
+        self.issues["orrerium-studios/Beam"] = None
+        self.supervise()
+        self.assertEqual(self.running.sent, [])
+
+    def test_an_open_issue_past_the_list_limit_still_gets_its_nudge(self):
+        # Missing from the open-issue list but open on GitHub, as when the list stops at its limit.
+        self.issues["orrerium-studios/Beam"] = []
+        self.patch(supervisor, "item_state", lambda slug, number: "open")
         self.supervise()
         self.assertIn("still open and its branch has no pull request", self.running.sent[0][1])
 
@@ -414,6 +442,38 @@ class ItemStateCase(unittest.TestCase):
         self.addCleanup(setattr, producer, "gh_json", real)
         self.assertEqual([supervisor.item_state("orrerium-studios/studio-issues", 7) for _ in range(4)], ["open", "closed", None, None])
         self.assertEqual(asked[0], ("api", "repos/orrerium-studios/studio-issues/issues/7"))
+
+
+class PullOfCase(unittest.TestCase):
+    # Issue 121: a group's pull request is found by its branch, or else by the issues an open pull request closes.
+    def answer(self, *answers):
+        asked, answers = [], iter(answers)
+        real = producer.gh_json
+        producer.gh_json = lambda *words: asked.append(words) or next(answers)
+        self.addCleanup(setattr, producer, "gh_json", real)
+        return asked
+
+    def test_the_branch_pull_request_comes_first(self):
+        asked = self.answer([{"number": 5, "state": "OPEN", "headRefOid": "h", "statusCheckRollup": []}])
+        self.assertEqual(supervisor.pull_of("orrerium-studios/StudioPolicy", "group-333", [333])["number"], 5)
+        self.assertEqual(len(asked), 1)
+
+    def test_known_bad_with_no_branch_pull_request_the_one_that_closes_the_group_is_found(self):
+        # Known bad: group 333's fix landed on the branch of #329, and the branch group-333 had no pull request.
+        other = {"repository": {"name": "Beam", "owner": {"login": "orrerium-studios"}}, "number": 333}
+        listed = [
+            {"number": 330, "state": "OPEN", "headRefOid": "a", "statusCheckRollup": [], "closingIssuesReferences": [other]},
+            {"number": 329, "state": "OPEN", "headRefOid": "b", "statusCheckRollup": [{"status": "IN_PROGRESS"}], "closingIssuesReferences": [{"number": 333, "repository": {"name": "StudioPolicy", "owner": {"login": "orrerium-studios"}}}]},
+        ]
+        asked = self.answer([], listed)
+        pull = supervisor.pull_of("orrerium-studios/StudioPolicy", "group-333", [333])
+        self.assertEqual((pull["number"], pull["head"], pull["checks"]), (329, "b", "pending"))
+        self.assertIn("closingIssuesReferences", asked[1][-1])
+
+    def test_none_when_no_pull_request_closes_the_group_or_github_cannot_be_read(self):
+        self.answer([], [], None, None)
+        self.assertIsNone(supervisor.pull_of("orrerium-studios/StudioPolicy", "group-333", [333]))
+        self.assertIsNone(supervisor.pull_of("orrerium-studios/StudioPolicy", "group-333", [333]))
 
 
 class ResetCase(unittest.TestCase):
