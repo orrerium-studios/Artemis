@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 
 from artemis import coordinator, producer
 
@@ -77,9 +78,56 @@ def next_ready(repo, slug):
     from studio_jobs import jobs
     code, out = coordinator.run_text(["py", "-3.13", "-I", jobs.open_steps_script(), "next", "--repo", slug], cwd=repo)
     coordinator.cleaned(slug, out.splitlines())
+    # A run that fails raises, as 1 that times out does, so the failure is recorded for its repository and not read as an empty queue (issue 226).
+    if code:
+        raise RuntimeError(f"open_steps.py next exited {code}: {out[-300:]}")
     lines = [line for line in out.splitlines() if line.strip()]
     start = next((i for i, line in enumerate(lines) if line.startswith("next: #")), None)
-    return [] if code or start is None else coordinator.next_group(lines[start:])
+    return [] if start is None else coordinator.next_group(lines[start:])
+
+
+def ready_of(ready, repo, slug, held):
+    # The Ready group of 1 repository, with the time its run of `open_steps.py next` took journaled for each repository, so a slow one can be
+    # found. A timeout or failure of 1 repository's run is recorded for that repository and leaves the pass going, and the repository is tried
+    # again on the next pass; next_timeouts_ask timeouts in a row become 1 question to JP naming the repository and the time each call took
+    # (issue 226: on 2026-12-11 1 timeout of Beam's run failed 2 whole passes, and no poll was recorded for 24 minutes). Returns (the group, why
+    # it could not be read), the group None when it could not.
+    began = time.monotonic()
+    group, error = None, None
+    try:
+        group = ready(repo, slug)
+    except Exception as failed:  # 1 repository's run that fails or times out leaves the others going.
+        error = failed
+    seconds = round(time.monotonic() - began, 1)
+    late = isinstance(error, subprocess.TimeoutExpired)
+    entry = {"at": producer.stamp(), "kind": "next", "repo": slug, "seconds": seconds, "outcome": "timed out" if late else "failed" if error else "named" if group else "none"}
+    if error:
+        entry["error"] = f"{type(error).__name__}: {error}"[:500]
+    producer.journal([entry])
+    streaks = held.setdefault("next_timeouts", {})
+    if not late:
+        streaks.pop(slug.lower(), None)
+        return (group, None) if error is None else (None, f"open_steps.py next failed after {seconds} s: {entry['error']}; it is tried again on the next pass")
+    streak = streaks.setdefault(slug.lower(), [])
+    streak.append({"at": entry["at"], "seconds": seconds})
+    if len(streak) == SPEC["next_timeouts_ask"]:
+        ask_next_timeouts(slug, streak)
+    return None, f"open_steps.py next timed out after {seconds} s, {len(streak)} in a row; it is tried again on the next pass"
+
+
+def ask_next_timeouts(slug, streak):
+    # Puts 1 question to JP about a repository whose `open_steps.py next` timed out next_timeouts_ask passes in a row, naming the time each call
+    # took, once per run of timeouts, and journals it (issue 226). Returns the question's id, or None when it was already asked.
+    from artemis import producer_store
+    store = producer.store()
+    key = f"supervisor.next_timeouts.{producer_store.norm_key(slug)}.{producer_store.norm_key(streak[0]['at'])}"
+    if store.rows("select id from questions where fact_key = ?", (key,)):
+        return None
+    calls = ", ".join(f"at {one['at']} after {one['seconds']} s" for one in streak)
+    question = f"open_steps.py next for {slug} timed out {len(streak)} passes in a row ({calls}), so Artemis named no Ready group for it; it tries again each pass."
+    one = store.ask({"fact_key": key, "question": question, "choices": ["Seen"], "why": "A repository whose Ready group cannot be read (issue 226)", "decisions": [slug], "score": producer_store.SESSION_SCORE, "status": "open"}, producer.stamp())
+    producer.journal([{"at": producer.stamp(), "kind": "question", "id": one, "repo": slug, "question": question, "choices": ["Seen"]}])
+    return one
 
 
 def handed_off(held, repos, slugs, lister, elsewhere):
@@ -992,7 +1040,10 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
             done.append({"repo": slug, "did": "passed over", "why": "GitHub could not be read"})
             continue
         others = held_by_another(issues, set())
-        group = [] if others else ready(repo, slug)
+        group, unread = ([], None) if others else ready_of(ready, repo, slug, held)
+        if unread:
+            done.append({"repo": slug, "did": "passed over", "why": unread})
+            continue
         # A Ready group may name a handed-off issue this pass already started, whose claim its session makes only when it begins (C28).
         taken = sorted({number for number, _ in group} & {number for entry in held["started"] if same_repo(entry, slug) and entry.get("state", "running") in ("running", "blocked") for number in entry.get("issues") or []})
         if taken:

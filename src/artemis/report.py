@@ -223,7 +223,10 @@ def project(name, slug, found, next_group, held, entries, per, room, start):
         lines.append("- **Blocked:** nothing (ledger coordinator.json; GitHub, issues assigned to JP)." if issues is not None and login else "- **Blocked:** nothing in the ledger (ledger coordinator.json); " + ("JP's login could not be read (StudioPolicy scripts/open_steps.json)." if issues is not None else unread.format("gh issue list")))
 
     # What is next: the group open_steps.py next names.
-    if next_group:
+    if isinstance(next_group, str):
+        lines.append(f"- **Next:** it could not be read: {next_group} (open_steps.py next).")
+        next_group = []
+    elif next_group:
         lines.append("- **Next:** " + ", ".join(f"#{n} \"{title}\"" for n, title in next_group) + " (open_steps.py next).")
     else:
         lines.append("- **Next:** no Ready group (open_steps.py next).")
@@ -322,7 +325,11 @@ def build(moment=None, repos=None, reader=None, ready=None):
     for repo in repos:
         slug = jobs.github_slug(repo)
         found = reader(slug, start) if slug else {}
-        out += project(producer.project_of(repo), slug, found, ready(repo, slug) if slug else [], held, entries, per, room, start) + [""]
+        try:
+            group = ready(repo, slug) if slug else []
+        except Exception as error:  # 1 repository whose Ready group cannot be read leaves the rest of the report (issue 226).
+            group = f"{type(error).__name__}: {error}"[:300]
+        out += project(producer.project_of(repo), slug, found, group, held, entries, per, room, start) + [""]
     producer.journal([{"at": producer.stamp(), "kind": "report", "since": producer.stamp(start), "projects": len(repos)}])
     return "\n".join(out).rstrip("\n") + "\n"
 
