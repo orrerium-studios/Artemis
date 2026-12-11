@@ -44,8 +44,9 @@ class Running:
         hit, self.hit = self.hit, None
         return (True, hit) if hit is not None else (False, None)
 
-    def resume(self, entry):
+    def resume(self, entry, why=None):
         self.resumed.append(entry["session_id"])
+        self.why = why
         self.live[entry["session_id"]] = Live()
 
 
@@ -272,13 +273,97 @@ class FollowCase(Case):
         coordinator.write_ledger({**coordinator.read_ledger(), "limit": {"value": 1}})
         self.supervise()
         entry = self.entry()
-        self.assertEqual((entry["state"], entry["blocked_on"]), ("blocked", ["orrerium-studios/ProtoZoa", 12]))
+        self.assertEqual((entry["state"], entry["blocked_on"]), ("blocked", [["orrerium-studios/ProtoZoa", 12]]))
         self.assertIsNone(producer_store.next_question(producer.store()))
         self.assertEqual(self.started, [("orrerium-studios/ProtoZoa", [12])])
         self.issues["orrerium-studios/ProtoZoa"] = []
         self.supervise()
         self.assertEqual(self.running.resumed, ["a"])
+        self.assertEqual(self.running.why, "orrerium-studios/ProtoZoa#12, which blocked it, is closed")
         self.assertEqual(self.entry()["state"], "running")
+
+
+# The BLOCKED: line of the session of StudioPolicy #212 on 2026-12-10, which Artemis resumed 13 times between 22:20 and 23:39 UTC (issue 107).
+SAID_212 = ("BLOCKED: frappe-stack #1 (in progress), studio-issues #1 and studio-issues #3 (decided \"do\", not claimed) must give those repositories "
+            "a `working` line with required checks before they can take `auto-merge.yml`.")
+ON_212 = [["orrerium-studios/frappe-stack", 1], ["orrerium-studios/studio-issues", 1], ["orrerium-studios/studio-issues", 3]]
+
+
+class BlockedCase(Case):
+    # Issue 107: a session whose last turn ended BLOCKED: is not resumed, after a pass or a restart, until 1 of the issues its line names closes.
+    def setUp(self):
+        super().setUp()
+        self.issues.update({"orrerium-studios/StudioPolicy": [issue(212, "in progress", "do")], "orrerium-studios/frappe-stack": [issue(1, "in progress")],
+                            "orrerium-studios/studio-issues": [issue(1, "do"), issue(3, "do")]})
+
+    def ledger(self, **fields):
+        coordinator.write_ledger({"limit": {"value": 3}, "started": [{"session_id": "p", "repo": "orrerium-studios/StudioPolicy", "issues": [212], "title": "StudioPolicy: #212 Work",
+                                                                      "folder": "C:/p", "branch": "group-212", "sdk": True, "state": "running", **fields}]})
+
+    def entry(self):
+        return coordinator.read_ledger()["started"][0]
+
+    def test_each_issue_a_blocked_line_names_is_read_in_every_form(self):
+        self.assertEqual(supervisor.blockers(SAID_212[len("BLOCKED: "):], "orrerium-studios/StudioPolicy"), ON_212)
+        self.assertEqual(supervisor.blockers("orrerium-studios/Beam#4 and #5, then pull request #9 of ProtoZoa#2", "orrerium-studios/StudioPolicy"),
+                         [["orrerium-studios/Beam", 4], ["orrerium-studios/Beam", 5], ["orrerium-studios/Beam", 9], ["orrerium-studios/ProtoZoa", 2]])
+        self.assertEqual(supervisor.blockers("issue #7", "orrerium-studios/Beam"), [["orrerium-studios/Beam", 7]])
+        self.assertEqual(supervisor.blockers("JP's answer", "orrerium-studios/Beam"), [])
+
+    def test_known_bad_a_blocker_in_another_repository_is_not_read_as_the_sessions_own(self):
+        # Known bad: "frappe-stack #1" was read as StudioPolicy#1, which is closed, so each pass resumed the session and it ended BLOCKED again.
+        self.ledger()
+        self.running.live["p"] = Live("idle", SAID_212)
+        for _ in range(3):
+            self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.assertEqual((self.entry()["state"], self.entry()["blocked_on"]), ("blocked", ON_212))
+        self.assertEqual(self.running.stopped, ["p"])
+
+    def test_a_restart_with_a_blocked_session_does_not_resume_it(self):
+        self.ledger(state="blocked", blocked="frappe-stack #1", blocked_on=ON_212)
+        for _ in range(3):
+            self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.assertEqual(self.entry()["state"], "blocked")
+
+    def test_a_restart_before_the_pass_saw_the_blocked_turn_blocks_the_session(self):
+        # The turn ended BLOCKED and the service restarted before a pass read it: the journal, not the lost steps, tells the restart.
+        self.ledger()
+        producer.journal([{"at": producer.stamp(), "kind": "session resumed", "session": "p"}, {"at": producer.stamp(), "kind": "session turn", "session": "p", "blocked": SAID_212[len("BLOCKED: "):]}])
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.assertEqual((self.entry()["state"], self.entry()["blocked_on"]), ("blocked", ON_212))
+        self.assertIsNone(producer_store.next_question(producer.store()))
+
+    def test_a_restart_after_a_resume_that_has_not_ended_a_turn_resumes_it(self):
+        self.ledger()
+        producer.journal([{"at": producer.stamp(), "kind": "session turn", "session": "p", "blocked": "frappe-stack #1"}, {"at": producer.stamp(), "kind": "session resumed", "session": "p"}])
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.running.why), (["p"], "the PC or its service restarted"))
+
+    def test_a_restart_with_a_session_whose_blocker_closed_resumes_it_once(self):
+        self.ledger(state="blocked", blocked="frappe-stack #1", blocked_on=ON_212)
+        self.issues["orrerium-studios/studio-issues"] = [issue(1, "do")]
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.running.why), (["p"], "orrerium-studios/studio-issues#3, which blocked it, is closed"))
+        self.assertEqual(self.entry()["state"], "running")
+        self.running.live["p"].state = "working"
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["p"])
+
+    def test_a_ledger_written_before_issue_107_still_waits_on_its_blocker(self):
+        self.ledger(state="blocked", blocked="frappe-stack #1", blocked_on=["orrerium-studios/frappe-stack", 1])
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.issues["orrerium-studios/frappe-stack"] = []
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["p"])
+
+    def test_a_blocker_github_cannot_read_counts_as_unchanged(self):
+        self.ledger(state="blocked", blocked="Nowhere #1", blocked_on=[["orrerium-studios/Nowhere", 1]])
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
 
 
 class ResetCase(unittest.TestCase):

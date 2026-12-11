@@ -91,6 +91,12 @@ class Store:
     def journal_tail(self, count):
         return [json.loads(row["body"]) for row in reversed(self.rows("select body from journal order by id desc limit ?", (count,)))]
 
+    def journal_last(self, session_id, kinds):
+        # The newest journal entry of 1 session among the kinds given, or None (issue 107).
+        marks = ", ".join("?" for _ in kinds)
+        found = self.rows(f"select body from journal where kind in ({marks}) and json_extract(body, '$.session') = ? order by id desc limit 1", (*kinds, session_id))
+        return json.loads(found[0]["body"]) if found else None
+
     def journal_since(self, at):
         # The journal's entries whose time sorts at or after the text given, oldest first (the morning report, issue 90).
         return [json.loads(row["body"]) for row in self.rows("select body from journal where at >= ? order by id", (at,))]

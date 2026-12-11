@@ -307,6 +307,17 @@ class ResumeCase(Base):
         asyncio.run(session.seen(ResultMessage("Done.")))
         self.assertEqual(running.limit_hit(), (False, None))
 
+    def test_a_turn_that_ends_blocked_keeps_its_line_in_the_journal(self):
+        # Issue 107: a restart loses the steps, so the journal keeps the BLOCKED: line for the supervisor to read.
+        running = sessions.Sessions(client_factory=lambda session: None)
+        self.addCleanup(running.close)
+        session = sessions.Session(running, "Beam: #4 Work", self.root, "id-4")
+        asyncio.run(session.seen(ResultMessage("Tests pass.\nBLOCKED: orrerium-studios/ProtoZoa#12 the loader crashes")))
+        self.assertEqual(producer.store().journal_last("id-4", ("session turn",))["blocked"], "orrerium-studios/ProtoZoa#12 the loader crashes")
+        asyncio.run(session.seen(ResultMessage("Done.")))
+        self.assertNotIn("blocked", producer.store().journal_last("id-4", ("session turn",)))
+        self.assertIsNone(producer.store().journal_last("id-5", ("session turn",)))
+
 
 class RulingCase(Base):
     def test_known_bad_a_question_a_ruling_answers_never_reaches_jp(self):

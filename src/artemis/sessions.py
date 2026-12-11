@@ -146,7 +146,13 @@ class Session:
             if getattr(message, "is_error", False) and USAGE_LIMIT.search(result):
                 # The plan's usage limit ended the turn: the supervisor halves its limit and holds every start until the reset (issue 88).
                 self.keeper.hit_limit(result)
-            producer.journal([{"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}])
+            turn = {"at": producer.stamp(), "kind": "session turn", "session": self.id, "cost_usd": getattr(message, "total_cost_usd", None)}
+            # A turn that ends BLOCKED: keeps its line in the journal, so a restart, which loses the steps, does not resume the session (issue 107).
+            from artemis import supervisor
+            said = supervisor.BLOCKED.search(result)
+            if said:
+                turn["blocked"] = said.group(1).strip()
+            producer.journal([turn])
             # The turn's steps are checked against the studio rules, the decision log and the issue's Definition of Done, on a thread of its own (issue 71).
             if self.keeper.review:
                 self.keeper.review(self)
@@ -235,10 +241,11 @@ class Sessions:
         hit, self.limited = self.limited, None
         return (True, hit["reset"]) if hit else (False, None)
 
-    def resume(self, entry):
-        # Resumes 1 session the ledger records, under its own id, in its own folder, after a restart ended its program (T2).
+    def resume(self, entry, why="the PC or its service restarted"):
+        # Resumes 1 session the ledger records, under its own id, in its own folder, saying why: a restart that ended its program (T2), a stop or
+        # failure, or the close of an issue that blocked it (issue 107: every resume said "restarted", which hid the real cause).
         prompt = (
-            "Artemis resumed this session after the PC or its service restarted. Read `git status` and your pull request, then carry on with "
+            f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
             f"{', '.join('#' + str(n) for n in entry['issues'])} of {entry['repo']} until its pull request merges or it is blocked."
         )
         return self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
