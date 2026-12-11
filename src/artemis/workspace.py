@@ -26,8 +26,25 @@ def slug_of(folder):
 
 
 def asking():
-    # The sessions with a question in front of JP, by the session part of the question's key, as the store names them.
-    return {".".join(one["fact_key"].split(".")[:2]) for one in producer_store.ranked(producer.store()) if producer_store.from_session(one["fact_key"])}
+    # The sessions with a question in front of JP, by the session part of the question's key, as the store names them, each with its first question.
+    found = {}
+    for one in producer_store.ranked(producer.store()):
+        if producer_store.from_session(one["fact_key"]):
+            found.setdefault(".".join(one["fact_key"].split(".")[:2]), one["question"])
+    return found
+
+
+def waits(mark_, entry, last, question):
+    # What a session waits on, as the Sessions panel shows it: its question to JP, what blocks it, or its last step while it runs.
+    if mark_ == "asks":
+        return f"Asks you: {question}" if question else "Waits on you"
+    if mark_ == "blocked":
+        return f"Blocked: {entry.get('blocked') or 'no reason recorded'}"
+    if mark_ in ("done", "stopped"):
+        return mark_.capitalize()
+    if last:
+        return f"{last.get('kind', '')}: {str(last.get('text', ''))[:160]}".strip(": ")
+    return "Running"
 
 
 def mark(ledger_state, live_state, asks):
@@ -76,10 +93,12 @@ def sessions_by_repo():
     for entry in reversed(coordinator.read_ledger().get("started", [])):
         one = live.get(entry.get("session_id")) or {}
         key = f"{producer_store.SESSION}{producer_store.norm_key(entry.get('session_id'))}"
+        state_mark = mark(entry.get("state", "running"), one.get("state"), key in asks)
+        last = (one.get("steps") or [None])[-1] if one else ((record(entry.get("session_id"), 1) or [None])[-1] if state_mark == "running" else None)
         found.setdefault((entry.get("repo") or "").lower(), []).append({
             "id": entry.get("session_id"), "title": one.get("name") or entry.get("title") or entry.get("session_id"), "issues": entry.get("issues") or [],
-            "mark": mark(entry.get("state", "running"), one.get("state"), key in asks), "state": one.get("state") or entry.get("state", "running"),
-            "at": last_step_at(entry.get("session_id"), one), "live": bool(one)})
+            "mark": state_mark, "state": one.get("state") or entry.get("state", "running"),
+            "at": (last or {}).get("at") or last_step_at(entry.get("session_id"), one), "live": bool(one), "waits": waits(state_mark, entry, last, asks.get(key))})
     return found
 
 

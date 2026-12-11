@@ -4,99 +4,105 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="artemis-version" content="{version}">
+<meta name="color-scheme" content="dark light">
 <title>{name}</title>
-<link rel="stylesheet" href="/ui/app.css">
+<link rel="stylesheet" href="/ui/workbench.css">
 </head>
 <body>
-<header>
-  <h1>{name}</h1>
-  <nav aria-label="Views">
-    <button type="button" data-view="talk" aria-current="page">Workspace</button>
-    <button type="button" data-view="company">Company</button>
-    <button type="button" data-view="projects">Projects</button>
-    <button type="button" data-view="report">Report</button>
-    <button type="button" data-view="activity">Activity</button>
-    <button type="button" data-view="settings">Settings</button>
+<!-- The workbench (docs/WINDOW.md): the activity bar, 1 side bar, the main area of tabs in 1 or 2 groups, the status bar and the command palette. -->
+<div class="workbench" id="workbench">
+  <nav class="activity-bar" id="activity-bar" aria-label="Activities">
+    <button type="button" class="act" data-act="chat">Chat</button>
+    <button type="button" class="act" data-act="sessions">Sessions</button>
+    <button type="button" class="act" data-act="projects">Projects</button>
+    <button type="button" class="act" data-act="company">Company</button>
+    <button type="button" class="act" data-act="report">Report</button>
+    <button type="button" class="act" data-act="activity">Activity</button>
+    <span class="grow"></span>
+    <button type="button" class="act" data-act="settings">Settings</button>
   </nav>
-  <span class="meta" id="meta" role="status"></span>
-</header>
-<main>
-  <section id="talk" aria-label="Workspace" class="workspace">
-    <!-- The list (3 to 6 of the approved picture): every project with its conversations and sessions, each project folding on its own. -->
-    <aside id="side" aria-label="Projects, conversations and sessions">
-      <div class="find"><label class="hide" for="find">Find a project, conversation or session</label><input id="find" type="search" autocomplete="off" placeholder="Find a project or session"></div>
-      <p class="folds"><button type="button" class="plain small" id="unfold-all">Expand all</button> <button type="button" class="plain small" id="fold-all">Fold all</button></p>
-      <ul id="tree" role="tree" aria-label="Projects"></ul>
-    </aside>
-    <!-- The pane (7 to 11): the conversation or session picked. -->
-    <div class="pane">
-      <div class="pane-head">
-        <button type="button" class="plain small" id="show-side" aria-controls="side" aria-expanded="false">List</button>
-        <div class="titles">
-          <h2 id="pane-title"><button type="button" class="title" id="rename-start" title="Rename">The studio</button></h2>
-          <form id="rename" hidden><label class="hide" for="rename-to">New title</label><input id="rename-to" type="text" autocomplete="off"><button>Rename</button><button type="button" class="plain" id="rename-cancel">Cancel</button><span role="status" id="rename-status" class="wait"></span></form>
-          <p class="wait" id="pane-sub"></p>
-        </div>
-        <div class="menu-wrap">
-          <button type="button" class="plain small" id="menu-button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" aria-label="More actions">...</button>
-          <ul id="menu" role="menu" hidden></ul>
-        </div>
-      </div>
-      <article class="card" id="asked" aria-label="Questions waiting for you" hidden></article>
-      <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Conversation">
-        <article class="card" id="opening-card" aria-label="What changed"><div id="opening"></div><p><button type="button" class="plain" id="to-report">Open the morning report</button></p></article>
-        <div id="log" aria-live="polite"></div>
-      </div>
-      <form id="form" class="bar">
-        <label class="hide" for="q">Message</label>
-        <textarea id="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message." required></textarea>
-        <button id="send">Send</button>
-      </form>
+  <aside class="side-bar" id="side" aria-labelledby="side-title">
+    <header class="side-head"><h2 id="side-title">Chat</h2><span class="side-actions" id="side-actions"></span></header>
+    <div class="side-find" id="side-find" hidden><label><span class="hide">Filter</span><input id="find" type="search" autocomplete="off" placeholder="Filter"></label></div>
+    <div class="side-body" id="side-body" tabindex="-1"></div>
+  </aside>
+  <div class="sash" id="sash" role="separator" aria-orientation="vertical" aria-label="Side bar width" aria-controls="side" tabindex="0"></div>
+  <main class="editor" id="editor" aria-label="Tabs"></main>
+</div>
+<footer class="status-bar" id="status">
+  <span id="meta" role="status"></span>
+  <button type="button" class="status-item" id="status-waiting"></button>
+  <span class="grow"></span>
+  <button type="button" class="status-item" id="status-palette">Commands (Ctrl+K)</button>
+  <span class="status-item" id="status-version">{name} {version}</span>
+</footer>
+<div class="palette-backdrop" id="palette" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <input id="palette-input" type="text" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Type a command, a chat, a session or a project" placeholder="Type a command, a chat, a session or a project">
+    <ul id="palette-list" role="listbox" aria-label="Matches"></ul>
+  </div>
+</div>
+<div class="menu" id="menu" role="menu" hidden></div>
+
+<!-- The tabs: each opens from 1 of these templates, so every open tab keeps its own parts and what JP typed in it. -->
+<template id="tpl-chat">
+  <div class="pane chat-pane">
+    <div class="pane-head"><div class="titles"><h2 class="pane-title"><button type="button" class="title rename-start" title="Rename"></button></h2>
+      <form class="rename" hidden><label class="grow"><span class="hide">New title</span><input class="rename-to" type="text" autocomplete="off"></label><button>Rename</button><button type="button" class="subtle rename-cancel">Cancel</button><span role="status" class="note rename-status"></span></form>
+      <p class="pane-sub note"></p></div></div>
+    <article class="card asked" aria-label="Questions waiting for you" hidden></article>
+    <div class="scroll" tabindex="0" role="region" aria-label="Conversation">
+      <article class="card opening-card" aria-label="What changed" hidden><div class="opening"></div><p><button type="button" class="subtle to-report">Open the morning report</button></p></article>
+      <div class="log" aria-live="polite"></div>
     </div>
-  </section>
-  <section id="company" aria-label="Company" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="The studio overview"><div id="company-body" aria-live="polite"><p>Reading the records.</p></div></div>
-  </section>
-  <section id="report" aria-label="Report" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="The morning report"><div id="report-body"><p>Reading the report.</p></div></div>
-  </section>
-  <section id="projects" aria-label="Projects" hidden>
-    <div class="lanes">
-      <div>
-        <nav id="catalog" aria-label="The projects {name} attends to"><p>Reading the projects.</p></nav>
-        <form id="add-project">
-          <label for="add-name">Add a project</label>
-          <input id="add-name" autocomplete="off" placeholder="Its folder's name">
-          <button type="submit">Add</button>
-          <p role="status" id="add-status"></p>
-        </form>
-      </div>
-      <div class="scroll" tabindex="0" role="region" aria-label="The project's own view"><div id="project" aria-live="polite"></div></div>
-    </div>
-  </section>
-  <section id="activity" aria-label="Activity" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="Runs and their cost">
-      <h2>Cost by day</h2>
-      <table id="days"><thead><tr><th scope="col">Day</th><th scope="col">Runs</th><th scope="col">US dollars</th></tr></thead><tbody></tbody></table>
-      <h2>Runs</h2>
-      <table id="runs"><thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Seconds</th><th scope="col">Turns</th><th scope="col">US dollars</th><th scope="col">Result</th></tr></thead><tbody></tbody></table>
-    </div>
-  </section>
-  <section id="settings" aria-label="Settings" hidden>
-    <div class="scroll" tabindex="0" role="region" aria-label="Settings">
-      <form id="settings-form" class="fields">
-        <h2>The model</h2>
-        <label for="model">Model</label>
-        <select id="model" name="model"><option value="">The default of your plan</option></select>
-        <label for="model-other">Or another model, by its exact name</label>
-        <input id="model-other" name="model_other" type="text" autocomplete="off">
-        <label for="effort">Effort</label>
-        <select id="effort" name="effort"><option value="">The default of the model</option></select>
-        <p><button>Save</button> <span id="saved" role="status"></span></p>
-      </form>
-    </div>
-  </section>
-</main>
-<script src="/ui/app.js"></script>
+    <form class="composer"><label class="grow"><span class="hide">Message</span><textarea class="q" placeholder="Ask or tell {name}. Enter sends, Shift+Enter makes a new line, Escape stops an answer and Escape again takes back your last message."></textarea></label><button class="send primary">Send</button></form>
+  </div>
+</template>
+<template id="tpl-session">
+  <div class="pane session-pane">
+    <div class="pane-head"><div class="titles"><h2 class="pane-title"><button type="button" class="title rename-start" title="Rename"></button></h2>
+      <form class="rename" hidden><label class="grow"><span class="hide">New title</span><input class="rename-to" type="text" autocomplete="off"></label><button>Rename</button><button type="button" class="subtle rename-cancel">Cancel</button><span role="status" class="note rename-status"></span></form>
+      <p class="pane-sub note"></p></div>
+      <button type="button" class="subtle icon-button menu-button" aria-haspopup="menu" aria-expanded="false" aria-label="More actions"></button></div>
+    <article class="card asked" aria-label="Questions waiting for you" hidden></article>
+    <div class="scroll" tabindex="0" role="region" aria-label="Session"><div class="log" aria-live="polite"></div></div>
+    <form class="composer"><label class="grow"><span class="hide">Message to this session</span><textarea class="q"></textarea></label><button class="send primary">Send</button></form>
+  </div>
+</template>
+<template id="tpl-page">
+  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region"><div class="page-body"><p class="note">Reading the records.</p></div></div></div>
+</template>
+<template id="tpl-activity">
+  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region" aria-label="Runs and their cost"><div class="page-body">
+    <h1>Activity</h1>
+    <h2>Cost by day</h2>
+    <table class="days grid"><thead><tr><th scope="col">Day</th><th scope="col">Runs</th><th scope="col">US dollars</th></tr></thead><tbody></tbody></table>
+    <h2>Runs</h2>
+    <table class="runs grid"><thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Seconds</th><th scope="col">Turns</th><th scope="col">US dollars</th><th scope="col">Result</th></tr></thead><tbody></tbody></table>
+  </div></div></div>
+</template>
+<template id="tpl-settings">
+  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region" aria-label="Settings"><div class="page-body">
+    <h1>Settings</h1>
+    <form class="settings-form fields">
+      <h2>The model of {name}'s own runs</h2>
+      <label>Model<select class="model" name="model"><option value="">The default of your plan</option></select></label>
+      <label>Or another model, by its exact name<input class="model-other" name="model_other" type="text" autocomplete="off"></label>
+      <label>Effort<select class="effort" name="effort"><option value="">The default of the model</option></select></label>
+      <p><button class="primary">Save</button> <span class="saved note" role="status"></span></p>
+    </form>
+    <h2>Layout</h2>
+    <p><button type="button" class="reset-layout">Reset layout</button> <span class="note">The master chat alone, with the Chat panel.</span></p>
+  </div></div></div>
+</template>
+<template id="tpl-projects">
+  <div class="pane page-pane"><div class="scroll" tabindex="0" role="region" aria-label="Projects"><div class="page-body">
+    <h1>Projects</h1>
+    <div class="project" aria-live="polite"></div>
+    <form class="add-project fields"><h2>Add a project</h2><label>Its folder's name<input class="add-name" autocomplete="off"></label><p><button class="primary">Add</button> <span role="status" class="add-status note"></span></p></form>
+  </div></div></div>
+</template>
+<script src="/ui/icons.js"></script>
+<script src="/ui/workbench.js"></script>
 </body>
 </html>
