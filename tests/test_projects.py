@@ -27,6 +27,7 @@ class ProjectsCase(unittest.TestCase):
         producer.DATA = self.root
         from studio_jobs import jobs
         self.addCleanup(setattr, jobs, "routine_repositories", jobs.routine_repositories)
+        self.routine = jobs.routine_repositories
         jobs.routine_repositories = lambda repos=None: [repo for repo in repos if os.path.basename(repo).lower() in COVERED]
 
     def view(self, name):
@@ -39,6 +40,19 @@ class ProjectsCase(unittest.TestCase):
         self.assertEqual(shown[3]["folder"], ROOT + "/Games/SlowLight")
         self.assertIsNone(shown[4]["folder"])
         self.assertNotIn("Notes", [one["name"] for one in shown])
+
+    def test_known_bad_a_covered_checkout_outside_the_roots_gets_its_lane_under_its_repository_name(self):
+        # Known bad (issue 169): the catalog walked only the folders under the roots, so UserFolder, whose checkout is outside them in a folder
+        # whose name starts with a dot, got no lane, and its name was read from that folder. The routine's own list and names are used here.
+        from studio_jobs import jobs
+        outside = "C:/Users/jp/.tool"
+        for name, value in [("routine_repositories", self.routine), ("repositories", lambda: list(REPOS)), ("checkouts", lambda: {outside: "UserFolder"}), ("covered_names", lambda: COVERED | {"userfolder"})]:
+            self.addCleanup(setattr, jobs, name, getattr(jobs, name))
+            setattr(jobs, name, value)
+        shown = projects.catalog(parked=["SlowLight"])
+        self.assertIn({"name": "UserFolder", "folder": outside, "active": True}, shown)
+        self.assertNotIn(".tool", [one["name"] for one in shown])
+        self.assertEqual(projects.view("UserFolder", parked=["SlowLight"], lister=ISSUES.get, slug_of=lambda folder: "o/userfolder", text=REPORT)["folder"], outside)
 
     def test_each_project_has_its_own_state_sessions_issues_and_report_section(self):
         held = coordinator.read_ledger()

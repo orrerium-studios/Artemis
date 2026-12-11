@@ -98,14 +98,14 @@ async function loadSessions() {
   const body = $("sessions-body");
   const kept = {};
   for (const card of body.querySelectorAll("article")) {
-    kept[card.dataset.id] = { name: card.querySelector("h2").textContent, message: card.querySelector("textarea").value, title: card.querySelector(".rename input").value, said: card.querySelector(".rename [role=status]").textContent };
+    kept[card.dataset.id] = { name: card.querySelector("h2").textContent, message: card.querySelector("textarea").value, title: card.querySelector(".rename input").value, said: card.querySelector(".rename [role=status]").textContent, told: card.querySelector(".tell [role=status]").textContent };
   }
   const focused = body.contains(document.activeElement) ? document.activeElement.id : "";
   if (!list.length) { body.innerHTML = "<p>" + plain(document.title) + " runs no session.</p>"; return; }
   body.innerHTML = list.map(one =>
     '<article class="card" data-id="' + plain(one.id) + '"><h2>' + plain(one.name) + '</h2><p class="wait">' + plain(one.state) + " in " + plain(one.folder) + "</p>" +
     "<ol>" + one.steps.slice(-12).map(s => "<li><b>" + plain(s.kind) + "</b> " + plain(s.text).slice(0, 400) + "</li>").join("") + "</ol>" +
-    '<form class="tell"><label class="hide" for="m-' + plain(one.id) + '">Message to this session</label><textarea id="m-' + plain(one.id) + '" placeholder="Tell this session."></textarea><button>Send</button><button type="button" class="plain stop">Stop</button><button type="button" class="plain archive">Archive</button></form>' +
+    '<form class="tell"><label class="hide" for="m-' + plain(one.id) + '">Message to this session</label><textarea id="m-' + plain(one.id) + '" placeholder="Tell this session."></textarea><button>Send</button>' + (one.state === "stopped" || one.state === "failed" ? '<button type="button" class="plain resume">Resume</button>' : "") + '<button type="button" class="plain stop">Stop</button><button type="button" class="plain archive">Archive</button><span class="wait" role="status"></span></form>' +
     '<form class="rename"><label for="r-' + plain(one.id) + '">New title</label><input id="r-' + plain(one.id) + '" type="text" autocomplete="off" value="' + plain(one.name) + '"><button>Rename</button><span class="wait" role="status"></span></form></article>'
   ).join("");
   for (const card of body.querySelectorAll("article")) {
@@ -113,13 +113,23 @@ async function loadSessions() {
     const was = kept[id];
     if (was) {
       card.querySelector("textarea").value = was.message;
+      card.querySelector(".tell [role=status]").textContent = was.told;
       // A new name the session took replaces the typed title and its message; the same name keeps both.
       if (was.name === card.querySelector("h2").textContent) {
         card.querySelector(".rename input").value = was.title;
         card.querySelector(".rename [role=status]").textContent = was.said;
       }
     }
-    card.querySelector("form").addEventListener("submit", event => { event.preventDefault(); const words = card.querySelector("textarea").value.trim(); if (words) send("/sessions/message", { id, words }).then(loadSessions); });
+    // A message to a stopped session resumes it, and a resume may wait for the supervisor's pace: the card shows what the service answered (issue 193).
+    const told = async reply => {
+      const said = reply.ok && reply.status === 200 ? "" : await reply.text();
+      await loadSessions();
+      const shown = $("sessions-body").querySelector('article[data-id="' + CSS.escape(id) + '"] .tell [role=status]');
+      if (shown) shown.textContent = said;
+    };
+    card.querySelector("form").addEventListener("submit", event => { event.preventDefault(); const words = card.querySelector("textarea").value.trim(); if (words) send("/sessions/message", { id, words }).then(told); });
+    const resume = card.querySelector(".resume");
+    if (resume) resume.addEventListener("click", () => send("/sessions/resume", { id, words: card.querySelector("textarea").value.trim() }).then(told));
     card.querySelector(".stop").addEventListener("click", () => send("/sessions/stop", { id }).then(loadSessions));
     card.querySelector(".archive").addEventListener("click", () => send("/sessions/archive", { id, why: "JP archived it in the window" }).then(loadSessions));
     card.querySelector(".rename").addEventListener("submit", async event => {

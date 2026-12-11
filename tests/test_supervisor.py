@@ -52,9 +52,9 @@ class Running:
         hit, self.hit = self.hit, None
         return (True, hit) if hit is not None else (False, None)
 
-    def resume(self, entry, why=None):
+    def resume(self, entry, why=None, words=None):
         self.resumed.append(entry["session_id"])
-        self.why = why
+        self.why, self.words = why, words
         self.live[entry["session_id"]] = Live()
 
     def archive(self, session_id, why):
@@ -96,6 +96,9 @@ class Case(unittest.TestCase):
         self.patch(coordinator, "group_pattern", lambda: re.compile(r"Group #\d+"))
         self.patch(sessions, "transcript", lambda folder, session_id: session_id in self.transcripts)
         self.transcripts = set()
+        # The session program's records of its live processes: a folder of the case's own, empty, so no session running on this PC holds an issue here (issue 212).
+        os.makedirs(os.path.join(self.root, "records"))
+        self.patch(sessions, "RECORDS", os.path.join(self.root, "records"))
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -122,8 +125,15 @@ class Case(unittest.TestCase):
         return entry
 
     def supervise(self, repos=REPOS):
-        return supervisor.supervise(repos, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull,
+        return supervisor.supervise(repos, self.running, lambda slug: self.issues.get(slug), self.next_of, self.start, lambda: self.load, self.pull,
                                     lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
+
+    def next_of(self, repo, slug):
+        # The Ready group open_steps.py next names for the repository, from self.ready; an exception kept there is raised, as a run that times out or fails raises (issue 226).
+        found = self.ready.get(slug, [])
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     def pull(self, slug, branch, issues=()):
         # The pull request of the branch, or else 1 that closes an issue of the group, kept in self.pulls under "closes #<number>" (issue 121).
@@ -136,7 +146,8 @@ class StartCase(Case):
         self.ready["orrerium-studios/StudioPolicy"] = [(311, "Fix the guard")]
         self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/StudioPolicy", [311])])
-        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["supervise"])
+        # Each repository's run of open_steps.py next is journaled with its time (issue 226), then the pass's entry.
+        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["next", "next", "next", "supervise"])
 
     def test_beam_goes_first_and_the_limit_rises_by_1_while_ready_work_waits(self):
         for slug in self.issues:
@@ -744,6 +755,131 @@ class AdoptCase(Case):
         self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93], [144]])
 
 
+    def test_a_resume_jp_asked_for_runs_first_in_the_pass_and_takes_its_1_place(self):
+        # Issue 193: a session stopped on JP's word resumes on his word, ahead of the groups the pass gives a session, and counts in the same pace.
+        coordinator.write_ledger({"limit": {"value": 4}, "started": [{"session_id": "st", "repo": BEAM, "issues": [92, 93], "title": "Beam: Milestone 9 Group #3", "folder": self.root, "sdk": True, "state": "stopped"}]})
+        self.issues[BEAM] = [grouped(92), grouped(93), issue(144, "in progress", "found", "do")]
+        supervisor.ask_resume("st", "Carry on.")
+        self.cpu = 97
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.adopted), ([], []))
+        self.assertIn({"repo": BEAM, "session": "st", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.cpu = 40
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.running.words, self.running.why), (["st"], "Carry on.", supervisor.ASKED_WHY))
+        self.assertEqual(self.states()["st"], "running")
+        self.assertEqual(self.adopted, [])
+        self.assertIn({"repo": BEAM, "did": "waiting", "issues": [144], "why": "1 session was resumed, started or given a group in this pass, the most 1 pass gives"}, done)
+        self.assertEqual(producer.load(supervisor.ASKED, []), [])
+        self.supervise()
+        self.assertEqual([issues for _, issues, _ in self.adopted], [[144]])
+
+
+class QueueCase(Case):
+    # Issue 217: on 2026-12-11 19 resumes on JP's word waited 1 hour 45 minutes behind processors at 60% to 96%, while `artemis start` started 9
+    # sessions at once. Starts and resumes now share 1 queue and 1 pace, defects first, and none waits more than queue_max_passes passes.
+    def setUp(self):
+        super().setUp()
+        coordinator.write_ledger({"limit": {"value": 4}, "started": [
+            self.stopped("s1", 160), self.stopped("s2", 161), self.stopped("s3", 162),
+        ]})
+        self.issues[BEAM] = [issue(160, "in progress", "found", "do"), issue(161, "in progress", "found", "do", "bug"), issue(162, "in progress", "found", "do"),
+                             issue(170, "handed off", "found", "do"), issue(171, "found", "do", "bug")]
+        # A start on JP's word is checked when it is asked and again when it runs; here every issue may start, and it starts as self.start records it.
+        self.patch(coordinator, "existing_issues", lambda slug, numbers: [(number, "Work", ["do"]) for number in numbers])
+        self.patch(coordinator, "start_existing", lambda slug, numbers: self.start("C:/w", slug, [(number, "Work") for number in numbers]))
+        supervisor.PACE["count"] = 0
+
+    def stopped(self, session_id, number):
+        return {"session_id": session_id, "repo": BEAM, "issues": [number], "title": f"Beam: #{number} Work", "folder": self.root, "sdk": True, "state": "stopped"}
+
+    def start_now(self, *numbers):
+        return supervisor.start_now(BEAM, list(numbers), running=self.running, lister=lambda slug: self.issues.get(slug), cpu=lambda: self.cpu)
+
+    def test_known_bad_a_resume_held_for_load_runs_once_it_has_waited_its_limit_of_passes(self):
+        # Known bad: a pass at or over cpu_load_max resumed nothing, so with the processors busy a queued resume waited forever.
+        limit = producer.AUDIT["supervisor"]["queue_max_passes"]
+        self.assertGreater(limit, 0)
+        supervisor.ask_resume("s1")
+        self.cpu = 97
+        for _ in range(limit):
+            done = self.supervise()
+            self.assertEqual(self.running.resumed, [])
+            self.assertIn({"repo": BEAM, "session": "s1", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.assertEqual([one["passes"] for one in producer.load(supervisor.ASKED, [])], [limit])
+        done = self.supervise()
+        self.assertEqual(self.running.resumed, ["s1"])
+        mine = next(one for one in done if one.get("session") == "s1")
+        self.assertEqual(mine["did"], "resumed")
+        self.assertIn(f"it waited {limit} passes", mine["overdue"])
+        self.assertEqual(producer.load(supervisor.ASKED, []), [])
+
+    def test_a_request_between_passes_counts_no_pass(self):
+        # Only a pass of the supervisor counts toward the limit, so requests made between passes do not run 1 another ahead of the pace.
+        supervisor.ask_resume("s1")
+        self.cpu = 97
+        for _ in range(producer.AUDIT["supervisor"]["queue_max_passes"] + 1):
+            self.assertEqual(supervisor.resume_now("s2", None, self.running, lambda slug: self.issues.get(slug), lambda: self.cpu)[0], 202)
+        self.assertEqual([(one["id"], one["passes"]) for one in producer.load(supervisor.ASKED, [])], [("s1", 0), ("s2", 0)])
+
+    def test_known_bad_a_start_waits_in_the_queue_and_takes_its_place_with_the_resumes(self):
+        # Known bad: `artemis start` started sessions at once, whatever the load, while the resumes asked before them waited.
+        supervisor.ask_resume("s1")
+        self.cpu = 97
+        code, text = self.start_now(170)
+        self.assertEqual((code, self.started), (202, []))
+        self.assertIn("97% in use", text)
+        # While the start waits, no step of the pass starts its issue beside it, though #170 is handed off and the session limit has room.
+        done = self.supervise()
+        self.assertEqual((self.started, self.running.resumed), ([], []))
+        self.assertIn({"repo": BEAM, "issues": [170], "title": None, "asked": f"start {BEAM} #170", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        # The load falls: the resume asked first takes the pass's 1 place, and the start waits for the next pass.
+        self.cpu = 40
+        done = self.supervise()
+        self.assertEqual((self.running.resumed, self.started), (["s1"], []))
+        self.assertIn("the most 1 pass gives", next(one for one in done if one.get("asked") == f"start {BEAM} #170")["why"])
+        self.supervise()
+        self.assertEqual(self.started, [(BEAM, [170])])
+        self.assertEqual(producer.load(supervisor.ASKED, []), [])
+
+    def test_a_start_asked_before_a_resume_goes_first_and_the_resume_waits(self):
+        self.cpu = 40
+        supervisor.PACE["count"] = 1
+        self.assertEqual(self.start_now(170)[0], 202)
+        self.assertEqual(supervisor.resume_now("s1", None, self.running, lambda slug: self.issues.get(slug), lambda: self.cpu)[0], 202)
+        self.supervise()
+        self.assertEqual((self.started, self.running.resumed), ([(BEAM, [170])], []))
+        self.supervise()
+        self.assertEqual(self.running.resumed, ["s1"])
+
+    def test_a_start_with_room_starts_at_once_and_answers_its_entry(self):
+        self.cpu = 40
+        code, entry = self.start_now(170)
+        self.assertEqual((code, entry["issues"], self.started), (200, [170], [(BEAM, [170])]))
+
+    def test_a_start_that_may_not_run_is_refused_at_once_and_never_queued(self):
+        self.patch(coordinator, "existing_issues", lambda slug, numbers: (_ for _ in ()).throw(RuntimeError("Not started: #170 is not decided \"do\".")))
+        self.assertEqual(self.start_now(170), (409, "Not started: #170 is not decided \"do\"."))
+        self.assertEqual(producer.load(supervisor.ASKED, []), [])
+
+    def test_known_bad_a_defect_goes_ahead_of_requests_asked_before_it(self):
+        # Known bad: the queue ran first in, first out, so the fixes that would bring the load down waited behind 13 resumes asked before them.
+        supervisor.ask_resume("s1")
+        self.cpu = 97
+        self.start_now(170)
+        supervisor.ask_resume("s2")
+        self.start_now(171)
+        supervisor.ask_resume("s3")
+        self.cpu = 40
+        order = []
+        for _ in range(5):
+            before = (list(self.running.resumed), list(self.started))
+            self.supervise()
+            order += [one for one in self.running.resumed if one not in before[0]] + [f"#{issues[0]}" for _, issues in self.started if (BEAM, issues) not in before[1]]
+        # The defects first, s2 (#161) then the start of #171, in the order asked; then the rest in the order asked.
+        self.assertEqual(order, ["s2", "#171", "s1", "#170", "s3"])
+        self.assertEqual(producer.load(supervisor.ASKED, []), [])
+
 class LedgerCase(Case):
     def test_known_bad_a_pass_keeps_a_session_recorded_after_it_read_the_ledger(self):
         # Known bad: 7 sessions started on 2026-12-10 are missing from coordinator.json, #173's bf721f9e among them: a start on JP's word wrote
@@ -815,6 +951,55 @@ class SplitCase(Case):
         self.assertEqual(self.entries()["a"]["issues"], [99])
 
 
+PT = "orrerium-studios/ProjectTemplate"
+ON_111 = {"state": "blocked", "blocked": f"{PT}#111", "blocked_on": [[PT, 111]]}
+
+
+class TwinCase(Case):
+    # Issue 212: on 2026-12-11 at 02:30 PST, 2 sessions of Artemis #116, 1 the supervisor recorded under orrerium-studios/artemis and 1 a start on
+    # JP's word recorded under orrerium-studios/Artemis, were both blocked on ProjectTemplate#111; when it closed, follow-through resumed both, and
+    # they worked 1 worktree at once.
+    def setUp(self):
+        super().setUp()
+        self.issues.update({"orrerium-studios/Artemis": [issue(116, "in progress", "do")], "orrerium-studios/artemis": [issue(116, "in progress", "do")], PT: [issue(111, "do")]})
+
+    def ledger(self, *entries):
+        coordinator.write_ledger({"limit": {"value": 3}, "started": [{"session_id": name, "repo": repo, "issues": [116], "title": "Artemis: #116 Stamp", "folder": "C:/w/ArtemisGroup116",
+                                                                      "branch": "group-116", "sdk": True, "state": "running", **fields} for name, repo, fields in entries]})
+
+    def states(self):
+        return {entry["session_id"]: entry["state"] for entry in coordinator.read_ledger()["started"]}
+
+    def working(self):
+        return [name for name, live in self.running.live.items() if live.state in supervisor.ACTIVE]
+
+    def test_known_bad_when_the_blocker_of_2_sessions_of_1_group_closes_1_session_works_it_the_resumed_one(self):
+        self.ledger(("ef", "orrerium-studios/artemis", ON_111), ("b7", "orrerium-studios/Artemis", ON_111))
+        self.supervise()
+        self.assertEqual(self.running.resumed, [])
+        self.issues[PT] = []
+        done = self.supervise()
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.working()), (["ef"], ["ef"]))
+        self.assertEqual(self.states(), {"ef": "running", "b7": "archived"})
+        self.assertIn({"repo": "orrerium-studios/Artemis", "session": "b7", "did": "archived",
+                       "why": "its issues are worked by the session Artemis: #116 Stamp, which runs, and 1 session works a group (C27)"}, done)
+
+    def test_a_blocked_session_whose_group_another_session_runs_is_archived_when_its_blocker_closes(self):
+        self.ledger(("b7", "orrerium-studios/Artemis", {}), ("ef", "orrerium-studios/artemis", ON_111))
+        self.running.live["b7"] = Live()
+        self.issues[PT] = []
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.working()), ([], ["b7"]))
+        self.assertEqual(self.states(), {"b7": "running", "ef": "archived"})
+
+    def test_a_restart_resumes_1_of_2_sessions_of_1_group(self):
+        self.ledger(("ef", "orrerium-studios/Artemis", {}), ("b7", "orrerium-studios/Artemis", {}))
+        self.supervise()
+        self.assertEqual((self.running.resumed, self.working()), (["ef"], ["ef"]))
+        self.assertEqual(self.states(), {"ef": "running", "b7": "archived"})
+
+
 class ItemStateCase(unittest.TestCase):
     # Issue 119: the state of an issue or pull request is GitHub's, from its issues API, which serves both.
     def test_the_state_is_read_from_the_issues_api_and_an_unread_item_has_none(self):
@@ -868,6 +1053,67 @@ class ResetCase(unittest.TestCase):
         self.assertIsNone(sessions.reset_time("The tests failed."))
         self.assertTrue(sessions.USAGE_LIMIT.search("You've hit your usage limit"))
         self.assertFalse(sessions.USAGE_LIMIT.search("2 tests failed"))
+
+
+class NextCase(Case):
+    # Issue 226: 1 repository's run of open_steps.py next that timed out failed the whole pass, so no later repository got its Ready group and no poll was recorded.
+    def setUp(self):
+        super().setUp()
+        coordinator.write_ledger({"limit": {"value": 3}})
+        self.patch(producer, "POLL", os.path.join(self.root, "Artemis", "poll.json"))
+        self.late = supervisor.subprocess.TimeoutExpired(["py", "open_steps.py", "next"], 120)
+
+    def asked(self):
+        return [one["question"] for one in producer.store().questions("open")]
+
+    def test_known_bad_a_timeout_in_the_middle_of_the_list_leaves_the_later_repositories_coordinated_and_the_poll_recorded(self):
+        # Known bad: on 2026-12-11 at 04:28 and 04:33 Beam's run timed out and the journal recorded only coordinate_failed.
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        self.ready["orrerium-studios/StudioPolicy"] = self.late
+        self.ready["orrerium-studios/ProtoZoa"] = [(3, "Work")]
+        self.patch(supervisor, "supervise", lambda: supervisor.one_pass(REPOS, self.running, lambda slug: self.issues.get(slug), self.next_of, self.start, lambda: self.load, self.pull,
+                                                                        lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu))
+        producer.look_over(None)
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1]), ("orrerium-studios/ProtoZoa", [3])])
+        self.assertTrue(os.path.exists(producer.POLL))
+        self.assertEqual(producer.journal_of("coordinate_failed", 5), [])
+        times = [one for one in producer.journal_tail(20) if one["kind"] == "next"]
+        self.assertEqual([(one["repo"], one["outcome"]) for one in times], [("orrerium-studios/Beam", "named"), ("orrerium-studios/StudioPolicy", "timed out"), ("orrerium-studios/ProtoZoa", "named")])
+        self.assertTrue(all(isinstance(one["seconds"], float) for one in times))
+        passed = [one for one in producer.journal_tail(20) if one["kind"] == "supervise" and one["repo"] == "orrerium-studios/StudioPolicy"]
+        self.assertEqual(passed[0]["did"], "passed over")
+        self.assertTrue(passed[0]["why"].startswith("open_steps.py next timed out after "), passed[0]["why"])
+
+    def test_a_timed_out_repository_is_tried_again_each_pass_and_the_third_timeout_in_a_row_is_1_question(self):
+        self.ready["orrerium-studios/Beam"] = self.late
+        for count in (1, 2):
+            self.supervise()
+            self.assertEqual(len(coordinator.read_ledger()["next_timeouts"]["orrerium-studios/beam"]), count)
+            self.assertEqual(self.asked(), [])
+        self.supervise()
+        asked = self.asked()
+        self.assertEqual(len(asked), 1)
+        self.assertIn("orrerium-studios/Beam timed out 3 passes in a row", asked[0])
+        self.assertEqual(asked[0].count(" s, at ") + asked[0].count(" s)"), 3, asked[0])
+        # A fourth timeout asks nothing more; a run that names the group ends the streak and the group starts.
+        self.supervise()
+        self.assertEqual(len(self.asked()), 1)
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
+        self.assertNotIn("orrerium-studios/beam", coordinator.read_ledger()["next_timeouts"])
+
+    def test_a_run_that_fails_is_recorded_for_its_repository_and_the_others_go_on(self):
+        self.patch(coordinator, "run_text", lambda args, cwd=None, data=None: (1, "gh: HTTP 502") if "orrerium-studios/Beam" in args else (0, "next: #4 (defects)\n  #4 Fix it"))
+        self.patch(coordinator, "cleaned", lambda slug, lines: None)
+        done = supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), supervisor.next_ready, self.start, lambda: self.load, self.pull,
+                                    lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
+        self.assertEqual(self.started, [("orrerium-studios/StudioPolicy", [4]), ("orrerium-studios/ProtoZoa", [4])])
+        beam = next(one for one in done if one["repo"] == "orrerium-studios/Beam")
+        self.assertEqual(beam["did"], "passed over")
+        self.assertIn("open_steps.py next failed after ", beam["why"])
+        self.assertIn("exited 1: gh: HTTP 502", beam["why"])
+        self.assertEqual(self.asked(), [])
 
 
 class JournalCase(Case):

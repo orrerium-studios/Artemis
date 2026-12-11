@@ -15,7 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 sys.path.insert(0, HERE)
-from artemis import coordinator, producer, supervisor
+from artemis import coordinator, producer, sessions, supervisor
 from studio_jobs import jobs
 from test_producer import Runner
 
@@ -32,6 +32,11 @@ class Case(unittest.TestCase):
         mark = os.environ.pop(producer.RUN_MARK, None)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
+        # The session program's records of its live processes: a folder of the case's own, empty unless a case writes a record, and no sessions
+        # of the service, so no session running on this PC refuses a start here (issue 212).
+        os.makedirs(os.path.join(self.root, "records"))
+        self.patch(sessions, "RECORDS", os.path.join(self.root, "records"))
+        self.patch(sessions, "RUNNING", None)
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -277,6 +282,13 @@ class StartExistingCase(StartCase):
                 self.begin(number)
         self.assertEqual((len(self.made), len(self.opened), len(coordinator.read_ledger()["started"])), (1, 1, 1))
 
+    def test_known_bad_an_issue_a_session_holds_under_its_repository_in_another_case_starts_no_second_session(self):
+        # Known bad (issue 212): #116 of orrerium-studios/Artemis started again while the ledger held its session under orrerium-studios/artemis.
+        coordinator.write_ledger({"started": [{"session_id": "ef", "repo": "orrerium-studios/studiooperations", "issues": [181], "title": "StudioOperations: #181 Point the checks at Artemis", "sdk": True, "state": "running"}]})
+        with self.assertRaisesRegex(RuntimeError, "held by the session StudioOperations: #181 Point the checks at Artemis"):
+            self.begin(181)
+        self.assertEqual((self.made, self.opened), ([], []))
+
     def test_issues_under_2_group_milestones_start_nothing(self):
         self.group(["do"], 74, 76)
         self.issues[80] = {"state": "OPEN", "title": "Other", "labels": [{"name": "do"}], "milestone": {"number": 4, "title": "Group #80"}}
@@ -345,6 +357,13 @@ class StartExistingCase(StartCase):
         with self.assertRaises(SystemExit) as refused:
             producer.main(["start", "orrerium-studios/StudioPolicy", "#181"])
         self.assertEqual(str(refused.exception), "Not started: a group of x is in progress.")
+        # Issue 217: a start the service queues behind the pace prints the service's answer and ends well; the service starts it on a later pass.
+        queued = "Queued: the PC's processors are 97% in use, at or over 85%, so it starts on a later pass."
+        self.patch(producer, "through_service", lambda path, fields, timeout=180: (202, queued))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            producer.main(["start", "orrerium-studios/StudioPolicy", "#181"])
+        self.assertEqual(out.getvalue().strip(), queued)
 
 
 class ClaimedCase(Case):
@@ -412,6 +431,39 @@ class JournalCase(Case):
         with self.assertRaises(RuntimeError):
             coordinator.record_and_launch("orrerium-studios/Beam", [(8, "Next")], "Beam: #8 Next", "C:/w", "group-8", "Go.", broken)
         self.assertEqual((self.last()["kind"], self.last()["issues"]), ("start_failed", [8]))
+
+    def record(self, session_id, name=None):
+        # Writes the session program's record of 1 live process, this test's own, as it writes 1 per process it runs.
+        with open(os.path.join(sessions.RECORDS, f"{session_id}.json"), "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "sessionId": session_id, **({"name": name} if name else {})}, f)
+
+    def launch(self, slug="orrerium-studios/Artemis"):
+        opened = []
+        coordinator.record_and_launch(slug, [(116, "Stamp")], "Artemis: #116 Stamp", "C:/w", "group-116", "Go.", lambda *args: opened.append(args))
+        return opened
+
+    def test_known_bad_a_start_with_the_title_of_a_running_session_is_refused(self):
+        # Known bad (issue 212): a second session titled `Artemis: #116 ...` started beside the one that ran, in the same worktree.
+        self.patch(coordinator, "project_name", lambda slug: "Artemis")
+        self.record("other", "Artemis: #116 Stamp")
+        with self.assertRaisesRegex(RuntimeError, r"Not started: #116 of orrerium-studios/Artemis is held by the session Artemis: #116 Stamp, which runs"):
+            self.launch()
+        self.assertEqual((coordinator.read_ledger()["started"], self.last()["kind"]), ([], "start refused"))
+
+    def test_a_start_whose_issue_a_running_session_of_the_ledger_holds_in_any_case_of_its_repository_is_refused(self):
+        self.patch(coordinator, "project_name", lambda slug: "Artemis")
+        coordinator.write_ledger({"started": [{"session_id": "ef", "repo": "orrerium-studios/artemis", "issues": [116], "title": "Artemis: #116 Old", "sdk": True, "state": "running"}]})
+        self.record("ef")
+        with self.assertRaisesRegex(RuntimeError, "held by the session Artemis: #116 Old"):
+            self.launch()
+        os.remove(os.path.join(sessions.RECORDS, "ef.json"))
+        self.assertEqual(len(self.launch()), 1)
+
+    def test_a_start_whose_issue_no_running_session_holds_goes_ahead(self):
+        self.patch(coordinator, "project_name", lambda slug: "Artemis" if slug.endswith("/Artemis") else "Beam")
+        self.record("a", "Artemis: #1160 Other")
+        self.record("b", "Beam: #116 Other")
+        self.assertEqual(len(self.launch()), 1)
 
     def test_the_supervisors_start_journals_its_worktree_and_its_start(self):
         self.patch(jobs, "git_ok", lambda repo, *args: "")
@@ -500,6 +552,7 @@ class WorktreeCase(unittest.TestCase):
         self.git(seed, "push", "--quiet", "origin", f"HEAD:{self.base}")
         self.git(self.root, "clone", "--quiet", "--branch", self.base, origin, self.repo)
         self.seed = seed
+        self.trees = os.path.join(self.root, "Worktrees")
 
     def git(self, folder, *args):
         done = subprocess.run(["git", "-C", folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args], capture_output=True, text=True)
@@ -527,14 +580,23 @@ class WorktreeCase(unittest.TestCase):
         return folder, made
 
     def test_a_new_branch_is_cut_from_the_base(self):
-        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
-        self.assertEqual(folder, os.path.join(self.root, "Worktrees", "RepoGroup2"))
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
+        self.assertEqual(folder, os.path.join(self.trees, "RepoGroup2"))
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), self.git(self.repo, "rev-parse", f"origin/{self.base}"))
+
+    def test_known_bad_a_checkout_outside_the_roots_gets_its_worktree_under_its_repository_name(self):
+        # Known bad (issue 169): the folder was named from the checkout's folder name, so UserFolder's checkout, whose folder starts with a
+        # dot, got `Worktrees\.<folder name>Group2` in place of `Worktrees\UserFolderGroup2`.
+        from studio_jobs import jobs
+        self.addCleanup(setattr, jobs, "checkouts", jobs.checkouts)
+        jobs.checkouts = lambda: {self.repo: "UserFolder"}
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
+        self.assertEqual(folder, os.path.join(self.trees, "UserFolderGroup2"))
 
     def test_a_branch_left_with_no_commits_of_its_own_is_cut_again_from_the_base(self):
         old, _ = self.leftover()
         tip = self.advance_origin()
-        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
         self.assertFalse(os.path.exists(old))
         self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), tip)
@@ -544,27 +606,27 @@ class WorktreeCase(unittest.TestCase):
     def test_a_branch_left_with_a_commit_of_its_own_keeps_it(self):
         old, made = self.leftover("work")
         self.advance_origin()
-        folder = coordinator.worktree(self.repo, "group-2", root=self.root)
+        folder = coordinator.worktree(self.repo, "group-2", place=self.trees)
         self.assertFalse(os.path.exists(old))
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
 
     def test_a_branch_already_at_the_folder_is_used_as_it_is(self):
-        first = coordinator.worktree(self.repo, "group-2", root=self.root)
-        self.assertEqual(coordinator.worktree(self.repo, "group-2", root=self.root), first)
+        first = coordinator.worktree(self.repo, "group-2", place=self.trees)
+        self.assertEqual(coordinator.worktree(self.repo, "group-2", place=self.trees), first)
 
     def test_known_bad_a_leftover_worktree_with_uncommitted_work_fails_the_start_and_stays(self):
         old, _ = self.leftover()
         with open(os.path.join(old, "unsaved.txt"), "w", encoding="utf-8") as handle:
             handle.write("not committed")
         with self.assertRaises(RuntimeError):
-            coordinator.worktree(self.repo, "group-2", root=self.root)
+            coordinator.worktree(self.repo, "group-2", place=self.trees)
         self.assertTrue(os.path.isfile(os.path.join(old, "unsaved.txt")))
         self.assertEqual(producer.journal_tail(1)[0]["kind"], "worktree_add_failed")
 
     # Issue 156: a resume in a worktree that was removed failed with WinError 267; the worktree is made again from its branch on GitHub.
     def removed(self, branch):
         # A worktree a start made, its work pushed to GitHub, then its folder deleted, as a cleanup or JP's hand leaves it.
-        folder = coordinator.worktree(self.repo, branch, root=self.root)
+        folder = coordinator.worktree(self.repo, branch, place=self.trees)
         made = self.commit(folder, "work")
         self.git(folder, "push", "--quiet", "origin", f"HEAD:{branch}")
         shutil.rmtree(folder, onerror=lambda go, path, _: (os.chmod(path, stat.S_IWRITE), go(path)))
@@ -578,7 +640,7 @@ class WorktreeCase(unittest.TestCase):
         self.git(self.seed, "checkout", "--quiet", "-b", "group-3", "FETCH_HEAD")
         later = self.commit(self.seed, "pushed later")
         self.git(self.seed, "push", "--quiet", "origin", "HEAD:group-3")
-        self.assertIsNone(coordinator.rebuild("o/Repo", "group-3", folder))
+        self.assertEqual(coordinator.rebuild("o/Repo", "group-3", folder, place=self.trees), (folder, None))
         self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-3")
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), later)
         self.assertTrue(producer.journal_tail(1)[0]["rebuilt"])
@@ -587,16 +649,75 @@ class WorktreeCase(unittest.TestCase):
         folder, made = self.removed("group-4")
         self.git(self.repo, "worktree", "prune")
         self.git(self.repo, "branch", "--quiet", "-D", "group-4")
-        self.assertIsNone(coordinator.rebuild("o/Repo", "group-4", folder))
+        self.assertEqual(coordinator.rebuild("o/Repo", "group-4", folder, place=self.trees), (folder, None))
         self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
         self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "group-4@{upstream}"), "origin/group-4")
 
     def test_known_bad_a_removed_worktree_whose_branch_is_not_on_github_is_not_made(self):
         folder, _ = self.removed("group-5")
         self.git(self.seed, "push", "--quiet", "origin", "--delete", "group-5")
-        reason = coordinator.rebuild("o/Repo", "group-5", folder)
+        made, reason = coordinator.rebuild("o/Repo", "group-5", folder, place=self.trees)
+        self.assertIsNone(made)
         self.assertEqual(reason, f"its folder {folder} is gone and its branch group-5 is not on GitHub")
         self.assertFalse(os.path.exists(folder))
+
+    # Issue 186: each worktree Artemis makes, new or rebuilt, goes to the folder the setting STUDIO_WORKTREES names, through StudioOperations.
+    def setting(self, folder):
+        # The setting as the machine holds it: set to folder, or not set when folder is None.
+        held = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(held)))
+        os.environ.pop("STUDIO_WORKTREES", None)
+        if folder:
+            os.environ["STUDIO_WORKTREES"] = folder
+
+    def test_with_the_setting_unset_worktrees_go_to_the_first_company_roots_worktrees_folder(self):
+        from studio_jobs import jobs
+        self.setting(None)
+        self.assertEqual(coordinator.worktrees_folder(), os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees"))
+
+    def test_with_the_setting_set_a_new_worktree_goes_to_the_folder_it_names(self):
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder = coordinator.worktree(self.repo, "group-2")
+        self.assertEqual(folder, os.path.join(self.root, "DevDrive", "RepoGroup2"))
+        self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
+
+    def test_with_the_setting_set_a_worktree_gone_from_the_old_folder_is_made_again_in_the_folder_it_names(self):
+        old, made = self.removed("group-3")
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder, reason = coordinator.rebuild("o/Repo", "group-3", old)
+        self.assertEqual((folder, reason), (os.path.join(self.root, "DevDrive", "RepoGroup3"), None))
+        self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
+        self.assertFalse(os.path.exists(old))
+
+    # Issue 203: a studio_jobs installed before StudioOperations had new_worktrees_folder and worktrees_folders failed every start with AttributeError.
+    def older_studio_jobs(self):
+        # studio_jobs.jobs as an install older than issue 186 holds it: without the 2 functions.
+        for name in ("new_worktrees_folder", "worktrees_folders"):
+            if hasattr(jobs, name):
+                self.addCleanup(setattr, jobs, name, getattr(jobs, name))
+                delattr(jobs, name)
+
+    def test_with_an_older_studio_jobs_and_the_setting_unset_worktrees_go_to_the_first_company_roots_worktrees_folder(self):
+        self.older_studio_jobs()
+        self.setting(None)
+        self.assertEqual(coordinator.worktrees_folder(), os.path.join(jobs.path(jobs.COMPANY["roots"][0]), "Worktrees"))
+        self.assertEqual(coordinator.worktrees_folders(), [os.path.join(jobs.path(root), "Worktrees") for root in [jobs.COMPANY["roots"][0], *jobs.COMPANY["roots"]]])
+
+    def test_with_an_older_studio_jobs_a_start_makes_its_worktree_in_the_folder_the_setting_names(self):
+        self.older_studio_jobs()
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder = coordinator.worktree(self.repo, "group-2")
+        self.assertEqual(folder, os.path.join(self.root, "DevDrive", "RepoGroup2"))
+        self.assertEqual(self.git(folder, "rev-parse", "--abbrev-ref", "HEAD"), "group-2")
+        self.assertEqual(coordinator.worktrees_folders()[0], os.path.join(self.root, "DevDrive"))
+
+    def test_with_an_older_studio_jobs_a_removed_worktree_is_made_again_in_the_folder_the_setting_names(self):
+        old, made = self.removed("group-3")
+        self.older_studio_jobs()
+        self.setting(os.path.join(self.root, "DevDrive"))
+        folder, reason = coordinator.rebuild("o/Repo", "group-3", old)
+        self.assertEqual((folder, reason), (os.path.join(self.root, "DevDrive", "RepoGroup3"), None))
+        self.assertEqual(self.git(folder, "rev-parse", "HEAD"), made)
 
 
 if __name__ == "__main__":

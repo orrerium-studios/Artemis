@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|stop|archive|rename ... | status | report | setup
+# Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|resume|stop|archive|rename ... | status | report | setup
 # The associate producer as a program (docs/DECISIONS.md, 2026-12-02; docs/PLAN.md): a service that starts with the PC, runs the supervisor's
 # passes, holds the questions for JP, serves the page JP opens and answers him there. The agent he talks to is the definition `associate-producer`,
 # run inside this program by run_agent.
@@ -66,6 +66,18 @@ def stamp(moment=None):
     return (moment or now()).isoformat(timespec="seconds")
 
 
+def project_of(repo):
+    # The name of the project a checkout holds: its name in `routine.checkouts` of StudioOperations' studio_audit.json for a covered checkout
+    # outside the roots, whose folder name is not its repository's, else its folder's name, which is its GitHub repository's under the roots
+    # (issue 169). Every worktree folder, lane, report heading and record reference of Artemis names a project by this name.
+    from studio_jobs import jobs
+    folder = os.path.normcase(os.path.normpath(repo))
+    for where, name in jobs.checkouts().items():
+        if os.path.normcase(os.path.normpath(where)) == folder:
+            return name
+    return os.path.basename(os.path.normpath(repo))
+
+
 def file(name):
     return os.path.join(DATA, name)
 
@@ -73,6 +85,40 @@ def file(name):
 def store():
     # Opens the store in the data folder.
     return producer_store.Store(file("artemis.db"))
+
+
+# The store kept open for each data file while an event stream reads it, with the count of streams that hold it (issue 216).
+KEPT, KEPT_LOCK = {}, threading.Lock()
+
+
+def hold_kept():
+    # Holds the kept store of the data folder for 1 event stream, opening it for the first, and returns its path for release_kept.
+    path = file("artemis.db")
+    with KEPT_LOCK:
+        held = KEPT.get(path) or [producer_store.Kept(path), 0]
+        held[1] += 1
+        KEPT[path] = held
+    return path
+
+
+def release_kept(path):
+    # Lets go of 1 stream's hold on the kept store, and closes it when no stream holds it, so its folder can be deleted. It is closed before it
+    # leaves KEPT, so a store no longer listed is closed; a read that took it just before reads the file per call.
+    with KEPT_LOCK:
+        held = KEPT.get(path)
+        if not held:
+            return
+        held[1] -= 1
+        if held[1] > 0:
+            return
+        held[0].close()
+        del KEPT[path]
+
+
+def reader():
+    # The store the event stream and the window app's fetch of the next question read: the kept store while a stream holds it, else the store opened per call (issue 216).
+    held = KEPT.get(file("artemis.db"))
+    return held[0] if held else store()
 
 
 def load(key, default):
@@ -144,7 +190,7 @@ ON_HIS_WORD = (
     "to start the session for a piece of work he names, run `py -3.13 -m artemis start <owner>/<name> \"<issue title>\" \"<issue body>\"`, which opens its issue, cuts its worktree, claims the issue from it at once and opens the session titled as C129 sets, in 1 command (C29, C130); for issues that already exist and that he decided \"do\", run `py -3.13 -m artemis start <owner>/<name> #<number> [#<number> ...]`, which starts their session and has it claim them at once (C27, C28), and opens no issue. You start a session no other way. "
     "Work that edits files, commits or opens a pull request, in any repository the routine covers, you do through a session you run: start it as above, and it works in its own worktree on its own branch and lands through a pull request into working that merges on passing checks (C12, C84, C85). You never edit, commit or push in a checkout yourself; the 1 change you make yourself is a ruling, filed as below in a worktree of its own through its own pull request. "
     "The sessions you run: `py -3.13 -m artemis session list` prints each one's id, title and live state, and `py -3.13 -m artemis session show <id>` its newest steps; read them whenever you need. On his word only: `py -3.13 -m artemis session message <id> \"<words>\"` sends it a message, `py -3.13 -m artemis session stop <id>` stops it and keeps it stopped, `py -3.13 -m artemis session archive <id>` archives it, and `py -3.13 -m artemis session rename <id> \"<title>\"` gives it a title C129 sets, `<Project>: #<issue> <issue title>` or `<Project>: Milestone <number> <milestone title>`. "
-    "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (StudioPolicy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<studio root>\\Worktrees\\<checkout folder name>Ruling<yyyymmdd><Word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
+    "To file a ruling he states, in the `docs/DECISIONS.md` of the repository it governs (StudioPolicy for a studio-wide ruling): `git -C \"<checkout>\" fetch origin working`, then `git -C \"<checkout>\" worktree add -b ruling-<yyyy-mm-dd>-<word> \"<worktrees folder>\\<checkout folder name>Ruling<yyyymmdd><Word>\" origin/working`, then an Edit of that worktree's `docs/DECISIONS.md` that adds the row with his words quoted exactly, then `git -C \"<worktree>\" commit -am \"<message>\"`, `git -C \"<worktree>\" push -u origin <branch>` and `gh pr create --repo <owner>/<name> --base working --head <branch> --title \"<title>\" --body \"<text>\"`; give him the pull request's address. "
     "A path in his message is a file he dropped or pasted: Read a picture by its path. For a video, `ffprobe \"<path>\"` gives its length; `ffmpeg -i \"<path>\" -vf fps=1/<seconds> -frames:v 12 \"<name>-%03d.png\"` cuts it into at most 12 stills in your work folder, and you Read each still."
 )
 # The bound on the web every run of Artemis and every session it runs works under (JP, 2026-12-05, issue 3: "I don't want the assistant to be able to go off the rails and deviate from its core goals"; C29).
@@ -197,18 +243,41 @@ def role():
     return re.sub(r"\A---\n.*?\n---\n", "", text.replace("\r\n", "\n"), flags=re.S).strip()
 
 
+def rule_path(folder):
+    # A folder as an absolute path of a Read or Edit permission rule: `//` then the path in POSIX form, a Windows drive `C:\x` as `/c/x` (the
+    # maker's permissions page, "Read and Edit": "On Windows, paths are normalized to POSIX form before matching").
+    folder = os.path.normpath(folder).replace("\\", "/").rstrip("/")
+    drive = re.match(r"\A([A-Za-z]):/?", folder)
+    if drive:
+        folder = "/" + drive.group(1).lower() + "/" + folder[drive.end():]
+    return "/" + folder.rstrip("/") if folder.startswith("/") else "//" + folder
+
+
 def agent_options(approving=False):
     # The settings of 1 agent run: the role on top of the assistant's own tool instructions, a fixed list of allowed tools and folders, and a permission mode that refuses what the list does not allow; in JP's conversation (approving) a call outside the list goes to the permission callback, which puts it to him (issue 3).
     work = file("work")
     os.makedirs(work, exist_ok=True)
-    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD, SEARCH, RECOMMEND)
+    # A ruling worktree goes to the folder new worktrees go to, which the setting STUDIO_WORKTREES may put outside the studio roots (issue 186):
+    # the instructions name it, a rule allows the edit of a decision log there and the run may reach it; the rule in `artemis.json` still covers
+    # the ruling worktrees in the studio roots' Worktrees folder.
+    from artemis import coordinator
+    trees = coordinator.worktrees_folder()
+    told = (role(), (APPROVED if approving else UNATTENDED) + COMMANDS, ON_HIS_WORD.replace("<worktrees folder>", trees), SEARCH, RECOMMEND)
+    allowed = list(CONFIG["allowed_tools"])
+    log = "/*Ruling*/docs/DECISIONS.md)"
+    covered = {spec if spec.startswith("//") else rule_path(os.path.expanduser(spec)) for spec in (one[len("Edit("):-len(log)] for one in allowed if one.startswith("Edit(") and one.endswith(log))}
+    if rule_path(trees) not in covered:
+        allowed.append(f"Edit({rule_path(trees)}{log}")
+    folders = [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]]
+    if not any(os.path.normcase(trees).startswith(os.path.normcase(os.path.join(folder, ""))) or os.path.normcase(trees) == os.path.normcase(folder) for folder in folders):
+        folders.append(trees)
     options = {
         "system_prompt": {"type": "preset", "preset": assistant() + "_code", "append": "\n\n".join(part for part in told if part)},
-        "allowed_tools": list(CONFIG["allowed_tools"]),
+        "allowed_tools": allowed,
         "permission_mode": "default" if approving else "dontAsk",
         "max_turns": CONFIG["max_turns"],
         "cwd": work,
-        "add_dirs": [os.path.expandvars(os.path.expanduser(folder.replace("{assistant}", assistant()))) for folder in CONFIG["add_dirs"]],
+        "add_dirs": folders,
         # The mark StudioPolicy's guard reads to tell the agent's own run from a session.
         "env": {RUN_MARK: "1"},
     }
@@ -501,17 +570,20 @@ def view(project=""):
     }
 
 
-def talk_now(project=""):
+def talk_now(project="", db=None):
     # The conversation's turns and a copy of the question in flight, read together under CHAT_LOCK, which keeps a turn and ends its question in 1 step:
-    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145).
+    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145). db is the store to read, the one opened per call when not given.
     with CHAT_LOCK:
-        return load(chat_key(project), {}).get("turns", []), dict(WORKING)
+        return (db or store()).get(chat_key(project), {}).get("turns", []), dict(WORKING)
 
 
 def sweep_questions(moment=None):
     # Withdraws each open question of a working session that nothing waits on any more, and journals each (issue 84).
-    from artemis import sessions
+    from artemis import coordinator, sessions
     live = [one["id"] for one in sessions.RUNNING.view() if one["state"] not in ("stopped", "failed", "archived")] if sessions.RUNNING else []
+    # A session of Artemis's the ledger still holds running waits on its questions too: a restart of the service ended its program, and it
+    # resumes on the next pass and gets JP's answer then (issue 208).
+    live += [entry["session_id"] for entry in coordinator.read_ledger()["started"] if entry.get("sdk") and entry.get("state", "running") == "running" and entry.get("session_id")]
     gone = producer_store.stale(store(), live, CONFIG["question_wait_seconds"], moment or now())
     for one in gone:
         if producer_store.withdraw(store(), one, "nothing waits on it any more", stamp()):
@@ -527,8 +599,10 @@ def session_marks():
 
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    turns, working = talk_now()
-    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(store().questions("open")), "sessions": session_marks()}
+    # It reads the store kept open while a stream holds it, as every quarter second's open of the file risked a stall of seconds (issue 216).
+    db = reader()
+    turns, working = talk_now(db=db)
+    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(db.questions("open")), "sessions": session_marks()}
 
 
 def retrieved(question):
@@ -686,7 +760,8 @@ def wait_jp(one, poll=2.0):
 
 def next_asked():
     # The question the broker hands JP next, as the window app reads it to tell him a new one arrived: its id, its words and where it came from, or None (issue 55).
-    asked = producer_store.next_question(store())
+    # Read from the store the app's event stream keeps open, so the fetch the stream's beat starts opens no file (issue 216).
+    asked = producer_store.next_question(reader())
     return {"id": asked["id"], "question": asked["question"], "why": asked["why"]} if asked else None
 
 
@@ -769,7 +844,9 @@ def site(runner=None, port=None):
     async def sessions_view(request):
         # Every session Artemis runs, with its state and its steps (issue 69).
         from artemis import sessions
-        return JSONResponse(sessions.running().view() if sessions.RUNNING else [], headers=fresh)
+        # With them, each session the ledger holds stopped that no process of Artemis runs, so a stop from before a restart keeps its Resume (issue 193).
+        live = sessions.running().view() if sessions.RUNNING else []
+        return JSONResponse(live + sessions.stopped_views({one["id"] for one in live}), headers=fresh)
 
     async def session_message(request):
         # JP's message to 1 session, sent as its next turn.
@@ -777,25 +854,48 @@ def site(runner=None, port=None):
         given = await form(request)
         if not (given.get("id") or "").strip() or not (given.get("words") or "").strip():
             return PlainTextResponse("A message names the session's id and holds words.", 400)
-        done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
-        return PlainTextResponse("Sent.") if done else PlainTextResponse("Artemis runs no session by that id.", 404)
+        # A session no process runs any more is resumed with the words as its next turn, at the supervisor's pace, and a send that fails answers
+        # its reason: the message never answers 500 (issue 193).
+        try:
+            done = sessions.RUNNING and await run_in_threadpool(sessions.RUNNING.send, given["id"], given["words"].strip())
+        except Exception as error:
+            return PlainTextResponse(f"The message was not sent: {type(error).__name__}: {error}", 409)
+        if done:
+            return PlainTextResponse("Sent.")
+        return await resume_answer(given["id"].strip(), given["words"].strip())
+
+    async def resume_answer(session_id, words=None):
+        from artemis import supervisor
+        try:
+            code, text = await run_in_threadpool(supervisor.resume_now, session_id, words)
+        except Exception as error:
+            journal([{"at": stamp(), "kind": "session_resume_failed", "session": session_id, "error": f"{type(error).__name__}: {error}"[:500]}])
+            return PlainTextResponse(f"It is not resumed: {type(error).__name__}: {error}", 409)
+        return PlainTextResponse(text, code)
+
+    async def session_resume(request):
+        # Resumes 1 session at JP's word, from its own conversation, with his words as its next turn when he gives them (issue 193).
+        given = await form(request)
+        session_id = (given.get("id") or "").strip()
+        if not session_id:
+            return PlainTextResponse("A resume names the session's id.", 400)
+        return await resume_answer(session_id, (given.get("words") or "").strip() or None)
 
     async def session_start(request):
         # Starts a session from the command line's `start`, in this program, so it runs in the window (issue 69): existing issues by number, or a new issue by its title and body.
-        from artemis import coordinator
+        # It waits in the supervisor's queue with the resumes, under the same pace: 200 with the session's ledger entry when it started, 202 when it is queued (issue 217).
+        from artemis import supervisor
         given = await form(request)
         slug = (given.get("slug") or "").strip()
         numbers = re.findall(r"#(\d+)", given.get("issues") or "")
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug) or not (numbers or (given.get("title") or "").strip()):
             return PlainTextResponse("A start names the repository as <owner>/<name> and its issue numbers, or a new issue's title and body.", 400)
         try:
-            if numbers:
-                entry = await run_in_threadpool(coordinator.start_existing, slug, [int(one) for one in numbers])
-            else:
-                entry = await run_in_threadpool(coordinator.open_and_start, slug, given["title"].strip(), (given.get("body") or "").strip())
-        except (RuntimeError, ValueError) as error:
-            return PlainTextResponse(str(error), 409)
-        return JSONResponse(entry, headers=fresh)
+            code, answer = await run_in_threadpool(lambda: supervisor.start_now(slug, [int(one) for one in numbers], (given.get("title") or "").strip() or None, (given.get("body") or "").strip()))
+        except Exception as error:
+            journal([{"at": stamp(), "kind": "session_start_failed", "repo": slug, "error": f"{type(error).__name__}: {error}"[:500]}])
+            return PlainTextResponse(f"It did not start: {type(error).__name__}: {error}", 409)
+        return JSONResponse(answer, headers=fresh) if code == 200 else PlainTextResponse(answer, code)
 
     async def session_stop(request):
         # Stops 1 session at JP's word and keeps it stopped: follow-through does not resume it (issue 3).
@@ -871,16 +971,21 @@ def site(runner=None, port=None):
     async def events(request):
         async def stream():
             last, quiet = None, 0
-            while not await request.is_disconnected():
-                now_ = json.dumps(await run_in_threadpool(pulse))
-                if now_ != last:
-                    last, quiet = now_, 0
-                    yield f"data: {now_}\n\n"
-                else:
-                    quiet += 1
-                    if quiet % 60 == 0:
-                        yield ": still here\n\n"
-                await asyncio.sleep(0.25)
+            # The stream holds the store kept open while it runs, and lets go of it however it ends (issue 216).
+            kept = await run_in_threadpool(hold_kept)
+            try:
+                while not await request.is_disconnected():
+                    now_ = json.dumps(await run_in_threadpool(pulse))
+                    if now_ != last:
+                        last, quiet = now_, 0
+                        yield f"data: {now_}\n\n"
+                    else:
+                        quiet += 1
+                        if quiet % 60 == 0:
+                            yield ": still here\n\n"
+                    await asyncio.sleep(0.25)
+            finally:
+                release_kept(kept)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={**fresh, "X-Accel-Buffering": "no"})
 
     async def new(request):
@@ -918,7 +1023,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/resume", session_resume, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -1069,7 +1174,7 @@ def read_service(path, timeout=30):
         return None
 
 
-SESSION_USAGE = "Usage: py -3.13 -m artemis session list | show <id> | message <id> <words> | stop <id> | archive <id> | rename <id> <title>"
+SESSION_USAGE = "Usage: py -3.13 -m artemis session list | show <id> | message <id> <words> | resume <id> [<words>] | stop <id> | archive <id> | rename <id> <title>"
 
 
 def session_command(words):
@@ -1081,6 +1186,8 @@ def session_command(words):
         answered = read_service("/sessions/one?" + urllib.parse.urlencode({"id": rest[0]}))
     elif verb == "message" and len(rest) > 1:
         answered = through_service("/sessions/message", {"id": rest[0], "words": " ".join(rest[1:])}, timeout=60)
+    elif verb == "resume" and rest:
+        answered = through_service("/sessions/resume", {"id": rest[0], "words": " ".join(rest[1:])}, timeout=60)
     elif verb in ("stop", "archive") and len(rest) == 1:
         answered = through_service(f"/sessions/{verb}", {"id": rest[0], **({"why": "JP archived it through Artemis"} if verb == "archive" else {})}, timeout=60)
     elif verb == "rename" and len(rest) > 1:
@@ -1090,7 +1197,8 @@ def session_command(words):
     if answered is None:
         sys.exit(f"{TITLE}'s service is not running, so it runs no session.")
     code, text = answered
-    if code != 200:
+    # 202 is a resume queued for a later pass, which the command prints as it prints a done one (issue 193).
+    if code not in (200, 202):
         sys.exit(text)
     if verb == "list":
         found = json.loads(text)
@@ -1103,14 +1211,21 @@ def session_command(words):
 
 
 def started_by_service(fields):
-    # Has the running service start the session, so it runs in the window through the Agent SDK (StudioPolicy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, or None when no service answers, and the command then opens a terminal tab as before. A refusal ends the command with the service's reason.
+    # Has the running service start the session, so it runs in the window through the Agent SDK (StudioPolicy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, the service's answer as text when the start is queued for a later pass (issue 217), or None when no service answers, and the command then starts it here as before. A refusal ends the command with the service's reason.
     answered = through_service("/sessions/start", fields)
     if answered is None:
         return None
     code, text = answered
+    if code == 202:
+        return text
     if code != 200:
         sys.exit(text)
     return json.loads(text)
+
+
+def started_text(entry):
+    # What `start` prints: where the session started, or the service's answer that the start is queued.
+    return entry if isinstance(entry, str) else f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}."
 
 
 def standard_streams():
@@ -1136,7 +1251,7 @@ def main(args=None):
                 entry = coordinator.start_existing(args[1], [int(one[1:]) for one in args[2:]])
             except (RuntimeError, ValueError) as error:
                 sys.exit(str(error))
-        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
+        print(started_text(entry))
     elif job == "start" and len(args) > 3:
         from artemis import coordinator
         entry = started_by_service({"slug": args[1], "title": args[2], "body": " ".join(args[3:])})
@@ -1145,7 +1260,7 @@ def main(args=None):
                 entry = coordinator.open_and_start(args[1], args[2], " ".join(args[3:]))
             except (RuntimeError, ValueError) as error:
                 sys.exit(str(error))
-        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
+        print(started_text(entry))
     elif job == "session":
         print(session_command(args[1:]))
     elif job == "ask-jp":
@@ -1190,7 +1305,7 @@ def main(args=None):
     elif job == "setup":
         print(setup())
     else:
-        sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|stop|archive|rename ... | status | report | setup")
+        sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|resume|stop|archive|rename ... | status | report | setup")
 
 
 if __name__ == "__main__":

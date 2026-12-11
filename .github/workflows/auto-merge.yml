@@ -1,5 +1,5 @@
 name: auto-merge
-# Turns on auto-merge with a merge commit for each pull request that is not a draft as it opens, so it merges once its required checks pass (StudioPolicy docs/DECISIONS.md:185; GitHub documentation, "Automatically merging a pull request"; ProjectTemplate issue 80). It acts with the ship App's token, so the merge starts the next workflows. A release pull request from release/<version> is left to ship, which tags the release as it merges.
+# Turns on auto-merge with a merge commit for each pull request that is not a draft as it opens, so it merges once its required checks pass, and merges one whose required checks already passed itself (issue 190;StudioPolicy docs/DECISIONS.md:185; GitHub documentation, "Automatically merging a pull request"; ProjectTemplate issue 80). It acts with the ship App's token, so the merge starts the next workflows. A release pull request from release/<version> is left to ship, which tags the release as it merges.
 on:
   pull_request:
     types:
@@ -28,10 +28,24 @@ jobs:
           private-key: ${{ secrets.SHIP_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
+      # GitHub turns on auto-merge only while the merge still waits on a required check: a pull request marked ready after its required checks passed is in clean or unstable status and the request is refused (issue 190). The step then waits for the required checks and merges the head commit they passed on with a merge commit.
       - name: Turn on auto-merge
         shell: bash
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           PULL_REQUEST: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --merge "$PULL_REQUEST"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if refusal=$(gh pr merge --auto --merge "$PULL_REQUEST" 2>&1); then
+            printf '%s\n' "$refusal"
+            exit 0
+          fi
+          printf '%s\n' "$refusal" >&2
+          case "$refusal" in
+            *"is in clean status"*|*"is in unstable status"*) ;;
+            *) exit 1 ;;
+          esac
+          echo "Auto-merge was refused because the merge waits on no required check: merging once the required checks pass."
+          gh pr checks "$PULL_REQUEST" --required --watch --fail-fast
+          gh pr merge --merge --match-head-commit "$HEAD_SHA" "$PULL_REQUEST"
 

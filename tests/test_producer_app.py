@@ -1,7 +1,6 @@
 import ctypes
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
@@ -27,15 +26,14 @@ user = ctypes.windll.user32
 user.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
 user.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+ctypes.windll.kernel32.OpenProcess.restype = ctypes.c_void_p
 # The setting that has the app put its window off the screen, out of the taskbar and the tray (issue 170): every start in this file carries it, so the
 # sessions that run the suite on JP's PC never show him a window.
 TEST_WINDOW = {"ARTEMIS_TEST_WINDOW": "offscreen"}
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+# The seconds a start of the app may take to open its debugging port and its page, Playwright's own default for a browser's start (180 s, the
+# timeout of browserType.launch). Issue 187: in a full run on JP's PC a start at times waits on its own files, with the processor idle, for over
+# 20 s: measured 2026-12-11, 12.9 s before its main script ran and 23.6 s to its page in 1 start, 52.5 s to its page in another.
+START = 180
 
 
 def agent(prompt, resume=None):
@@ -73,6 +71,26 @@ def window_of(pid):
 
     user.EnumWindows(WINDOWS(each), None)
     return found[0] if found else None
+
+
+def cpu_seconds(pid):
+    # The processor time a process has used, kernel and user, in seconds, or None when it cannot be read: near 0 while it waits, more while it works.
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    times = (ctypes.c_ulonglong * 4)()
+    try:
+        if not ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(handle), *[ctypes.byref(times, 8 * index) for index in range(4)]):
+            return None
+        return round((times[2] + times[3]) / 1e7, 2)
+    finally:
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def children(pid):
+    # The ids of the processes a process started, as Windows lists them now.
+    listed = subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"(Get-CimInstance Win32_Process -Filter 'ParentProcessId={int(pid)}').ProcessId"], capture_output=True, text=True)
+    return [line.strip() for line in listed.stdout.splitlines() if line.strip()]
 
 
 def on_screen(handle):
@@ -116,40 +134,66 @@ class AppCase(unittest.TestCase):
         self.addCleanup(setattr, producer, "DATA", data)
         self.addCleanup(producer.WORKING.clear)
         producer.write_atomic(producer.file("report.md"), REPORT)
-        self.port, self.debug, self.profile = free_port(), free_port(), tempfile.mkdtemp()
-        self.server, self.procs, self.last = None, [], None
+        # Issue 187: no port is picked free and let go for a program to take later, since in a full run another test file's server can take it in
+        # between, and then the app cannot open its debugging port and goes on without it. The service's socket is bound here and held, answering
+        # nothing until serve() runs it, and the app picks its own debugging port and names it in its profile (debug_port()).
+        self.server = producer.serve(agent, port=0)
+        self.port, self.profile = self.server.server_address[1], tempfile.mkdtemp()
+        self.procs, self.last = [], None
         self.play = sync_playwright().start()
         self.addCleanup(self.stop)
 
     def serve(self):
-        self.server = producer.serve(agent, port=self.port)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def launch(self, *extra):
         env = {**os.environ, "ARTEMIS_URL": f"http://127.0.0.1:{self.port}/", **TEST_WINDOW}
-        proc = subprocess.Popen([EXE, f"--remote-debugging-port={self.debug}", f"--user-data-dir={self.profile}", *extra], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # The program's own output goes to a file in its profile, so a test that fails to reach it can say what the program reported.
+        with open(os.path.join(self.profile, f"output-{len(self.procs)}.txt"), "wb") as output:
+            # The browser engine's own log, with its time stamps, goes there too (16 lines for a whole start), so a stall shows the last step it reached (issue 187).
+            proc = subprocess.Popen([EXE, "--remote-debugging-port=0", f"--user-data-dir={self.profile}", "--enable-logging=stderr", "--v=1", *extra], env=env, stdout=output, stderr=output)
         self.procs.append(proc)
         return proc
+
+    def said(self):
+        # Each started program's exit code (None while it runs) and the last lines it wrote, for a failure message.
+        told = []
+        for number, proc in enumerate(self.procs):
+            with open(os.path.join(self.profile, f"output-{number}.txt"), "rb") as output:
+                lines = [line for line in output.read().decode("utf-8", "replace").splitlines() if line.strip()]
+            told.append(f"program {number}: exit {proc.poll()}, processor seconds {cpu_seconds(proc.pid)}, processes under it {len(children(proc.pid))}, output: {' | '.join(line[:200] for line in lines[-12:])}")
+        return "; ".join(told)
+
+    def debug_port(self):
+        # The debugging port the app opened, from the first line of the file DevToolsActivePort the browser engine writes into its profile once the
+        # port is open; None before then.
+        try:
+            with open(os.path.join(self.profile, "DevToolsActivePort"), encoding="utf-8") as f:
+                first = f.readline().strip()
+        except OSError:
+            return None
+        return int(first) if first.isdigit() else None
 
     def page(self):
         # The real window's page, reached through the app's debugging port.
         def ready():
             try:
-                return bool(json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.debug}/json", timeout=2).read()))
+                return bool(self.debug_port() and json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.debug_port()}/json", timeout=2).read()))
             except OSError:
                 return False
-        self.assertTrue(wait_for(ready), "the app did not open its debugging port")
+        self.assertTrue(wait_for(ready, START), f"the app did not open its debugging port with its page in {START} s; {self.said()}")
         found = []
 
         def listed():
             # The port can answer before the window's page exists, and a connection lists only the pages that existed when it was made, so each look connects anew.
-            browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug}")
+            # The connection gets the same bound as the start: on the check's runner, under load, the browser engine took over Playwright's default of 30 s to answer it (issue 187).
+            browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug_port()}", timeout=START * 1000)
             if browser.contexts and browser.contexts[0].pages:
                 found.append(browser.contexts[0].pages[0])
                 return True
             browser.close()
             return False
-        self.assertTrue(wait_for(listed), "the app listed no page")
+        self.assertTrue(wait_for(listed, START), f"the app listed no page in {START} s; {self.said()}")
         self.last = found[0]
         return self.last
 
@@ -166,9 +210,8 @@ class AppCase(unittest.TestCase):
             if proc.poll() is None:
                 subprocess.run(["taskkill", "/pid", str(proc.pid), "/t", "/f"], capture_output=True)
         self.play.stop()
-        if self.server:
-            self.server.shutdown()
-            self.server.server_close()
+        self.server.shutdown()
+        self.server.server_close()
 
     def test_the_real_window_opens_on_the_report_takes_a_typed_message_and_keeps_answering(self):
         self.serve()
@@ -235,7 +278,7 @@ class AppCase(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.state(first.pid)[:2] == (True, False)), self.state(first.pid))
         self.assertIsNone(first.poll())
         second = self.launch()
-        self.assertEqual(second.wait(20), 0)
+        self.assertEqual(second.wait(START), 0)
         self.assertTrue(wait_for(lambda: self.state(first.pid) == (True, True, True)), self.state(first.pid))
         self.assertIsNone(first.poll())
 
@@ -245,10 +288,17 @@ class AppCase(unittest.TestCase):
         first = self.launch("--hidden")
         present(self.page(), "#opening h1")
         time.sleep(1)
-        self.assertEqual(self.state(first.pid)[:2], (True, False))
-        self.launch().wait(20)
-        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
-        self.assertIsNone(first.poll())
+        # Each check names the step and the first window's state (exists, shows, answers) when it fails, so a failure keeps its evidence (issue 144).
+        seen = self.state(first.pid)
+        self.assertEqual(seen[:2], (True, False), f"started hidden, the window exists and does not show; it was {seen}")
+        second = self.launch()
+        try:
+            code = second.wait(START)
+        except subprocess.TimeoutExpired:
+            code = f"still running after {START} seconds"
+        self.assertEqual(code, 0, f"the second start hands over to the first and ends with 0; the first window was {self.state(first.pid)}, the first program's exit {first.poll()}; {self.said()}")
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]), f"the second start shows the first window; it was {self.state(first.pid)}")
+        self.assertIsNone(first.poll(), f"the first program ended with {first.poll()}")
 
     def test_a_new_question_is_fetched_within_1_second_from_the_event_stream(self):
         # Issue 69: a session's question reaches JP in the same second. The fallback poll is set to 10 minutes, so only the event stream can make the app fetch the question that fast; the app's fetch is what raises the notification.

@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 import urllib.parse
 import urllib.request
 
@@ -342,7 +343,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 23)
+        self.assertEqual(tried, 7 * 24)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
@@ -407,8 +408,33 @@ class ProducerCase(unittest.TestCase):
             setattr(producer, name, stand_in)
         return kit
 
+    def setting(self, folder):
+        # The setting STUDIO_WORKTREES as the machine holds it: set to folder, or not set when folder is None (issue 186).
+        held = os.environ.get("STUDIO_WORKTREES")
+        self.addCleanup(lambda: os.environ.pop("STUDIO_WORKTREES", None) if held is None else os.environ.__setitem__("STUDIO_WORKTREES", held))
+        os.environ.pop("STUDIO_WORKTREES", None)
+        if folder:
+            os.environ["STUDIO_WORKTREES"] = folder
+
+    def test_with_the_setting_set_a_run_files_a_ruling_in_the_folder_it_names(self):
+        # Issue 186: the instructions name the folder new worktrees go to, a rule allows the edit of a decision log there, and the run reaches it;
+        # the rule of the studio root's Worktrees folder stays, so a ruling worktree there finishes where it is.
+        self.engine()
+        self.setting("D:\\DevDrive\\Worktrees")
+        options = producer.agent_options()
+        self.assertIn('"D:\\DevDrive\\Worktrees\\<checkout folder name>Ruling<yyyymmdd><Word>"', options["system_prompt"]["append"])
+        self.assertNotIn("<worktrees folder>", options["system_prompt"]["append"])
+        self.assertEqual([tool for tool in options["allowed_tools"] if tool.startswith("Edit(")], ["Edit(~/Orrery/Worktrees/*Ruling*/docs/DECISIONS.md)", "Edit(//d/DevDrive/Worktrees/*Ruling*/docs/DECISIONS.md)"])
+        self.assertIn("D:\\DevDrive\\Worktrees", options["add_dirs"])
+
+    def test_a_folder_is_written_as_an_absolute_path_of_a_permission_rule(self):
+        self.assertEqual(producer.rule_path("D:\\DevDrive\\Worktrees"), "//d/DevDrive/Worktrees")
+        self.assertEqual(producer.rule_path("C:/Users/jp/Orrery/Worktrees/"), "//c/Users/jp/Orrery/Worktrees")
+
     def test_the_agent_options_never_ask_and_allow_no_write_tool_but_a_decision_log_edit(self):
         self.engine()
+        # With STUDIO_WORKTREES not set, ruling worktrees go to the studio root's Worktrees folder, which the rule of `artemis.json` covers (issue 186).
+        self.setting(None)
         options = producer.agent_options()
         self.assertEqual(options["permission_mode"], "dontAsk")
         self.assertEqual({key: options["system_prompt"][key] for key in ("type", "preset")}, {"type": "preset", "preset": "tool_code"})
@@ -861,40 +887,67 @@ class ProducerCase(unittest.TestCase):
 
     def test_a_write_succeeds_while_another_thread_holds_the_file_open_to_read_it(self):
         # Issue 149: on Windows a reader's handle without delete sharing, as open() takes one, refuses the swap of the write; the write retries the
-        # swap until the reader lets go, within its bounded time, and leaves no part file behind.
+        # swap until the reader lets go, within its bounded time, and leaves no part file behind. Issue 224: the reader lets go on the test's
+        # signal, given at the first refused swap, and the next try waits until it has closed the file, so no late wake of a thread under load
+        # spends the write's deadline.
         path = os.path.join(self.root, "coordinator.json")
         producer.write_atomic(path, "old\n")
-        opened, wrote = threading.Event(), []
+        opened, release, closed, wrote, refused = threading.Event(), threading.Event(), threading.Event(), [], []
+        swap = os.replace
 
         def read():
-            with open(path, encoding="utf-8") as held:
-                opened.set()
-                time.sleep(0.3)
-                held.read()
+            try:
+                with open(path, encoding="utf-8") as held:
+                    opened.set()
+                    release.wait(30)
+                    held.read()
+            finally:
+                closed.set()
+
+        def replace(old, new):
+            if refused:
+                closed.wait(30)
+            try:
+                return swap(old, new)
+            except PermissionError:
+                refused.append(True)
+                release.set()
+                raise
 
         reader = threading.Thread(target=read)
         reader.start()
-        opened.wait(5)
+        self.assertTrue(opened.wait(30))
         try:
-            producer.write_atomic(path, "new\n")
+            with unittest.mock.patch.object(producer.os, "replace", replace):
+                producer.write_atomic(path, "new\n")
             wrote.append(True)
         finally:
+            release.set()
             reader.join()
-        self.assertEqual(wrote, [True])
+        self.assertEqual((refused, wrote), ([True], [True]))
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "new\n")
         self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".part")], [])
 
     def test_a_write_the_swap_keeps_refusing_raises_after_its_bounded_time_and_leaves_no_part_file(self):
+        # Issue 198: the bound is read on a clock the test drives, since under the load of a full run Windows woke a sleep of 0.25 s up to 2.86 s
+        # late, and a bound on the wall clock failed with no change to the code. The swap is still refused by a real reader holding the file open.
         path = os.path.join(self.root, "coordinator.json")
         producer.write_atomic(path, "old\n")
-        with open(path, encoding="utf-8"):
-            began = time.monotonic()
+        now, slept = [0.0], []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+        with open(path, encoding="utf-8"), unittest.mock.patch.object(producer, "time", clock):
             with self.assertRaises(PermissionError):
                 producer.write_atomic(path, "new\n")
-            spent = time.monotonic() - began
-        self.assertGreaterEqual(spent, producer.SWAP_RETRY[0])
-        self.assertLess(spent, producer.SWAP_RETRY[0] + 2)
+        limit, wait = producer.SWAP_RETRY
+        # It retries the swap through its whole bound and gives up at the first refusal once the bound has passed.
+        self.assertEqual(slept, [wait] * round(limit / wait))
+        self.assertEqual(now[0], limit)
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "old\n")
         self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".part")], [])
@@ -914,6 +967,61 @@ class ProducerCase(unittest.TestCase):
             self.assertEqual(missing.exception.code, 404)
         self.assertEqual(json.loads(urllib.request.urlopen(base + "/settings", timeout=10).read())["effort"], "")
         self.assertEqual(len(json.loads(urllib.request.urlopen(base + "/activity", timeout=10).read())["days"]), 7)
+
+    def test_an_open_event_stream_reads_through_1_kept_connection_and_lets_go_of_it_when_it_ends(self):
+        # Issue 216: opening the store's file stalled for seconds at times on this PC, so the stream's quarter-second reads and the window
+        # app's fetch of the question it announces open no file while the stream runs, and still see each question as it is written.
+        base, _ = self.served(Runner())
+        stream = urllib.request.urlopen(base + "/events", timeout=10)
+        self.addCleanup(stream.close)
+        self.assertEqual(json.loads(stream.readline().decode("utf-8")[len("data: "):])["questions"], 0)
+        kept = producer.reader()
+        self.assertIsInstance(kept, producer_store.Kept)
+        opened, connect = [], producer_store.sqlite3.connect
+
+        def counted(*args, **kwargs):
+            opened.append(threading.current_thread().name)
+            return connect(*args, **kwargs)
+
+        producer_store.sqlite3.connect = counted
+        self.addCleanup(setattr, producer_store.sqlite3, "connect", connect)
+        time.sleep(1)
+        self.assertEqual(opened, [], "the stream opened the store's file for its reads")
+        producer_store.sqlite3.connect = connect
+        one = producer_store.ask_for_session(producer_store.Store(producer.file("artemis.db")), "s-1", "Artemis: #7 A session", "May I push?", ["Allow", "Deny"], producer.stamp())
+        beats = []
+        for _ in range(40):
+            line = stream.readline().decode("utf-8")
+            if line.startswith("data: "):
+                beats.append(json.loads(line[len("data: "):])["questions"])
+                if beats[-1] == 1:
+                    break
+        self.assertEqual(beats[-1], 1, beats)
+        producer_store.sqlite3.connect = counted
+        self.assertEqual(producer.next_asked()["id"], one)
+        self.assertEqual(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read())["id"], one)
+        self.assertEqual(opened, [], "the fetch of the next question opened the store's file")
+        producer_store.sqlite3.connect = connect
+        stream.close()
+        for _ in range(100):
+            if not producer.KEPT:
+                break
+            time.sleep(0.05)
+        self.assertEqual(producer.KEPT, {})
+        self.assertNotIsInstance(producer.reader(), producer_store.Kept)
+        # The kept connection is closed, so it holds the file no more. Deleting the file proves nothing here: on Windows another program may
+        # open a file for a moment just after it is closed, and the delete then fails with WinError 32 (issue 216, 2 of 10 full runs).
+        self.assertEqual((kept.closed, kept.db), (True, None))
+
+    def test_the_kept_store_sees_each_write_and_reads_per_call_once_closed(self):
+        path = producer.file("artemis.db")
+        kept = producer_store.Kept(path)
+        self.assertEqual(kept.questions("open"), [])
+        one = producer_store.ask_for_session(producer_store.Store(path), "s-1", "Artemis: #7 A session", "May I push?", ["Allow", "Deny"], producer.stamp())
+        self.assertEqual([question["id"] for question in kept.questions("open")], [one])
+        kept.close()
+        self.assertEqual(producer_store.next_question(kept)["id"], one)
+        self.assertIsNone(kept.db)
 
 class DataFolderCase(unittest.TestCase):
     # Artemis's data moves from the folder of StudioOperations to its own once (JP, 2026-12-04, docs/DECISIONS.md).
