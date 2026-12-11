@@ -993,7 +993,8 @@ def site(runner=None, port=None):
         fields = await form(request)
         if WORKING:
             return PlainTextResponse("A turn is still running.", 409)
-        save(chat_key(fields.get("project") or ""), {})
+        # The store is written off the event loop, so a stall of its file holds no other request of the page (issue 242).
+        await run_in_threadpool(save, chat_key(fields.get("project") or ""), {})
         return PlainTextResponse("A new conversation is started.")
 
     async def message(request):
@@ -1003,7 +1004,8 @@ def site(runner=None, port=None):
             return PlainTextResponse("No question was given.", 400)
         if request.url.path == "/ask":
             return PlainTextResponse(await run_in_threadpool(ask, question, runner))
-        if not start_chat(question, runner, fields.get("project") or ""):
+        # start_chat reads the store for an overturn and writes it for its reply, so it runs off the event loop (issue 242).
+        if not await run_in_threadpool(start_chat, question, runner, fields.get("project") or ""):
             return PlainTextResponse("An earlier question is still being answered.", 409)
         return PlainTextResponse("Started.", 202)
 

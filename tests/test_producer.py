@@ -308,6 +308,51 @@ class ProducerCase(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual([turn["q"] for turn in producer.load("chat", {})["turns"]], ["Where is Aimia?", "And the Moth?"])
 
+    def held_while_state_answers(self, path, question, hold):
+        # Sends path in a thread of its own while hold keeps its store work waiting, and returns the status /state answers meanwhile: a handler
+        # that works on the store on the event loop holds every request of the page while the store's file stalls (issue 242).
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        hold(entered, release)
+        base, _ = self.served(Runner("Done."))
+        answered = []
+        sent = threading.Thread(target=lambda: answered.append(self.post(base + path, question).status), daemon=True)
+        sent.start()
+        self.assertTrue(entered.wait(10), f"{path} never reached its store work")
+        try:
+            status = urllib.request.urlopen(base + "/state", timeout=3).status
+        except OSError as error:
+            status = f"{type(error).__name__}: {error}"
+        release.set()
+        sent.join(10)
+        return status, answered
+
+    def test_state_answers_while_new_waits_on_the_store(self):
+        save = producer.save
+
+        def hold(entered, release):
+            def held(key, value):
+                if key == producer.chat_key("") and value == {}:
+                    entered.set()
+                    release.wait(10)
+                save(key, value)
+            self.addCleanup(setattr, producer, "save", save)
+            producer.save = held
+        self.assertEqual(self.held_while_state_answers("/new", "", hold), (200, [200]))
+
+    def test_state_answers_while_chat_reads_the_store_for_an_overturn(self):
+        from artemis import screen
+        overturn = screen.overturn
+
+        def hold(entered, release):
+            def held(text):
+                entered.set()
+                release.wait(10)
+                return overturn(text)
+            self.addCleanup(setattr, screen, "overturn", overturn)
+            screen.overturn = held
+        self.assertEqual(self.held_while_state_answers("/chat", "overturn 7: no", hold), (200, [202]))
+
     def test_new_reads_the_request_before_it_answers_409_while_a_turn_runs(self):
         # Issue 36: a server that answers with request data unread makes Windows reset the connection, so /new must read the body before its 409. The headers go first and the body is held back: the old code answers at once, the fixed code waits for the body.
         gate = threading.Event()
