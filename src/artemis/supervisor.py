@@ -262,6 +262,13 @@ def nudge(entry, running, text):
     return {"repo": entry["repo"], "session": entry["session_id"], "did": "sent", "attempt": entry["attempts"], "text": text}
 
 
+def resumed(entry, running, why, **more):
+    # Resumes 1 session and reports what came of it: resumed, archived as its issues are closed, or blocked as its folder could not be made again (issue 156).
+    running.resume(entry, why)
+    did = entry.get("state") if entry.get("state") in ("archived", "blocked") else "resumed"
+    return {"repo": entry["repo"], "session": entry["session_id"], "did": did, "why": entry.get("blocked") if did == "blocked" else why, **more}
+
+
 def follow(held, running, lister, puller):
     # 1 pass of follow-through over Artemis's own sessions; returns what it did and the repositories whose issues block a session, to go first.
     done, expedite = [], []
@@ -288,8 +295,7 @@ def follow(held, running, lister, puller):
             if closed:
                 entry["state"], entry["attempts"] = "running", 0
                 entry.pop("blocked", None), entry.pop("blocked_on", None)
-                running.resume(entry, f"{closed}, which blocked it, is closed")
-                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"{closed} closed"})
+                done.append(resumed(entry, running, f"{closed}, which blocked it, is closed"))
             else:
                 expedite += still
             continue
@@ -307,8 +313,7 @@ def follow(held, running, lister, puller):
             if entry["attempts"] > SPEC["attempts"]:
                 done.append(block(entry, running, f"its session {state} {SPEC['attempts']} times"))
             else:
-                running.resume(entry, f"its session {state}")
-                done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "why": f"its session {state}", "attempt": entry["attempts"]})
+                done.append(resumed(entry, running, f"its session {state}", attempt=entry["attempts"]))
             continue
         if state != "idle":
             continue
@@ -388,8 +393,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             if reason:
                 done.append(block_named(entry, running, reason, []))
                 continue
-            running.resume(entry, "the PC or its service restarted")
-            done.append({"repo": entry["repo"], "session": entry["session_id"], "did": "resumed", "title": entry["title"]})
+            done.append(resumed(entry, running, "the PC or its service restarted", title=entry["title"]))
 
     followed, expedite = follow(held, running, lister, puller)
     done += followed

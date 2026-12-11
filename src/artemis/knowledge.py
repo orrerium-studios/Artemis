@@ -361,10 +361,10 @@ def ruling_row(question, repos, taken=()):
 
 
 def unfiled(store=None):
-    # JP's answers to sessions that no decision log row is named for yet, permission requests aside (C121).
+    # JP's answers to sessions that no decision log row is named for yet, permission requests and Artemis's own answers aside (C121; issue 153).
     from artemis import producer_store
     store = store or producer.store()
-    return [one for one in store.questions("answered") if producer_store.from_session(one["fact_key"]) and one["choices"] != producer_store.PERMISSION and not one.get("ruling")]
+    return [one for one in store.questions("answered") if producer_store.from_session(one["fact_key"]) and one["choices"] != producer_store.PERMISSION and not one.get("ruling") and not producer_store.by_artemis(one)]
 
 
 def track_rulings(repos=None):
@@ -391,33 +391,3 @@ def track_rulings(repos=None):
 
 def flat(text):
     return re.sub(r"\s+", " ", re.sub(r"[\"“”]", "", text or "")).strip().lower()
-
-
-def answer_from_rulings(question, choices, run=None, repos=None):
-    # The answer a ruling gives to a session's question, as {"answer", "ref", "quote"}, or None: the model may answer only by quoting JP's words or
-    # the rule from 1 entry it was shown, and the program checks that the quote is in that entry before the answer is used (issue 71).
-    hits = search(f"{question} {' '.join(choices)}", kinds=("ruling", "rule"), limit=SPEC["candidates"])
-    if not hits:
-        return None
-    shown = "\n".join(f"[{hit['ref']}] {hit['text']}" for hit in hits)
-    prompt = (
-        "A working session of the studio asks the question below. Decide whether 1 of the records shown answers it outright, as JP's ruling or a studio rule. "
-        "Answer with only 1 JSON object: {\"answer\": the choice to take, word for word one of the choices when there are choices, else the answer, "
-        "\"ref\": the record's reference in brackets, as shown, \"quote\": the words of that record that decide it, copied exactly, at least 8 words}; "
-        "or {\"answer\": null} when no record decides it outright. Do not infer, combine records or fill a gap.\n\n"
-        f"Question: {question}\nChoices: {json.dumps(choices)}\n\nRecords:\n{shown}"
-    )
-    answer = (run or (lambda text: producer.run("answer", text, runner=lambda given: ask_model(given))))(prompt)
-    found = re.search(r"\{.*\}", answer.get("text") or "", re.S)
-    try:
-        held = json.loads(found.group(0)) if found else {}
-    except ValueError:
-        return None
-    hit = next((one for one in hits if one["ref"] == held.get("ref")), None)
-    quote, chosen = str(held.get("quote") or ""), held.get("answer")
-    # The quote must be in the entry shown and, as the file holds it now, on that line of that file.
-    if not hit or not chosen or len(quote.split()) < SPEC["quote_words"] or flat(quote) not in flat(hit["text"]) or flat(quote) not in flat(current_text(hit["ref"], repos)):
-        return None
-    if choices and chosen not in choices:
-        return None
-    return {"answer": chosen, "ref": hit["ref"], "quote": quote.strip()}

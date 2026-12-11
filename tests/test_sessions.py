@@ -15,7 +15,7 @@ import urllib.request
 # Runs Artemis's working sessions (issue 69) against a stand-in for the Agent SDK, so no test starts a model: the stand-in client asks the permission callback as the SDK does, and the test answers in the broker as JP does in the window.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-from artemis import producer, producer_store, sessions
+from artemis import producer, producer_store, screen, sessions
 
 
 class Allow:
@@ -48,6 +48,8 @@ class Client:
     def __init__(self, session, requests):
         self.session, self.requests, self.queries, self.results, self.stopped = session, list(requests), [], [], False
         self.turns = asyncio.Queue()
+        # When each request went to the permission callback, the start of issue 69's measure "from the request to the window's question".
+        self.requested = []
 
     async def connect(self):
         pass
@@ -61,6 +63,7 @@ class Client:
             await self.turns.get()
             while self.requests:
                 tool, data, title = self.requests.pop(0)
+                self.requested.append(time.monotonic())
                 self.results.append(await self.session.permission(tool, data, types.SimpleNamespace(title=title)))
             yield ResultMessage("Done.", 0.25)
 
@@ -77,6 +80,8 @@ class Base(unittest.TestCase):
         self.root = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(setattr, producer, "DATA", producer.DATA)
         producer.DATA = self.root
+        # The store exists before a session starts, as the running service's does; making a new file is not in the time from a request to JP's window (issue 147).
+        producer.store()
         kit = types.SimpleNamespace(PermissionResultAllow=Allow, PermissionResultDeny=Deny, HookMatcher=HookMatcher, ToolAgentOptions=Options)
         for name, stand_in in (("assistant", lambda: "tool"), ("sdk", lambda: kit)):
             self.addCleanup(setattr, producer, name, getattr(producer, name))
@@ -86,6 +91,13 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, sessions, "signoff", sessions.signoff)
         sessions.signoff = lambda: self.mode
         self.mode = "prompt"
+        # No case asks GitHub whether an issue is closed: each issue is open unless a case closes it.
+        self.addCleanup(setattr, sessions, "issue_closed", sessions.issue_closed)
+        sessions.issue_closed = lambda slug, number: False
+        # The screen (issue 153) runs no model and reads no real repository here: nothing decides a question unless a case says so.
+        self.addCleanup(setattr, screen, "settle", screen.settle)
+        screen.settle = lambda question, choices, repos=None, run=None: self.decides.get(question) or screen.unsettled("no ruling or standard decides it here", ["ITIL 4"])
+        self.decides = {}
 
     def start(self, requests, prompt="Work on issue 7."):
         def factory(session):
@@ -97,13 +109,15 @@ class Base(unittest.TestCase):
         one = running.open(self.root, "Artemis: #7 A session", prompt=prompt)
         return running, one
 
-    def open_question(self, limit=1.0):
-        # The first open question in the broker and the seconds it took to arrive.
+    def open_question(self, limit=5.0):
+        # The first open question in the broker and the seconds from the session's first request to it, which issue 69 measures; the
+        # session's start is not in it (issue 147). The limit is only how long the test waits, as in settled.
         begun = time.monotonic()
         while time.monotonic() - begun < limit:
             found = producer_store.next_question(producer.store())
             if found:
-                return found, time.monotonic() - begun
+                arrived = time.monotonic()
+                return found, arrived - min(moment for client in self.clients for moment in client.requested)
             time.sleep(0.01)
         self.fail(f"no question reached the broker within {limit} seconds")
 
@@ -122,7 +136,7 @@ class SessionsCase(Base):
         self.assertLess(seconds, 1.0)
         self.assertEqual(found["question"], "Artemis: #7 A session asks to run git push:\ngit push -u origin sessions-7")
         self.assertEqual(json.loads(found["choices"]) if isinstance(found["choices"], str) else found["choices"], ["Allow", "Deny"])
-        self.assertEqual(found["why"], "From the session Artemis: #7 A session")
+        self.assertEqual(found["why"].splitlines()[0], "From the session Artemis: #7 A session")
         self.assertEqual(running.live[one].state, "waiting on JP")
         producer_store.answer(producer.store(), found["id"], "Allow", producer.stamp())
         self.settled(running, one)
@@ -319,23 +333,134 @@ class ResumeCase(Base):
         self.assertIsNone(producer.store().journal_last("id-5", ("session turn",)))
 
 
+class ResumeFolderCase(Base):
+    # Issue 156: on 2026-12-10 Artemis resumed 2 sessions whose worktrees were removed, 1 of them with its issue closed, and both ended "failed"
+    # with WinError 267. A session whose issues are closed is archived, and a missing folder is made again from its branch on GitHub or blocks the item.
+    def ledgered(self, folder=None):
+        from artemis import coordinator
+        entry = {"session_id": "s-6", "repo": "o/r", "issues": [6], "title": "Artemis: #6 Work", "folder": folder or self.root, "branch": "group-6", "sdk": True, "state": "running"}
+        held = coordinator.read_ledger()
+        held["started"].append(entry)
+        coordinator.write_ledger(held)
+        return entry
+
+    def running(self):
+        def factory(session):
+            self.clients.append(Client(session, []))
+            return self.clients[-1]
+
+        running = sessions.Sessions(client_factory=factory)
+        self.addCleanup(running.close)
+        return running
+
+    def kinds(self):
+        return [entry["kind"] for entry in producer.journal_tail(50)]
+
+    def ledger_state(self):
+        from artemis import coordinator
+        return next(one for one in coordinator.read_ledger()["started"] if one["session_id"] == "s-6")["state"]
+
+    def rebuild(self, reason=None):
+        from artemis import coordinator
+        made = []
+
+        def stand_in(slug, branch, folder):
+            made.append((slug, branch, folder))
+            if not reason:
+                os.makedirs(folder)
+            return reason
+        self.addCleanup(setattr, coordinator, "rebuild", coordinator.rebuild)
+        coordinator.rebuild = stand_in
+        return made
+
+    def test_known_bad_a_session_whose_issues_are_closed_is_archived_and_never_resumed(self):
+        sessions.issue_closed = lambda slug, number: True
+        made = self.rebuild()
+        running = self.running()
+        entry = self.ledgered(os.path.join(self.root, "removed"))
+        self.assertIsNone(running.resume(entry, "its session failed"))
+        self.assertEqual((entry["state"], self.ledger_state()), ("archived", "archived"))
+        self.assertNotIn("s-6", running.live)
+        self.assertEqual((self.clients, made), ([], []))
+        self.assertIn("session archived", self.kinds())
+        self.assertNotIn("session resumed", self.kinds())
+
+    def test_follow_through_archives_a_stopped_session_whose_issues_closed(self):
+        from artemis import coordinator, supervisor
+        running = self.running()
+        self.ledgered()
+        running.open(self.root, "Artemis: #6 Work", session_id="s-6", prompt="Go.")
+        self.settled(running, "s-6")
+        running.stop("s-6")
+        sessions.issue_closed = lambda slug, number: True
+        held = coordinator.read_ledger()
+        done, _ = supervisor.follow(held, running, lambda slug: [], lambda slug, branch, issues: None)
+        self.assertEqual((done[0]["did"], done[0]["why"]), ("archived", "its session stopped"))
+        self.assertEqual((held["started"][0]["state"], running.live["s-6"].state), ("archived", "archived"))
+        self.assertEqual(len(self.clients), 1)
+
+    def test_a_missing_folder_is_made_again_from_its_branch_and_the_session_resumes_in_it(self):
+        made = self.rebuild()
+        running = self.running()
+        folder = os.path.join(self.root, "removed")
+        entry = self.ledgered(folder)
+        self.assertEqual(running.resume(entry, "the PC or its service restarted"), "s-6")
+        self.settled(running, "s-6")
+        self.assertEqual(made, [("o/r", "group-6", folder)])
+        self.assertEqual((running.live["s-6"].folder, running.live["s-6"].resume), (folder, True))
+        self.assertEqual(self.ledger_state(), "running")
+
+    def test_known_bad_a_missing_folder_with_no_branch_on_github_blocks_the_item_and_does_not_fail(self):
+        reason = "its folder C:/w/removed is gone and its branch group-6 is not on GitHub"
+        self.rebuild(reason)
+        running = self.running()
+        entry = self.ledgered(os.path.join(self.root, "removed"))
+        self.assertIsNone(running.resume(entry, "the PC or its service restarted"))
+        self.assertEqual((entry["state"], entry["blocked"]), ("blocked", reason))
+        self.assertNotIn("s-6", running.live)
+        self.assertEqual(producer_store.next_question(producer.store())["question"], f"Artemis: #6 Work is blocked: {reason}")
+        self.assertNotIn("session failed", self.kinds())
+        self.assertNotIn("session resumed", self.kinds())
+
+
 class RulingCase(Base):
     def test_known_bad_a_question_a_ruling_answers_never_reaches_jp(self):
-        # Known bad: on 2026-12-10 every question of a session reached JP, those his rulings answer included (T4; issue 71).
-        from artemis import knowledge
-        self.addCleanup(setattr, knowledge, "answer_from_rulings", knowledge.answer_from_rulings)
-        knowledge.answer_from_rulings = lambda question, choices: {"answer": "Yes", "ref": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it"} if question == "Ship it?" else None
+        # Known bad: on 2026-12-10 every question of a session reached JP, those his rulings answer included (T4; issues 71 and 153).
+        self.decides["Ship it?"] = {"settled": True, "kind": "ruling", "answer": "Yes", "source": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it", "reason": "Releases ship on passing checks."}
         running, one = self.start([("AskUserQuestion", {"questions": [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}, {"question": "Which color?", "options": [{"label": "Red"}]}]}, "")])
         found, _ = self.open_question()
         self.assertEqual(found["question"], "Which color?")
+        self.assertIn("Standards checked: ITIL 4.", found["why"])
         producer_store.answer(producer.store(), found["id"], "Red", producer.stamp())
         self.settled(running, one)
         answers = self.clients[0].results[0].updated_input["answers"]
-        self.assertTrue(answers["Ship it?"].startswith("Yes (answered by Artemis from Beam docs/DECISIONS.md:5"))
+        self.assertTrue(answers["Ship it?"].startswith('Yes (answered by Artemis from the ruling Beam docs/DECISIONS.md:5 ("No approval per release'))
         self.assertEqual(answers["Which color?"], f"Red\n\n(Artemis: {producer_store.FILE_RULING})")
-        self.assertEqual(len(producer.store().questions()), 1)
-        # The answer Artemis gave from the ruling is journaled with the ruling it quotes (issue 29).
-        self.assertEqual([(entry["question"], entry["ref"]) for entry in producer.journal_tail(20) if entry["kind"] == "answered from ruling"], [("Ship it?", "Beam docs/DECISIONS.md:5")])
+        # Artemis's answer is kept in the broker, closed and naming its ruling, and was never open to JP.
+        settled = [one for one in producer.store().questions() if one["question"] == "Ship it?"]
+        self.assertEqual([(one["status"], one["source"]) for one in settled], [("answered", "Beam docs/DECISIONS.md:5")])
+        # The answer Artemis gave is journaled with the ruling it quotes (issue 29), and JP reads it as 1 line in his conversation.
+        self.assertEqual([(entry["question"], entry["source"]) for entry in producer.journal_tail(30) if entry["kind"] == "answered by Artemis"], [("Ship it?", "Beam docs/DECISIONS.md:5")])
+        self.assertIn("overturn", producer.load(producer.chat_key(), {})["turns"][0]["a"])
+
+    def test_known_bad_a_permission_request_a_standard_decides_is_allowed_or_denied_by_artemis(self):
+        # Known bad: before issue 153 every permission request of a session reached JP, those a standard decides included.
+        asked = "Artemis: #7 A session asks to run git push:\ngit push -u origin sessions-7"
+        refused = "Artemis: #7 A session asks to run git push --force:\ngit push --force origin working"
+        self.decides[asked] = {"settled": True, "kind": "standard", "answer": "Allow", "source": "GitHub Flow, push the branch and open a pull request", "quote": "", "reason": "A feature branch is pushed for its pull request."}
+        self.decides[refused] = {"settled": True, "kind": "standard", "answer": "Deny", "source": "Git, never rewrite published history", "quote": "", "reason": "A force push rewrites the shared branch."}
+        running, one = self.start([("Bash", {"command": "git push -u origin sessions-7"}, "run git push"), ("Bash", {"command": "git push --force origin working"}, "run git push --force")])
+        self.settled(running, one)
+        allowed, denied = self.clients[0].results
+        self.assertIsInstance(allowed, Allow)
+        self.assertIsInstance(denied, Deny)
+        self.assertTrue(denied.message.startswith("Artemis denied this: Deny (answered by Artemis from the standard Git, never rewrite published history"))
+        self.assertEqual([(entry["allowed"], entry["by"]) for entry in producer.journal_tail(30) if entry["kind"] == "session permission"], [(True, "Artemis"), (False, "Artemis")])
+        self.assertEqual(producer.store().questions("open"), [])
+        # The control: a request nothing decides still waits for JP.
+        running, other = self.start([("Bash", {"command": "rm -r build"}, "run rm")])
+        found, _ = self.open_question()
+        self.assertEqual(found["question"], "Artemis: #7 A session asks to run rm:\nrm -r build")
 
 
 class ManageCase(Base):

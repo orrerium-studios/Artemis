@@ -7,7 +7,7 @@ import types
 import unittest
 
 # Usage: py -3.13 tests/test_knowledge.py
-# Artemis's knowledge index (issue 75), its answers from JP's rulings and the check of each ended turn (issue 71), in a data folder of their own,
+# Artemis's knowledge index (issue 75) and the check of each ended turn (issue 71); tests/test_screen.py tests the answers from JP's rulings (issue 153), in a data folder of their own,
 # with stand-ins for GitHub, the managed rules, the model and open_steps.py.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
@@ -228,31 +228,6 @@ class PromptCase(Case):
     def test_with_no_index_the_prompt_holds_no_records(self):
         os.remove(knowledge.path())
         self.assertEqual(producer.retrieved("Does a release wait for an approval?"), "")
-
-
-class AnswerCase(Case):
-    def model(self, answer):
-        self.prompts = []
-        return lambda text: self.prompts.append(text) or {"text": json.dumps(answer)}
-
-    def test_known_bad_a_question_a_ruling_answers_is_answered_from_it_with_his_words(self):
-        # Known bad: on 2026-12-10 every question of a session reached JP, those his rulings answer included (T4).
-        found = knowledge.answer_from_rulings("Does this release wait for an approval?", ["Wait", "Ship on checks"], self.model({"answer": "Ship on checks", "ref": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it"}))
-        self.assertEqual(found, {"answer": "Ship on checks", "ref": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it"})
-        self.assertIn("[Beam docs/DECISIONS.md:5]", self.prompts[0])
-
-    def test_a_quote_the_row_does_not_hold_or_an_answer_outside_the_choices_goes_to_jp(self):
-        self.assertIsNone(knowledge.answer_from_rulings("Does this release wait for an approval?", ["Wait", "Ship on checks"], self.model({"answer": "Ship on checks", "ref": "Beam docs/DECISIONS.md:5", "quote": "Every release waits for JP to approve it first"})))
-        self.assertIsNone(knowledge.answer_from_rulings("Does this release wait for an approval?", ["Wait", "Ship on checks"], self.model({"answer": "Ship it", "ref": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it"})))
-        self.assertIsNone(knowledge.answer_from_rulings("Does this release wait for an approval?", ["Wait", "Ship on checks"], self.model({"answer": None})))
-
-    def test_a_row_changed_since_the_index_was_built_goes_to_jp(self):
-        self.write("docs/DECISIONS.md", "# Decision log\n\n| Date | Words | Ruling | Status |\n|---|---|---|---|\n| 2026-12-11 | Something else entirely. | x | COMPLETE |\n")
-        self.assertIsNone(knowledge.answer_from_rulings("Does this release wait for an approval?", ["Wait", "Ship on checks"], self.model({"answer": "Ship on checks", "ref": "Beam docs/DECISIONS.md:5", "quote": "No approval per release, the required checks decide it"})))
-
-    def test_a_question_no_record_matches_runs_no_model(self):
-        self.assertIsNone(knowledge.answer_from_rulings("Zebra quokka?", [], self.model({"answer": "x"})))
-        self.assertEqual(self.prompts, [])
 
 
 class ReviewCase(Case):
