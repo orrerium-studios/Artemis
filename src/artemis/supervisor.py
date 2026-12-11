@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 
 from artemis import coordinator, producer
 
@@ -361,7 +362,7 @@ def join(entry, held, running, lister):
     return None, [retire(one, running, f"its group, milestone {coordinator.number_of(marked)}, is worked by the session {entry['title']} (C27)") for one in others]
 
 
-def resumed(entry, running, why, held=None, lister=None, **more):
+def resumed(entry, running, why, held=None, lister=None, words=None, **more):
     # Resumes 1 session and reports what came of it: resumed, archived as its issues are closed, or blocked as its folder could not be made again (issue 156).
     # A session a live process still runs is passed over and not resumed, so it never runs in 2 processes at once (issue 172).
     still = running.held(entry["session_id"])
@@ -380,7 +381,7 @@ def resumed(entry, running, why, held=None, lister=None, **more):
         more["archived"] = archived
     if entry.get("issues") != before:
         why += f", and the sessions of its group are joined in this one, which works {', '.join('#' + str(n) for n in entry['issues'])} in 1 pull request (C27)"
-    running.resume(entry, why)
+    running.resume(entry, why, **({"words": words} if words else {}))
     did = entry.get("state") if entry.get("state") in ("archived", "blocked") else "resumed"
     return {"repo": entry["repo"], "session": entry["session_id"], "did": did, "why": entry.get("blocked") if did == "blocked" else why, **more}
 
@@ -589,7 +590,135 @@ def adopt(repo, slug, marked, group, held, running, starter=None):
     return {"repo": slug, "did": "adopted", "issues": numbers, "session": entry["session_id"], "title": entry["title"], "why": f"its group {named} is in progress and no session worked it, so a new session works it under its claim (C28)"}
 
 
-def supervise(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, searcher=None, adopter=None, names=None, cpu=None):
+# Issue 193: a session stopped on JP's word resumes on his word, through `session resume`, a message to it or the window's Resume, at the pace
+# adoptions keep (issue 163). The requests wait in the store, oldest first; each pass, and each request between passes, resumes them while fewer
+# than adoptions_per_pass sessions were resumed or given a group since the pass began, and none while the processors are at or over cpu_load_max.
+ASKED = "resume_asked"
+QUEUE = threading.Lock()
+# Held through each pass, so a resume between passes never writes the ledger beside the older copy a pass holds.
+PASS = threading.Lock()
+# The sessions resumed or given a group since the last pass began.
+PACE = {"count": 0}
+# The reason a resume on JP's word gives the session, and the answer for a session Artemis never started.
+ASKED_WHY, UNKNOWN = "JP asked for it", "Artemis started no session by that id"
+
+
+def pace(cpu=None, measured=None):
+    # Why a resume waits now, or None, with the processors' load measured for it, which 1 drain of the queue measures once.
+    if PACE["count"] >= SPEC["adoptions_per_pass"]:
+        return f"{PACE['count']} session was resumed or given a group since this pass began, the most 1 pass gives", measured
+    measured = (cpu or cpu_load)() if measured is None else measured
+    if measured >= SPEC["cpu_load_max"]:
+        return f"the PC's processors are {measured}% in use, at or over {SPEC['cpu_load_max']}%", measured
+    return None, measured
+
+
+def found_again(session_id, held):
+    # The session's ledger entry, or, for 1 a ledger write lost (issue 163: 5 sessions of ProjectTemplate stopped on 2026-12-10 23:00 were in no
+    # ledger), the journal's record of its start, put back into held: archived when its journal's last word archived it, else stopped. None
+    # when Artemis never started it.
+    entry = next((one for one in held["started"] if one.get("session_id") == session_id), None)
+    if entry is not None:
+        return entry
+    start = next((one for one in producer.journal_of("start", 5000) if one.get("session_id") == session_id and one.get("sdk")), None)
+    if start is None:
+        return None
+    last = producer.store().journal_last(session_id, ("session stopped", "session resumed", "session started", "session archived"))
+    entry = {**{key: value for key, value in start.items() if key != "kind"}, "state": "archived" if last and last.get("kind") == "session archived" else "stopped"}
+    held["started"].append(entry)
+    return entry
+
+
+def refused(entry, running):
+    # Why the session may not be resumed on JP's word, or None: Artemis never started it, it is archived or done, or it runs.
+    if entry is None or not entry.get("sdk"):
+        return UNKNOWN
+    if entry.get("state") in ("archived", "done"):
+        return f"it is {entry['state']}"
+    if getattr(running.live.get(entry["session_id"]), "state", None) in ACTIVE:
+        return "it runs in Artemis; send it a message"
+    return running.held(entry["session_id"])
+
+
+def ask_resume(session_id, words=None):
+    # Queues 1 resume on JP's word; a second request for the same session adds its words to the first one's.
+    with QUEUE:
+        asked = producer.load(ASKED, [])
+        mine = next((one for one in asked if one["id"] == session_id), None)
+        if mine:
+            mine["words"] = "\n\n".join(part for part in (mine.get("words"), words) if part) or None
+        else:
+            asked.append({"id": session_id, "words": words or None, "at": producer.stamp()})
+        producer.save(ASKED, asked)
+    producer.journal([{"at": producer.stamp(), "kind": "session resume asked", "session": session_id, "words": (words or "")[:2000]}])
+
+
+def resume_asked(held, running, lister=None, cpu=None):
+    # Resumes the sessions JP asked to resume, oldest first, while the pace allows, clearing the stop his word held, and keeps the rest queued.
+    # Returns what came of each request.
+    done, measured = [], None
+    with QUEUE:
+        left = []
+        for one in producer.load(ASKED, []):
+            entry = found_again(one["id"], held)
+            why = refused(entry, running)
+            if why:
+                done.append({"repo": (entry or {}).get("repo"), "session": one["id"], "did": "not resumed", "why": why})
+                continue
+            wait, measured = pace(cpu, measured)
+            if wait:
+                left.append(one)
+                done.append({"repo": entry["repo"], "session": one["id"], "did": "queued", "why": wait})
+                continue
+            before = dict(entry)
+            entry.update(state="running", attempts=0)
+            entry.pop("blocked", None), entry.pop("blocked_on", None)
+            result = resumed(entry, running, ASKED_WHY, held, lister, words=one.get("words"))
+            if result["did"] == "passed over":
+                entry.clear(), entry.update(before)
+            if result["did"] == "resumed":
+                PACE["count"] += 1
+            done.append(result)
+        producer.save(ASKED, left)
+    return done
+
+
+def resume_now(session_id, words=None, running=None, lister=None, cpu=None):
+    # JP's resume of 1 session, from `session resume`, a message to a session no process runs, or the window's Resume (issue 193). Returns the
+    # HTTP status and the answer: 200 resumed, 202 queued for a later pass, 404 for a session Artemis never started, 409 with the reason it is not resumed.
+    from artemis import sessions as session_module
+    running = running or session_module.running()
+    entry = found_again(session_id, coordinator.read_ledger())
+    why = refused(entry, running)
+    if why:
+        return (404, f"{UNKNOWN}.") if why == UNKNOWN else (409, f"It is not resumed: {why}.")
+    ask_resume(session_id, words)
+    if not PASS.acquire(blocking=False):
+        return 202, "Queued: a pass of the supervisor runs now, and the session is resumed in it or a later one."
+    try:
+        held = coordinator.read_ledger()
+        done = resume_asked(held, running, lister or open_issues, cpu)
+        coordinator.write_ledger(held)
+    finally:
+        PASS.release()
+    if done:
+        producer.journal([{"at": producer.stamp(), "kind": "supervise", **one} for one in done])
+    mine = next((one for one in done if one.get("session") == session_id), None) or {"did": "queued", "why": "the pace holds it"}
+    if mine["did"] == "resumed":
+        return 200, "Resumed."
+    if mine["did"] == "queued":
+        return 202, f"Queued: {mine['why']}, so it is resumed on a later pass."
+    said = "" if mine.get("why") == ASKED_WHY else f": {mine['why']}"
+    return 409, f"It is not resumed: it was {mine['did']}{said}."
+
+
+def supervise(*given, **named):
+    # 1 pass, holding PASS so a resume on JP's word waits for it (issue 193).
+    with PASS:
+        return one_pass(*given, **named)
+
+
+def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, memory=None, puller=None, searcher=None, adopter=None, names=None, cpu=None):
     # 1 pass. Returns what it did, 1 entry per repository it acted on or passed over, and journals each.
     from artemis import sessions as session_module
     from studio_jobs import jobs
@@ -638,6 +767,10 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             looked[slug.lower()] = lister(slug)
         return looked[slug.lower()]
 
+    # The sessions JP asked to resume go first, and count toward this pass's pace with the groups given a session below (issue 193).
+    PACE["count"] = 0
+    done += resume_asked(held, running, look, cpu)
+
     # A session of Artemis whose program a restart ended resumes under its own id (T2), unless its last turn ended BLOCKED: then it is blocked on
     # what that line names, and follow-through resumes it once every one of those issues is closed (issues 107 and 181).
     live = running.live
@@ -666,7 +799,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
     waited = False
     # Each group in progress that no session holds gets exactly 1 session under its claim, before any new group starts (issue 163). Its group is
     # in progress already, so the 1 group per repository of C27 does not hold it back; the limit on sessions and a held start do.
-    titles, adopted, busy_cpu = None, 0, None
+    titles, adopted, busy_cpu = None, PACE["count"], None
     for repo in repos:
         slug = slugs[repo]
         issues = look(slug) if slug else None
@@ -691,7 +824,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
                 continue
             # They start at a pace the PC allows: at most adoptions_per_pass in 1 pass, and none while its processors are busy (issue 163).
             if adopted >= SPEC["adoptions_per_pass"]:
-                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{adopted} group in progress was given a session in this pass, the most 1 pass gives"})
+                done.append({"repo": slug, "did": "waiting", "issues": numbers, "why": f"{adopted} session was resumed or given a group in this pass, the most 1 pass gives"})
                 continue
             busy_cpu = (cpu or cpu_load)() if busy_cpu is None else busy_cpu
             if busy_cpu >= SPEC["cpu_load_max"]:
@@ -707,6 +840,7 @@ def supervise(repos=None, running=None, lister=None, ready=None, starter=None, m
             held = coordinator.read_ledger()
             if one["did"] in ("adopted", "resumed"):
                 busy, adopted = busy + 1, adopted + 1
+                PACE["count"] = adopted
             done.append(one)
 
     # Each handed-off issue starts as its own session before any Ready group, outside the 1-group limit (C130), the blockers of a blocked session
