@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 import urllib.parse
 import urllib.request
 
@@ -886,26 +887,44 @@ class ProducerCase(unittest.TestCase):
 
     def test_a_write_succeeds_while_another_thread_holds_the_file_open_to_read_it(self):
         # Issue 149: on Windows a reader's handle without delete sharing, as open() takes one, refuses the swap of the write; the write retries the
-        # swap until the reader lets go, within its bounded time, and leaves no part file behind.
+        # swap until the reader lets go, within its bounded time, and leaves no part file behind. Issue 224: the reader lets go on the test's
+        # signal, given at the first refused swap, and the next try waits until it has closed the file, so no late wake of a thread under load
+        # spends the write's deadline.
         path = os.path.join(self.root, "coordinator.json")
         producer.write_atomic(path, "old\n")
-        opened, wrote = threading.Event(), []
+        opened, release, closed, wrote, refused = threading.Event(), threading.Event(), threading.Event(), [], []
+        swap = os.replace
 
         def read():
-            with open(path, encoding="utf-8") as held:
-                opened.set()
-                time.sleep(0.3)
-                held.read()
+            try:
+                with open(path, encoding="utf-8") as held:
+                    opened.set()
+                    release.wait(30)
+                    held.read()
+            finally:
+                closed.set()
+
+        def replace(old, new):
+            if refused:
+                closed.wait(30)
+            try:
+                return swap(old, new)
+            except PermissionError:
+                refused.append(True)
+                release.set()
+                raise
 
         reader = threading.Thread(target=read)
         reader.start()
-        opened.wait(5)
+        self.assertTrue(opened.wait(30))
         try:
-            producer.write_atomic(path, "new\n")
+            with unittest.mock.patch.object(producer.os, "replace", replace):
+                producer.write_atomic(path, "new\n")
             wrote.append(True)
         finally:
+            release.set()
             reader.join()
-        self.assertEqual(wrote, [True])
+        self.assertEqual((refused, wrote), ([True], [True]))
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "new\n")
         self.assertEqual([name for name in os.listdir(self.root) if name.endswith(".part")], [])
