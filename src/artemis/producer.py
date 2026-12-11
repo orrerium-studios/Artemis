@@ -165,10 +165,20 @@ def held_to_standard(text, kind):
     return kept
 
 
+def gh_run(words):
+    # 1 reading gh command, as the user signed in to GitHub in Artemis when they are (issue 177), and as gh's own sign-in on this PC when they are
+    # not or when their sign-in cannot read it, so a sign-in that reaches less than gh's own never empties a view.
+    from artemis import github_account
+    env = github_account.env()
+    run = lambda given: subprocess.run(["gh", *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW, env=given)
+    done = run(env)
+    return run(None) if done.returncode and env is not None else done
+
+
 def gh_json(*words):
     # What 1 gh command prints as JSON, or an empty list when gh fails or prints none.
     try:
-        done = subprocess.run(["gh", *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
+        done = gh_run(words)
         return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []
@@ -249,6 +259,12 @@ def setup():
         raise RuntimeError(f"the Agent SDK did not install: {(done.stderr or done.stdout)[-300:]}")
     journal([{"at": stamp(), "kind": "setup", "package": package}])
     return f"Agent SDK {sdk().__version__} is installed."
+
+
+def setup_github(ask=input, say=print):
+    # `setup`'s second step: the user signs in to GitHub in their browser and picks the accounts and organizations Artemis shows (issue 177).
+    from artemis import github_account
+    return github_account.sign_in_here(ask=ask, say=say)
 
 
 # The file the run in progress writes each of the SDK's messages to, and the function that takes the answer's text as it is written; a run sets both.
@@ -809,7 +825,7 @@ def site(runner=None, port=None):
     async def asset(request):
         # The page's own 2 files, and no other file of the folder.
         name = request.path_params["name"]
-        if name not in ("app.css", "app.js"):
+        if name not in ("app.css", "app.js", "github.js"):
             return PlainTextResponse("Not found", 404)
         with open(os.path.join(UI, name), encoding="utf-8") as f:
             return PlainTextResponse(f.read(), media_type="text/css; charset=utf-8" if name.endswith(".css") else "text/javascript; charset=utf-8", headers=fresh)
@@ -823,6 +839,27 @@ def site(runner=None, port=None):
             return JSONResponse({**await run_in_threadpool(settings), "choices": {"models": CONFIG["models"], "efforts": CONFIG["efforts"]}}, headers=fresh)
         problem = await run_in_threadpool(set_settings, await form(request))
         return PlainTextResponse(problem, 400) if problem else PlainTextResponse("Saved. It holds from the next message.")
+
+    async def github(request):
+        # The user's sign-in to GitHub, from what the service holds; no view waits on GitHub (issue 177; docs/DECISIONS.md:51).
+        from artemis import github_account
+        return JSONResponse(await run_in_threadpool(github_account.state), headers=fresh)
+
+    async def github_start(request):
+        # Begins GitHub's device flow; the service waits for the approval itself, and the page shows the code and opens GitHub's page.
+        from artemis import github_account
+        return JSONResponse(await run_in_threadpool(github_account.start), headers=fresh)
+
+    async def github_owners(request):
+        # Keeps the accounts and organizations whose repositories the views show, given as 1 field of names separated by commas.
+        from artemis import github_account
+        problem = await run_in_threadpool(github_account.pick, ((await form(request)).get("owners") or "").split(","))
+        return PlainTextResponse(problem, 400) if problem else JSONResponse(await run_in_threadpool(github_account.state), headers=fresh)
+
+    async def github_signout(request):
+        from artemis import github_account
+        problem = await run_in_threadpool(github_account.sign_out)
+        return PlainTextResponse(problem, 500) if problem else JSONResponse(await run_in_threadpool(github_account.state), headers=fresh)
 
     async def events(request):
         async def stream():
@@ -874,7 +911,7 @@ def site(runner=None, port=None):
         return PlainTextResponse(f"Held as {key}.") if key else PlainTextResponse("That question is not waiting.", 404)
 
     return Starlette(routes=[
-        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]),
+        Route("/", home), Route("/ui/{name}", asset), Route("/state", state), Route("/question", question), Route("/sessions", sessions_view), Route("/sessions/message", session_message, methods=["POST"]), Route("/sessions/start", session_start, methods=["POST"]), Route("/sessions/stop", session_stop, methods=["POST"]), Route("/sessions/archive", session_archive, methods=["POST"]), Route("/sessions/rename", session_rename, methods=["POST"]), Route("/sessions/one", session_one), Route("/events", events), Route("/projects", projects_list), Route("/projects/one", project_one), Route("/projects/change", project_change, methods=["POST"]), Route("/activity", acts), Route("/settings", set_, methods=["GET", "POST"]), Route("/github", github), Route("/github/start", github_start, methods=["POST"]), Route("/github/owners", github_owners, methods=["POST"]), Route("/github/signout", github_signout, methods=["POST"]),
         Route("/new", new, methods=["POST"]), Route("/chat", message, methods=["POST"]), Route("/ask", message, methods=["POST"]), Route("/answer", answered, methods=["POST"]),
         Route("/paste", pasted, methods=["POST"]),
     ], middleware=[Middleware(OwnPageOnly, port=CONFIG["port"] if port is None else port)])
@@ -941,6 +978,12 @@ def service(runner=None, rounds=None, pause=None):
                     sessions.RUNNING.tidy()
                 except Exception as error:  # A failed tidy is journaled and the service goes on.
                     journal([{"at": stamp(), "kind": "session_tidy_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
+            try:
+                # The user's GitHub sign-in is checked here, in the service's own loop, at most once in its interval (issue 177).
+                from artemis import github_account
+                github_account.check()
+            except Exception as error:  # A failed check is journaled and the service goes on.
+                journal([{"at": stamp(), "kind": "github_check_failed", "error": f"{type(error).__name__}: {error}"[:500]}])
             done += 1
             time.sleep(CONFIG["poll_seconds"] if pause is None else pause)
     finally:
@@ -1145,6 +1188,7 @@ def main(args=None):
         report.show()
     elif job == "setup":
         print(setup())
+        print(setup_github())
     else:
         sys.exit("Usage: py -3.13 -m artemis service | ask <question> | ask-jp --session <id> [--title <session title>] [--choice <text>]... [--no-wait] <question> | wait-jp <id> [<id>...] | start <owner>/<name> <issue title> <issue body> | start <owner>/<name> #<number> [#<number> ...] | session list|show|message|stop|archive|rename ... | status | report | setup")
 

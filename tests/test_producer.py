@@ -58,6 +58,10 @@ class ProducerCase(unittest.TestCase):
         from artemis import screen
         self.addCleanup(setattr, screen, "settle", screen.settle)
         screen.settle = lambda question, choices, repos=None, run=None: screen.unsettled("JP's own choice, which no standard makes", ["ITIL 4"])
+        # No test reads or writes the user's real GitHub sign-in in Windows Credential Manager, or asks GitHub anything (issue 177).
+        from artemis import github_account
+        self.addCleanup(setattr, github_account, "VAULT", github_account.VAULT)
+        github_account.VAULT = github_account.NoVault()
 
     def ask_jp(self, *args):
         # A session's question put as StudioPolicy's guard puts it, then taken by the screen as the service takes it.
@@ -289,7 +293,7 @@ class ProducerCase(unittest.TestCase):
                     self.assertEqual(answer.status, 403, f"{method} {path} with {headers} was served: {answer.read()[:200]!r}")
                     answer.read()
                     tried += 1
-        self.assertEqual(tried, 7 * 23)
+        self.assertEqual(tried, 7 * 27)
         self.assertEqual(runner.prompts, [], "a refused request reached a handler")
         self.assertEqual(producer.WORKING, {}, "a refused /chat started a turn")
         # The page's own requests still pass: the window's, which carry its origin, and the command line's, which carry none.
@@ -941,6 +945,7 @@ class ActionsListCase(unittest.TestCase):
         r'"pip",\s*"install"', r"archive_session", r"\.interrupt\(", r"\.query\(", r"run_coroutine_threadsafe\(", r"\.send\(", r"\.stop\(",
         r"\.archive\(", r"\.resume\(", r"\.rename\(", r"os\.replace\(", r'\bopen\([^)]*,\s*"(?:w|wb|a)"', r"(?<!def )\bwrite_atomic\(",
         r"(?<!def )\bask_for_session\(", r"SetThreadExecutionState", r"PermissionResultAllow\(", r'"permissionDecision"',
+        r'SEND\("POST"', r"\bVAULT\.(?:write|delete)\(", r"\bCred(?:Write|Delete)W\(",
     )
 
     @staticmethod

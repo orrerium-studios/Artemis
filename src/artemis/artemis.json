@@ -232,5 +232,16 @@
   "branch_candidates": 4,
   "check_seconds": 65,
   "look_seconds": 0.5
+ },
+ "github": {
+  "note": "Issue 177: the user's own sign-in to GitHub through GitHub's device flow (RFC 8628). client_id: the public client ID of Artemis's OAuth app, with Device Flow enabled; until it is set, sign-in says so and nothing fails. credential: the name of the token's entry in Windows Credential Manager. check_seconds: how often the service asks GitHub whether the token still holds. timeout_seconds: the longest 1 request to GitHub may take.",
+  "client_id": "",
+  "scopes": "repo read:org",
+  "device_code_url": "https://github.com/login/device/code",
+  "token_url": "https://github.com/login/oauth/access_token",
+  "api": "https://api.github.com",
+  "credential": "Artemis/github.com",
+  "check_seconds": 300,
+  "timeout_seconds": 20
  }
 }
