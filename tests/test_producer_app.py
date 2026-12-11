@@ -245,10 +245,17 @@ class AppCase(unittest.TestCase):
         first = self.launch("--hidden")
         present(self.page(), "#opening h1")
         time.sleep(1)
-        self.assertEqual(self.state(first.pid)[:2], (True, False))
-        self.launch().wait(20)
-        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]))
-        self.assertIsNone(first.poll())
+        # Each check names the step and the first window's state (exists, shows, answers) when it fails, so a failure keeps its evidence (issue 144).
+        seen = self.state(first.pid)
+        self.assertEqual(seen[:2], (True, False), f"started hidden, the window exists and does not show; it was {seen}")
+        second = self.launch()
+        try:
+            code = second.wait(20)
+        except subprocess.TimeoutExpired:
+            code = "still running after 20 seconds"
+        self.assertEqual(code, 0, f"the second start hands over to the first and ends with 0; the first window was {self.state(first.pid)}, the first program's exit {first.poll()}")
+        self.assertTrue(wait_for(lambda: self.state(first.pid)[1]), f"the second start shows the first window; it was {self.state(first.pid)}")
+        self.assertIsNone(first.poll(), f"the first program ended with {first.poll()}")
 
     def test_a_new_question_is_fetched_within_1_second_from_the_event_stream(self):
         # Issue 69: a session's question reaches JP in the same second. The fallback poll is set to 10 minutes, so only the event stream can make the app fetch the question that fast; the app's fetch is what raises the notification.

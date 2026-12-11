@@ -87,6 +87,40 @@ def store():
     return producer_store.Store(file("artemis.db"))
 
 
+# The store kept open for each data file while an event stream reads it, with the count of streams that hold it (issue 216).
+KEPT, KEPT_LOCK = {}, threading.Lock()
+
+
+def hold_kept():
+    # Holds the kept store of the data folder for 1 event stream, opening it for the first, and returns its path for release_kept.
+    path = file("artemis.db")
+    with KEPT_LOCK:
+        held = KEPT.get(path) or [producer_store.Kept(path), 0]
+        held[1] += 1
+        KEPT[path] = held
+    return path
+
+
+def release_kept(path):
+    # Lets go of 1 stream's hold on the kept store, and closes it when no stream holds it, so its folder can be deleted. It is closed before it
+    # leaves KEPT, so a store no longer listed is closed; a read that took it just before reads the file per call.
+    with KEPT_LOCK:
+        held = KEPT.get(path)
+        if not held:
+            return
+        held[1] -= 1
+        if held[1] > 0:
+            return
+        held[0].close()
+        del KEPT[path]
+
+
+def reader():
+    # The store the event stream and the window app's fetch of the next question read: the kept store while a stream holds it, else the store opened per call (issue 216).
+    held = KEPT.get(file("artemis.db"))
+    return held[0] if held else store()
+
+
 def load(key, default):
     return store().get(key, default)
 
@@ -536,11 +570,11 @@ def view(project=""):
     }
 
 
-def talk_now(project=""):
+def talk_now(project="", db=None):
     # The conversation's turns and a copy of the question in flight, read together under CHAT_LOCK, which keeps a turn and ends its question in 1 step:
-    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145).
+    # a reader sees the question still in flight or its answer kept, never both, so the page never shows the answer twice (issue 145). db is the store to read, the one opened per call when not given.
     with CHAT_LOCK:
-        return load(chat_key(project), {}).get("turns", []), dict(WORKING)
+        return (db or store()).get(chat_key(project), {}).get("turns", []), dict(WORKING)
 
 
 def sweep_questions(moment=None):
@@ -565,8 +599,10 @@ def session_marks():
 
 def pulse():
     # The few values the page watches for change, sent on the event stream: the question in flight, how far its answer is written, and the counts that tell the page to read its state again.
-    turns, working = talk_now()
-    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(store().questions("open")), "sessions": session_marks()}
+    # It reads the store kept open while a stream holds it, as every quarter second's open of the file risked a stall of seconds (issue 216).
+    db = reader()
+    turns, working = talk_now(db=db)
+    return {"working": working.get("question"), "written": len(working.get("text") or ""), "partial": working.get("text") or "", "partial_html": to_html(working.get("text") or ""), "turns": len(turns), "questions": len(db.questions("open")), "sessions": session_marks()}
 
 
 def retrieved(question):
@@ -724,7 +760,8 @@ def wait_jp(one, poll=2.0):
 
 def next_asked():
     # The question the broker hands JP next, as the window app reads it to tell him a new one arrived: its id, its words and where it came from, or None (issue 55).
-    asked = producer_store.next_question(store())
+    # Read from the store the app's event stream keeps open, so the fetch the stream's beat starts opens no file (issue 216).
+    asked = producer_store.next_question(reader())
     return {"id": asked["id"], "question": asked["question"], "why": asked["why"]} if asked else None
 
 
@@ -846,20 +883,19 @@ def site(runner=None, port=None):
 
     async def session_start(request):
         # Starts a session from the command line's `start`, in this program, so it runs in the window (issue 69): existing issues by number, or a new issue by its title and body.
-        from artemis import coordinator
+        # It waits in the supervisor's queue with the resumes, under the same pace: 200 with the session's ledger entry when it started, 202 when it is queued (issue 217).
+        from artemis import supervisor
         given = await form(request)
         slug = (given.get("slug") or "").strip()
         numbers = re.findall(r"#(\d+)", given.get("issues") or "")
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug) or not (numbers or (given.get("title") or "").strip()):
             return PlainTextResponse("A start names the repository as <owner>/<name> and its issue numbers, or a new issue's title and body.", 400)
         try:
-            if numbers:
-                entry = await run_in_threadpool(coordinator.start_existing, slug, [int(one) for one in numbers])
-            else:
-                entry = await run_in_threadpool(coordinator.open_and_start, slug, given["title"].strip(), (given.get("body") or "").strip())
-        except (RuntimeError, ValueError) as error:
-            return PlainTextResponse(str(error), 409)
-        return JSONResponse(entry, headers=fresh)
+            code, answer = await run_in_threadpool(lambda: supervisor.start_now(slug, [int(one) for one in numbers], (given.get("title") or "").strip() or None, (given.get("body") or "").strip()))
+        except Exception as error:
+            journal([{"at": stamp(), "kind": "session_start_failed", "repo": slug, "error": f"{type(error).__name__}: {error}"[:500]}])
+            return PlainTextResponse(f"It did not start: {type(error).__name__}: {error}", 409)
+        return JSONResponse(answer, headers=fresh) if code == 200 else PlainTextResponse(answer, code)
 
     async def session_stop(request):
         # Stops 1 session at JP's word and keeps it stopped: follow-through does not resume it (issue 3).
@@ -935,16 +971,21 @@ def site(runner=None, port=None):
     async def events(request):
         async def stream():
             last, quiet = None, 0
-            while not await request.is_disconnected():
-                now_ = json.dumps(await run_in_threadpool(pulse))
-                if now_ != last:
-                    last, quiet = now_, 0
-                    yield f"data: {now_}\n\n"
-                else:
-                    quiet += 1
-                    if quiet % 60 == 0:
-                        yield ": still here\n\n"
-                await asyncio.sleep(0.25)
+            # The stream holds the store kept open while it runs, and lets go of it however it ends (issue 216).
+            kept = await run_in_threadpool(hold_kept)
+            try:
+                while not await request.is_disconnected():
+                    now_ = json.dumps(await run_in_threadpool(pulse))
+                    if now_ != last:
+                        last, quiet = now_, 0
+                        yield f"data: {now_}\n\n"
+                    else:
+                        quiet += 1
+                        if quiet % 60 == 0:
+                            yield ": still here\n\n"
+                    await asyncio.sleep(0.25)
+            finally:
+                release_kept(kept)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={**fresh, "X-Accel-Buffering": "no"})
 
     async def new(request):
@@ -1170,14 +1211,21 @@ def session_command(words):
 
 
 def started_by_service(fields):
-    # Has the running service start the session, so it runs in the window through the Agent SDK (StudioPolicy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, or None when no service answers, and the command then opens a terminal tab as before. A refusal ends the command with the service's reason.
+    # Has the running service start the session, so it runs in the window through the Agent SDK (StudioPolicy docs/DECISIONS.md:220; issue 69). Returns the ledger entry, the service's answer as text when the start is queued for a later pass (issue 217), or None when no service answers, and the command then starts it here as before. A refusal ends the command with the service's reason.
     answered = through_service("/sessions/start", fields)
     if answered is None:
         return None
     code, text = answered
+    if code == 202:
+        return text
     if code != 200:
         sys.exit(text)
     return json.loads(text)
+
+
+def started_text(entry):
+    # What `start` prints: where the session started, or the service's answer that the start is queued.
+    return entry if isinstance(entry, str) else f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}."
 
 
 def standard_streams():
@@ -1203,7 +1251,7 @@ def main(args=None):
                 entry = coordinator.start_existing(args[1], [int(one[1:]) for one in args[2:]])
             except (RuntimeError, ValueError) as error:
                 sys.exit(str(error))
-        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
+        print(started_text(entry))
     elif job == "start" and len(args) > 3:
         from artemis import coordinator
         entry = started_by_service({"slug": args[1], "title": args[2], "body": " ".join(args[3:])})
@@ -1212,7 +1260,7 @@ def main(args=None):
                 entry = coordinator.open_and_start(args[1], args[2], " ".join(args[3:]))
             except (RuntimeError, ValueError) as error:
                 sys.exit(str(error))
-        print(f"Started: {entry['title']}, session {entry['session_id']}, in {entry['folder']} on {entry['branch']}.")
+        print(started_text(entry))
     elif job == "session":
         print(session_command(args[1:]))
     elif job == "ask-jp":

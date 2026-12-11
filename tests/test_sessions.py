@@ -278,13 +278,18 @@ class SessionsCase(Base):
         done = [(entry["kind"], entry.get("text", entry.get("held"))) for entry in producer.journal_tail(10) if entry["kind"] in ("session message", "session stopped")]
         self.assertEqual(done, [("session message", "Go on."), ("session stopped", True)])
         # The command line's start reaches the coordinator in this program, which opens the session through the window's runner.
-        from artemis import coordinator
+        # It goes through the supervisor's queue with the resumes (issue 217), which here has room: an idle PC and no session started in this pass.
+        from artemis import coordinator, supervisor
         begun = []
-        self.addCleanup(setattr, coordinator, "start_existing", coordinator.start_existing)
+        for name in ("start_existing", "existing_issues"):
+            self.addCleanup(setattr, coordinator, name, getattr(coordinator, name))
+        self.addCleanup(setattr, supervisor, "cpu_load", supervisor.cpu_load)
+        supervisor.cpu_load, supervisor.PACE["count"] = (lambda: 10), 0
+        coordinator.existing_issues = lambda slug, numbers: [(number, "t", ["do"]) for number in numbers]
         coordinator.start_existing = lambda slug, numbers: begun.append((slug, numbers)) or {"title": "t", "session_id": "s", "folder": "f", "branch": "b"}
         self.assertEqual(json.loads(post("/sessions/start", slug="o/r", issues="#7 #8").read().decode("utf-8"))["session_id"], "s")
         self.assertEqual(begun, [("o/r", [7, 8])])
-        coordinator.start_existing = lambda slug, numbers: (_ for _ in ()).throw(RuntimeError("Not started: busy."))
+        coordinator.existing_issues = lambda slug, numbers: (_ for _ in ()).throw(RuntimeError("Not started: busy."))
         with self.assertRaises(urllib.error.HTTPError) as refused:
             post("/sessions/start", slug="o/r", issues="#7")
         self.assertEqual((refused.exception.code, refused.exception.read().decode("utf-8")), (409, "Not started: busy."))
