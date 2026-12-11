@@ -98,6 +98,16 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, screen, "settle", screen.settle)
         screen.settle = lambda question, choices, repos=None, run=None: self.decides.get(question) or screen.unsettled("no ruling or standard decides it here", ["ITIL 4"])
         self.decides = {}
+        # The session program's records of its processes: a folder of the case's own, empty unless a case writes a record (issue 172).
+        self.records = os.path.join(self.root, "records")
+        os.makedirs(self.records)
+        self.addCleanup(setattr, sessions, "RECORDS", sessions.RECORDS)
+        sessions.RECORDS = self.records
+
+    def record(self, session_id, pid, status="busy", created=None):
+        # Writes the session program's record of 1 process, as it writes 1 per process it runs.
+        with open(os.path.join(self.records, f"{pid}.json"), "w", encoding="utf-8") as f:
+            json.dump({"pid": pid, "sessionId": session_id, "status": status, **({"procStart": created} if created else {})}, f)
 
     def start(self, requests, prompt="Work on issue 7."):
         def factory(session):
@@ -331,6 +341,92 @@ class ResumeCase(Base):
         asyncio.run(session.seen(ResultMessage("Done.")))
         self.assertNotIn("blocked", producer.store().journal_last("id-4", ("session turn",)))
         self.assertIsNone(producer.store().journal_last("id-5", ("session turn",)))
+
+
+class AssistantMessage:
+    def __init__(self, content=()):
+        self.content = list(content)
+
+
+class Failing(Client):
+    # Stands in for a client whose program sends a message it cannot read, as the SDK's did for session 5787df25 on 2026-12-10 (issue 172).
+    closed = False
+
+    async def receive_messages(self):
+        await self.turns.get()
+        raise RuntimeError("Failed to decode JSON: JSON message exceeded maximum buffer size of 1048576 bytes")
+        yield
+
+    async def disconnect(self):
+        self.closed = True
+
+
+class ProcessCase(Base):
+    # Issue 172: 1 session ran in 2 processes at once, and the window called it idle while its process was busy.
+    def test_known_bad_a_resume_while_the_first_process_still_runs_opens_no_second_one(self):
+        # Known bad: session 5787df25 failed at 21:33:45 while process 47360 ran on, and its resume at 21:35:16 started process 48920 beside it.
+        running, one = self.start([])
+        self.settled(running, one)
+        entry = {"session_id": one, "folder": self.root, "title": "Artemis: #7 A session", "repo": "orrerium-studios/Artemis", "issues": [7]}
+        self.assertEqual(running.held(one), "Artemis still runs it")
+        self.assertIsNone(running.resume(entry, "its session failed"))
+        self.assertEqual(len(self.clients), 1)
+        # A process the session program records, which Artemis lost or JP started, holds the session too.
+        lost = dict(entry, session_id="id-9")
+        self.record("id-9", os.getpid())
+        self.assertEqual(running.held("id-9"), f"process {os.getpid()} still runs it")
+        self.assertIsNone(running.resume(lost, "its session failed"))
+        self.assertEqual(len(self.clients), 1)
+        refused = [item["session"] for item in producer.journal_tail(20) if item["kind"] == "session not opened"]
+        self.assertEqual(refused, [one, "id-9"])
+        # A record whose process id Windows gave to a process created at another time names an ended process: the session resumes.
+        self.record("id-9", os.getpid(), created="1")
+        self.assertIsNone(running.held("id-9"))
+        self.assertEqual(running.resume(lost, "its session failed"), "id-9")
+        self.assertEqual(len(self.clients), 2)
+
+    def test_known_bad_a_session_that_fails_closes_its_program(self):
+        made = []
+
+        def factory(session):
+            made.append(Failing(session, []))
+            return made[-1]
+
+        running = sessions.Sessions(client_factory=factory)
+        self.addCleanup(running.close)
+        one = running.open(self.root, "Artemis: #7 A session", prompt="Work on issue 7.")
+        running.tasks[one].result(5)
+        self.assertEqual(running.live[one].state, "failed")
+        self.assertTrue(made[0].closed)
+        self.assertIsNone(running.held(one))
+
+    def test_a_session_whose_process_is_busy_is_shown_working(self):
+        running, one = self.start([])
+        self.settled(running, one)
+        self.addCleanup(setattr, sessions, "RUNNING", sessions.RUNNING)
+        sessions.RUNNING = running
+        server = producer.serve(lambda prompt, resume=None: {"text": "", "cost_usd": 0, "usage": {}, "turns": 0, "session": None}, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        self.record(one, os.getpid(), "busy")
+        shown = json.loads(urllib.request.urlopen(base + "/sessions", timeout=10).read().decode("utf-8"))
+        self.assertEqual([(each["state"], each["processes"]) for each in shown], [("working", [{"pid": os.getpid(), "status": "busy"}])])
+        self.assertEqual(running.one(one)["state"], "working")
+        self.record(one, os.getpid(), "idle")
+        shown = json.loads(urllib.request.urlopen(base + "/sessions", timeout=10).read().decode("utf-8"))
+        self.assertEqual([each["state"] for each in shown], ["idle"])
+
+    def test_a_turn_the_program_takes_after_its_turn_ended_shows_it_working(self):
+        # The program starts a turn of its own when a task it ran in the background ends; no message of Artemis started it.
+        running = sessions.Sessions(client_factory=lambda session: None)
+        self.addCleanup(running.close)
+        session = sessions.Session(running, "Beam: #4 Work", self.root, "id-4")
+        asyncio.run(session.seen(ResultMessage("The suite is running.")))
+        self.assertEqual(session.state, "idle")
+        asyncio.run(session.seen(AssistantMessage()))
+        self.assertEqual(session.state, "working")
 
 
 class ResumeFolderCase(Base):

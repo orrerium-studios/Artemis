@@ -264,6 +264,10 @@ def nudge(entry, running, text):
 
 def resumed(entry, running, why, **more):
     # Resumes 1 session and reports what came of it: resumed, archived as its issues are closed, or blocked as its folder could not be made again (issue 156).
+    # A session a live process still runs is passed over and not resumed, so it never runs in 2 processes at once (issue 172).
+    still = running.held(entry["session_id"])
+    if still:
+        return {"repo": entry["repo"], "session": entry["session_id"], "did": "passed over", "why": f"it is not resumed: {still}"}
     running.resume(entry, why)
     did = entry.get("state") if entry.get("state") in ("archived", "blocked") else "resumed"
     return {"repo": entry["repo"], "session": entry["session_id"], "did": did, "why": entry.get("blocked") if did == "blocked" else why, **more}
@@ -309,11 +313,16 @@ def follow(held, running, lister, puller):
             continue
         state = getattr(session, "state", None)
         if state in ("failed", "stopped"):
-            entry["attempts"] = int(entry.get("attempts") or 0) + 1
-            if entry["attempts"] > SPEC["attempts"]:
+            # A pass that finds a live process still running the session spends no attempt on it (issue 172).
+            attempts = int(entry.get("attempts") or 0) + 1
+            if attempts > SPEC["attempts"]:
+                entry["attempts"] = attempts
                 done.append(block(entry, running, f"its session {state} {SPEC['attempts']} times"))
-            else:
-                done.append(resumed(entry, running, f"its session {state}", attempt=entry["attempts"]))
+                continue
+            one = resumed(entry, running, f"its session {state}", attempt=attempts)
+            if one["did"] != "passed over":
+                entry["attempts"] = attempts
+            done.append(one)
             continue
         if state != "idle":
             continue
