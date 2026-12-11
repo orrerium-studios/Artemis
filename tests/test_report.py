@@ -3,6 +3,7 @@ import datetime
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -184,6 +185,16 @@ class RecordsCase(Case):
         self.assertNotIn("**Drift:** Ready", self.section(self.build(), "ProtoZoa"))
         self.ledger(limit={"value": 1})
         self.assertIn("**Drift:** Ready group #5", self.section(self.build(), "ProtoZoa"))
+
+    def test_a_ready_group_that_cannot_be_read_is_named_and_the_other_projects_are_reported(self):
+        # Issue 226: a run of open_steps.py next that timed out ended the whole build.
+        def ready(repo, repo_slug):
+            if repo_slug == slug("Beam"):
+                raise subprocess.TimeoutExpired(["py", "open_steps.py", "next"], 120)
+            return [(5, "First screen")] if repo_slug == slug("ProtoZoa") else []
+        text = report.build(moment=MORNING, repos=REPOS, reader=self.reader, ready=ready)
+        self.assertIn("- **Next:** it could not be read: TimeoutExpired: Command '['py', 'open_steps.py', 'next']' timed out after 120 seconds (open_steps.py next).", self.section(text, "Beam"))
+        self.assertIn('- **Next:** #5 "First screen" (open_steps.py next).', self.section(text, "ProtoZoa"))
 
     def test_a_start_that_failed_overnight_and_a_blocker_on_another_issue_are_named(self):
         producer.journal([{"at": producer.stamp(MORNING - datetime.timedelta(hours=6)), "kind": "supervise", "repo": slug("Beam"), "did": "start failed", "issues": [40], "error": "RuntimeError: claim refused"}])

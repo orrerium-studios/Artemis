@@ -122,8 +122,15 @@ class Case(unittest.TestCase):
         return entry
 
     def supervise(self):
-        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), lambda repo, slug: self.ready.get(slug, []), self.start, lambda: self.load, self.pull,
+        return supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), self.next_of, self.start, lambda: self.load, self.pull,
                                     lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
+
+    def next_of(self, repo, slug):
+        # The Ready group open_steps.py next names for the repository, from self.ready; an exception kept there is raised, as a run that times out or fails raises (issue 226).
+        found = self.ready.get(slug, [])
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     def pull(self, slug, branch, issues=()):
         # The pull request of the branch, or else 1 that closes an issue of the group, kept in self.pulls under "closes #<number>" (issue 121).
@@ -136,7 +143,8 @@ class StartCase(Case):
         self.ready["orrerium-studios/StudioPolicy"] = [(311, "Fix the guard")]
         self.supervise()
         self.assertEqual(self.started, [("orrerium-studios/StudioPolicy", [311])])
-        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["supervise"])
+        # Each repository's run of open_steps.py next is journaled with its time (issue 226), then the pass's entry.
+        self.assertEqual([one["kind"] for one in producer.journal_tail(5)], ["next", "next", "next", "supervise"])
 
     def test_beam_goes_first_and_the_limit_rises_by_1_while_ready_work_waits(self):
         for slug in self.issues:
@@ -999,6 +1007,67 @@ class ResetCase(unittest.TestCase):
         self.assertIsNone(sessions.reset_time("The tests failed."))
         self.assertTrue(sessions.USAGE_LIMIT.search("You've hit your usage limit"))
         self.assertFalse(sessions.USAGE_LIMIT.search("2 tests failed"))
+
+
+class NextCase(Case):
+    # Issue 226: 1 repository's run of open_steps.py next that timed out failed the whole pass, so no later repository got its Ready group and no poll was recorded.
+    def setUp(self):
+        super().setUp()
+        coordinator.write_ledger({"limit": {"value": 3}})
+        self.patch(producer, "POLL", os.path.join(self.root, "Artemis", "poll.json"))
+        self.late = supervisor.subprocess.TimeoutExpired(["py", "open_steps.py", "next"], 120)
+
+    def asked(self):
+        return [one["question"] for one in producer.store().questions("open")]
+
+    def test_known_bad_a_timeout_in_the_middle_of_the_list_leaves_the_later_repositories_coordinated_and_the_poll_recorded(self):
+        # Known bad: on 2026-12-11 at 04:28 and 04:33 Beam's run timed out and the journal recorded only coordinate_failed.
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        self.ready["orrerium-studios/StudioPolicy"] = self.late
+        self.ready["orrerium-studios/ProtoZoa"] = [(3, "Work")]
+        self.patch(supervisor, "supervise", lambda: supervisor.one_pass(REPOS, self.running, lambda slug: self.issues.get(slug), self.next_of, self.start, lambda: self.load, self.pull,
+                                                                        lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu))
+        producer.look_over(None)
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1]), ("orrerium-studios/ProtoZoa", [3])])
+        self.assertTrue(os.path.exists(producer.POLL))
+        self.assertEqual(producer.journal_of("coordinate_failed", 5), [])
+        times = [one for one in producer.journal_tail(20) if one["kind"] == "next"]
+        self.assertEqual([(one["repo"], one["outcome"]) for one in times], [("orrerium-studios/Beam", "named"), ("orrerium-studios/StudioPolicy", "timed out"), ("orrerium-studios/ProtoZoa", "named")])
+        self.assertTrue(all(isinstance(one["seconds"], float) for one in times))
+        passed = [one for one in producer.journal_tail(20) if one["kind"] == "supervise" and one["repo"] == "orrerium-studios/StudioPolicy"]
+        self.assertEqual(passed[0]["did"], "passed over")
+        self.assertTrue(passed[0]["why"].startswith("open_steps.py next timed out after "), passed[0]["why"])
+
+    def test_a_timed_out_repository_is_tried_again_each_pass_and_the_third_timeout_in_a_row_is_1_question(self):
+        self.ready["orrerium-studios/Beam"] = self.late
+        for count in (1, 2):
+            self.supervise()
+            self.assertEqual(len(coordinator.read_ledger()["next_timeouts"]["orrerium-studios/beam"]), count)
+            self.assertEqual(self.asked(), [])
+        self.supervise()
+        asked = self.asked()
+        self.assertEqual(len(asked), 1)
+        self.assertIn("orrerium-studios/Beam timed out 3 passes in a row", asked[0])
+        self.assertEqual(asked[0].count(" s, at ") + asked[0].count(" s)"), 3, asked[0])
+        # A fourth timeout asks nothing more; a run that names the group ends the streak and the group starts.
+        self.supervise()
+        self.assertEqual(len(self.asked()), 1)
+        self.ready["orrerium-studios/Beam"] = [(1, "Work")]
+        self.supervise()
+        self.assertEqual(self.started, [("orrerium-studios/Beam", [1])])
+        self.assertNotIn("orrerium-studios/beam", coordinator.read_ledger()["next_timeouts"])
+
+    def test_a_run_that_fails_is_recorded_for_its_repository_and_the_others_go_on(self):
+        self.patch(coordinator, "run_text", lambda args, cwd=None, data=None: (1, "gh: HTTP 502") if "orrerium-studios/Beam" in args else (0, "next: #4 (defects)\n  #4 Fix it"))
+        self.patch(coordinator, "cleaned", lambda slug, lines: None)
+        done = supervisor.supervise(REPOS, self.running, lambda slug: self.issues.get(slug), supervisor.next_ready, self.start, lambda: self.load, self.pull,
+                                    lambda owner: self.search, self.adopt, lambda: self.names, lambda: self.cpu)
+        self.assertEqual(self.started, [("orrerium-studios/StudioPolicy", [4]), ("orrerium-studios/ProtoZoa", [4])])
+        beam = next(one for one in done if one["repo"] == "orrerium-studios/Beam")
+        self.assertEqual(beam["did"], "passed over")
+        self.assertIn("open_steps.py next failed after ", beam["why"])
+        self.assertIn("exited 1: gh: HTTP 502", beam["why"])
+        self.assertEqual(self.asked(), [])
 
 
 class JournalCase(Case):

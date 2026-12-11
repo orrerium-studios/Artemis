@@ -82,7 +82,7 @@ jobs:
           zizmor --offline .github
       - name: Structure
         run: python scripts/verify_structure.py
-      # Artemis's tests need Python 3.13 with studio-jobs, which it reads the studio's settings and the routine's helpers from, Playwright for the page and the window, and the built window app.
+      # Artemis's tests need Python 3.13 with studio-jobs, which it reads the studio's settings and the routine's helpers from, Playwright for the page and the window, setuptools for the install test's build of the wheel with no package index (issue 199), and the built window app.
       # The runner keeps its packages between runs, and pip keeps an installed studio-jobs whose version matches the pinned commit's even when
       # its code differs (issue 186: 2 commits both 1.28.0), so studio-jobs is installed again from the pinned commit on every run.
       - name: Install studio-jobs, artemis and the test tools
@@ -93,7 +93,7 @@ jobs:
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
           STUDIO_JOBS="studio-jobs @ git+https://github.com/orrerium-studios/StudioOperations@bc166714d7e1107cb7e186882b0676733f48430e"
-          python -m pip install --disable-pip-version-check "$STUDIO_JOBS" playwright==1.65.2 axe-playwright-python==0.1.9
+          python -m pip install --disable-pip-version-check "$STUDIO_JOBS" playwright==1.65.2 axe-playwright-python==0.1.9 setuptools==84.0.0
           python -m pip install --disable-pip-version-check --force-reinstall --no-deps "$STUDIO_JOBS"
           python -m pip install --disable-pip-version-check --no-deps .
           python -m pip install --disable-pip-version-check --quiet -c install/meaning-constraints.txt fastembed==0.9.1
