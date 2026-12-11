@@ -311,7 +311,7 @@ def build(moment=None, repos=None, reader=None, ready=None):
     for repo in repos:
         slug = jobs.github_slug(repo)
         found = reader(slug, start) if slug else {}
-        out += project(os.path.basename(os.path.normpath(repo)), slug, found, ready(repo, slug) if slug else [], held, entries, per, room, start) + [""]
+        out += project(producer.project_of(repo), slug, found, ready(repo, slug) if slug else [], held, entries, per, room, start) + [""]
     producer.journal([{"at": producer.stamp(), "kind": "report", "since": producer.stamp(start), "projects": len(repos)}])
     return "\n".join(out).rstrip("\n") + "\n"
 

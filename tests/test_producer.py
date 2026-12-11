@@ -940,6 +940,61 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual(json.loads(urllib.request.urlopen(base + "/settings", timeout=10).read())["effort"], "")
         self.assertEqual(len(json.loads(urllib.request.urlopen(base + "/activity", timeout=10).read())["days"]), 7)
 
+    def test_an_open_event_stream_reads_through_1_kept_connection_and_lets_go_of_it_when_it_ends(self):
+        # Issue 216: opening the store's file stalled for seconds at times on this PC, so the stream's quarter-second reads and the window
+        # app's fetch of the question it announces open no file while the stream runs, and still see each question as it is written.
+        base, _ = self.served(Runner())
+        stream = urllib.request.urlopen(base + "/events", timeout=10)
+        self.addCleanup(stream.close)
+        self.assertEqual(json.loads(stream.readline().decode("utf-8")[len("data: "):])["questions"], 0)
+        kept = producer.reader()
+        self.assertIsInstance(kept, producer_store.Kept)
+        opened, connect = [], producer_store.sqlite3.connect
+
+        def counted(*args, **kwargs):
+            opened.append(threading.current_thread().name)
+            return connect(*args, **kwargs)
+
+        producer_store.sqlite3.connect = counted
+        self.addCleanup(setattr, producer_store.sqlite3, "connect", connect)
+        time.sleep(1)
+        self.assertEqual(opened, [], "the stream opened the store's file for its reads")
+        producer_store.sqlite3.connect = connect
+        one = producer_store.ask_for_session(producer_store.Store(producer.file("artemis.db")), "s-1", "Artemis: #7 A session", "May I push?", ["Allow", "Deny"], producer.stamp())
+        beats = []
+        for _ in range(40):
+            line = stream.readline().decode("utf-8")
+            if line.startswith("data: "):
+                beats.append(json.loads(line[len("data: "):])["questions"])
+                if beats[-1] == 1:
+                    break
+        self.assertEqual(beats[-1], 1, beats)
+        producer_store.sqlite3.connect = counted
+        self.assertEqual(producer.next_asked()["id"], one)
+        self.assertEqual(json.loads(urllib.request.urlopen(base + "/question", timeout=10).read())["id"], one)
+        self.assertEqual(opened, [], "the fetch of the next question opened the store's file")
+        producer_store.sqlite3.connect = connect
+        stream.close()
+        for _ in range(100):
+            if not producer.KEPT:
+                break
+            time.sleep(0.05)
+        self.assertEqual(producer.KEPT, {})
+        self.assertNotIsInstance(producer.reader(), producer_store.Kept)
+        # The kept connection is closed, so it holds the file no more. Deleting the file proves nothing here: on Windows another program may
+        # open a file for a moment just after it is closed, and the delete then fails with WinError 32 (issue 216, 2 of 10 full runs).
+        self.assertEqual((kept.closed, kept.db), (True, None))
+
+    def test_the_kept_store_sees_each_write_and_reads_per_call_once_closed(self):
+        path = producer.file("artemis.db")
+        kept = producer_store.Kept(path)
+        self.assertEqual(kept.questions("open"), [])
+        one = producer_store.ask_for_session(producer_store.Store(path), "s-1", "Artemis: #7 A session", "May I push?", ["Allow", "Deny"], producer.stamp())
+        self.assertEqual([question["id"] for question in kept.questions("open")], [one])
+        kept.close()
+        self.assertEqual(producer_store.next_question(kept)["id"], one)
+        self.assertIsNone(kept.db)
+
 class DataFolderCase(unittest.TestCase):
     # Artemis's data moves from the folder of StudioOperations to its own once (JP, 2026-12-04, docs/DECISIONS.md).
     def test_the_old_folder_moves_to_the_new_place_when_only_it_exists(self):
