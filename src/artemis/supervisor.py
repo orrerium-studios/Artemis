@@ -680,7 +680,7 @@ def adopt(repo, slug, marked, group, held, running, starter=None):
 # adoptions keep (issue 163). Issue 217: a start on JP's word, from `artemis start`, waits in the same queue under the same pace, so neither
 # goes ahead of the other because of how it was asked for. Each pass, and each request between passes, runs them defects (`bug`) first, then in
 # the order asked, while fewer than adoptions_per_pass sessions were resumed, started or given a group since the pass began and the processors
-# are under cpu_load_max; a request that has waited queue_max_passes passes runs whatever the load and the pace (aging, so no request waits
+# are under cpu_load_max; a request that has waited queue_max_passes passes goes ahead of the pace but never of the load (issue 245; aging, so no request waits
 # forever). The store keeps the key it had before starts joined it, so the requests queued before stay queued.
 ASKED = "resume_asked"
 QUEUE = threading.Lock()
@@ -692,9 +692,10 @@ PACE = {"count": 0}
 ASKED_WHY, UNKNOWN = "JP asked for it", "Artemis started no session by that id"
 
 
-def pace(cpu=None, measured=None):
-    # Why a request waits now, or None, with the processors' load measured for it, which 1 drain of the queue measures once.
-    if PACE["count"] >= SPEC["adoptions_per_pass"]:
+def pace(cpu=None, measured=None, overdue=False):
+    # Why a request waits now, or None, with the processors' load measured for it, which 1 drain of the queue measures once. A request
+    # that has waited queue_max_passes passes goes ahead of the pace, never of the load: the PC's load always holds a start (issue 245).
+    if not overdue and PACE["count"] >= SPEC["adoptions_per_pass"]:
         return f"{PACE['count']} session was resumed, started or given a group since this pass began, the most 1 pass gives", measured
     measured = (cpu or cpu_load)() if measured is None else measured
     if measured >= SPEC["cpu_load_max"]:
@@ -803,7 +804,7 @@ def resume_asked(held, running, lister=None, cpu=None, passed=False):
                 continue
             waited = int(one.get("passes") or 0)
             overdue = waited >= SPEC["queue_max_passes"]
-            wait, measured = (None, measured) if overdue else pace(cpu, measured)
+            wait, measured = pace(cpu, measured, overdue)
             if wait:
                 one["passes"] = waited + (1 if passed else 0)
                 left.append(index)
@@ -822,7 +823,7 @@ def resume_asked(held, running, lister=None, cpu=None, passed=False):
             if result["did"] in ("resumed", "started"):
                 PACE["count"] += 1
                 if overdue:
-                    result["overdue"] = f"it waited {waited} passes, the most a request waits (queue_max_passes), so neither the load nor the pace held it"
+                    result["overdue"] = f"it waited {waited} passes, the most a request waits (queue_max_passes), so the pace did not hold it"
             done.append({**result, "asked": one["id"]} if is_start(one) else result)
         producer.save(ASKED, [asked[index] for index in sorted(left)])
     return done

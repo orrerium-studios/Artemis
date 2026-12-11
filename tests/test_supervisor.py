@@ -276,7 +276,7 @@ class StartCase(Case):
         self.cpu = 95
         done = self.supervise(repos)
         self.assertEqual(self.started, [("orrerium-studios/Beam", [9])])
-        self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "held", "issues": [5], "why": "the PC's processors are 95% in use, at or over 85%"}, done)
+        self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "held", "issues": [5], "why": "the PC's processors are 95% in use, at or over 70%"}, done)
         self.cpu = 10
         done = self.supervise(repos)
         self.assertEqual(self.started[1:], [("orrerium-studios/SlowLight", [5])])
@@ -747,7 +747,7 @@ class AdoptCase(Case):
         self.cpu = 97
         done = self.supervise()
         self.assertEqual(self.adopted, [])
-        self.assertIn({"repo": BEAM, "did": "held", "issues": [92, 93], "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.assertIn({"repo": BEAM, "did": "held", "issues": [92, 93], "why": "the PC's processors are 97% in use, at or over 70%"}, done)
         self.cpu = 40
         self.supervise()
         self.assertEqual([issues for _, issues, _ in self.adopted], [[92, 93]])
@@ -763,7 +763,7 @@ class AdoptCase(Case):
         self.cpu = 97
         done = self.supervise()
         self.assertEqual((self.running.resumed, self.adopted), ([], []))
-        self.assertIn({"repo": BEAM, "session": "st", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.assertIn({"repo": BEAM, "session": "st", "did": "queued", "why": "the PC's processors are 97% in use, at or over 70%"}, done)
         self.cpu = 40
         done = self.supervise()
         self.assertEqual((self.running.resumed, self.running.words, self.running.why), (["st"], "Carry on.", supervisor.ASKED_WHY))
@@ -796,22 +796,24 @@ class QueueCase(Case):
     def start_now(self, *numbers):
         return supervisor.start_now(BEAM, list(numbers), running=self.running, lister=lambda slug: self.issues.get(slug), cpu=lambda: self.cpu)
 
-    def test_known_bad_a_resume_held_for_load_runs_once_it_has_waited_its_limit_of_passes(self):
-        # Known bad: a pass at or over cpu_load_max resumed nothing, so with the processors busy a queued resume waited forever.
+    def test_known_bad_an_overdue_resume_still_waits_while_the_processors_are_busy(self):
+        # Known bad (issue 245): a request that had waited queue_max_passes passes ran whatever the load, so on 2026-12-11 the queue kept the PC
+        # at 96% to 100% from 04:24 to 08:10. The load holds every start; an overdue request goes ahead of the pace only.
         limit = producer.AUDIT["supervisor"]["queue_max_passes"]
         self.assertGreater(limit, 0)
         supervisor.ask_resume("s1")
         self.cpu = 97
-        for _ in range(limit):
+        for _ in range(limit + 3):
             done = self.supervise()
             self.assertEqual(self.running.resumed, [])
-            self.assertIn({"repo": BEAM, "session": "s1", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
-        self.assertEqual([one["passes"] for one in producer.load(supervisor.ASKED, [])], [limit])
+            self.assertIn({"repo": BEAM, "session": "s1", "did": "queued", "why": "the PC's processors are 97% in use, at or over 70%"}, done)
+        # Once the load falls under the limit, the overdue request runs.
+        self.cpu = 20
         done = self.supervise()
         self.assertEqual(self.running.resumed, ["s1"])
         mine = next(one for one in done if one.get("session") == "s1")
         self.assertEqual(mine["did"], "resumed")
-        self.assertIn(f"it waited {limit} passes", mine["overdue"])
+        self.assertIn("the pace did not hold it", mine["overdue"])
         self.assertEqual(producer.load(supervisor.ASKED, []), [])
 
     def test_a_request_between_passes_counts_no_pass(self):
@@ -832,7 +834,7 @@ class QueueCase(Case):
         # While the start waits, no step of the pass starts its issue beside it, though #170 is handed off and the session limit has room.
         done = self.supervise()
         self.assertEqual((self.started, self.running.resumed), ([], []))
-        self.assertIn({"repo": BEAM, "issues": [170], "title": None, "asked": f"start {BEAM} #170", "did": "queued", "why": "the PC's processors are 97% in use, at or over 85%"}, done)
+        self.assertIn({"repo": BEAM, "issues": [170], "title": None, "asked": f"start {BEAM} #170", "did": "queued", "why": "the PC's processors are 97% in use, at or over 70%"}, done)
         # The load falls: the resume asked first takes the pass's 1 place, and the start waits for the next pass.
         self.cpu = 40
         done = self.supervise()
