@@ -12,7 +12,7 @@ import re
 import threading
 import uuid
 
-from artemis import producer, producer_store
+from artemis import producer, producer_store, screen
 
 # The seconds between 2 looks at the broker for JP's answer: well inside the second issue 69 measures.
 LOOK = 0.1
@@ -64,9 +64,9 @@ class Session:
                 return found["answer"] if found["status"] == "answered" else None
             await asyncio.sleep(LOOK)
 
-    def put(self, question, choices):
+    def put(self, question, choices, status="open"):
         # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
-        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp())
+        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp(), status=status)
         self.asked.append(one)
         producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
         return one
@@ -91,14 +91,13 @@ class Session:
                 for q in questions:
                     text = q.get("question") or ""
                     choices = [o.get("label") for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]
-                    # A question a ruling or a studio rule answers is answered from it, quoted and named, and never reaches JP (T4; issue 71).
-                    ruled = await self.from_rulings(text, choices)
-                    if ruled:
-                        answers[text] = f"{ruled['answer']} (answered by Artemis from {ruled['ref']}: \"{ruled['quote']}\")"
-                        self.step("ruling", f"{text} -> {ruled['answer']}", ref=ruled["ref"])
-                        producer.journal([{"at": producer.stamp(), "kind": "answered from ruling", "session": self.id, "title": self.name, "question": text, **ruled}])
+                    # A question a ruling, a studio rule or an industry standard decides is answered from it, named, and never reaches JP (T4; issues 71 and 153).
+                    one, settled = await self.screened(text, choices)
+                    if settled:
+                        answers[text] = screen.told(settled)
+                        self.step("settled", f"{text} -> {settled['answer']}", by=settled["kind"], source=settled["source"])
                     else:
-                        waiting.append((text, self.put(text, choices)))
+                        waiting.append((text, one))
                 if waiting:
                     self.step("question", " | ".join(text for text, _ in waiting), ids=[one for _, one in waiting])
                 for text, one in waiting:
@@ -107,7 +106,16 @@ class Session:
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
                 return types.PermissionResultAllow(updated_input={**data, "answers": answers})
             asking = getattr(context, "title", None) or f"use {tool}"
-            one = self.put(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
+            one, settled = await self.screened(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
+            if settled:
+                # A request a ruling or a standard decides is allowed or denied by Artemis, naming it (issue 153).
+                if settled["answer"] == "Allow":
+                    self.step("allowed", screen.told(settled), by="Artemis")
+                    self.decided(tool, data, True, "Artemis", screen.told(settled))
+                    return types.PermissionResultAllow(updated_input=data)
+                self.step("denied", screen.told(settled), by="Artemis")
+                self.decided(tool, data, False, "Artemis", screen.told(settled))
+                return types.PermissionResultDeny(message=f"Artemis denied this: {screen.told(settled)}")
             self.step("permission", f"{tool}: {detail(tool, data)}", id=one)
             words = await self.wait(one)
             if words is not None and allowed(words):
@@ -121,14 +129,16 @@ class Session:
         finally:
             self.state = before if before != "waiting on JP" else "working"
 
-    async def from_rulings(self, question, choices):
-        # The answer the knowledge index's rulings give, or None when none does, the index is missing or the check fails or runs out of time.
-        from artemis import knowledge
+    async def screened(self, question, choices):
+        # Puts the question in the broker as being checked and checks it against the rulings and the standards (issue 153): returns its id and
+        # Artemis's answer when 1 decides it, else its id and None once it is open to JP. A check that fails or runs out of time opens it to JP.
+        one = self.put(question, choices, status=producer_store.CHECKING)
         try:
-            return await asyncio.wait_for(asyncio.to_thread(knowledge.answer_from_rulings, question, choices), knowledge.SPEC["answer_seconds"] + 5)
-        except Exception as error:  # A failed check sends the question to JP.
-            producer.journal([{"at": producer.stamp(), "kind": "ruling_check_failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:300]}])
-            return None
+            result = await asyncio.wait_for(asyncio.to_thread(screen.settle, question, choices), screen.SPEC["check_seconds"])
+        except Exception as error:  # A failed check never answers the session: the question goes to JP with the reason.
+            producer.journal([{"at": producer.stamp(), "kind": "screen_failed", "id": one, "session": self.id, "error": f"{type(error).__name__}: {error}"[:300]}])
+            result = screen.unsettled(f"the check failed ({type(error).__name__})")
+        return one, await asyncio.to_thread(screen.finish, one, result, self.id, self.name, question)
 
     async def seen(self, message):
         # Records each message of the SDK as a step: the model's text, each tool call, each result and the end of a turn.
@@ -225,7 +235,7 @@ class Sessions:
     # Every working session Artemis runs, in 1 event loop on a thread of its own.
     def __init__(self, client_factory=None):
         self.loop = asyncio.new_event_loop()
-        # The thread that checks a question against the rulings starts with the loop and waits idle, so no request waits for Windows to start
+        # The thread that checks a question or a request against the rulings and the standards starts with the loop and waits idle, so no request waits for Windows to start
         # a thread: on 2026-12-10 that start took 1.215 seconds of a question's way to JP's window (issue 147).
         pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="artemis-sessions-check")
         pool.submit(lambda: None).result()
@@ -250,9 +260,26 @@ class Sessions:
     def resume(self, entry, why="the PC or its service restarted"):
         # Resumes 1 session the ledger records, under its own id, in its own folder, saying why: a restart that ended its program (T2), a stop or
         # failure, or the close of an issue that blocked it (issue 107: every resume said "restarted", which hid the real cause).
+        # A session whose issues are all closed is archived, never resumed, and one whose folder is gone resumes in the worktree made again from its
+        # branch on GitHub, or is blocked with the reason when it cannot be made (issue 156: both ended "failed" with WinError 267). The entry is
+        # the caller's ledger entry, which it writes, and its state says which came of it. Returns the session's id once resumed, else None.
+        named = ", ".join("#" + str(n) for n in entry.get("issues") or [])
+        if entry.get("repo") and entry.get("issues") and all(issue_closed(entry["repo"], number) for number in entry["issues"]):
+            why = f"issues {named} of {entry['repo']} are closed"
+            entry["state"] = "archived"
+            if not self.archive(entry["session_id"], why):
+                mark(entry["session_id"], state="archived")
+                producer.journal([{"at": producer.stamp(), "kind": "session archived", "session": entry["session_id"], "title": entry.get("title"), "repo": entry["repo"], "issues": entry["issues"], "why": why}])
+            return None
+        if not os.path.isdir(entry["folder"]):
+            from artemis import coordinator, supervisor
+            reason = coordinator.rebuild(entry["repo"], entry.get("branch"), entry["folder"])
+            if reason:
+                supervisor.block(entry, self, reason)
+                return None
         prompt = (
             f"Artemis resumed this session because {why}. Read `git status` and your pull request, then carry on with "
-            f"{', '.join('#' + str(n) for n in entry['issues'])} of {entry['repo']} until its pull request merges or it is blocked."
+            f"{named} of {entry['repo']} until its pull request merges or it is blocked."
         )
         return self.open(entry["folder"], entry["title"], entry["session_id"], prompt, entry["repo"], entry["issues"], resume=True)
 

@@ -229,6 +229,21 @@ class RecordsCase(Case):
         store.set_ruling(one, "Beam docs/DECISIONS.md:6")
         self.assertIn("- **Rulings:** 1 of JP's 1 answers to sessions are filed as decision log rows (questions table, ruling; C121).", self.section(self.build(), "Studio"))
 
+    def test_each_answer_artemis_gave_a_session_is_listed_with_its_source_and_is_no_answer_of_jps(self):
+        # Issue 153 (JP, 2026-12-10, docs/DECISIONS.md:20): Artemis lists each answer it gave from a ruling or a standard, and JP overturning one.
+        from artemis import producer_store
+        store = producer.store()
+        at = producer.stamp(MORNING - datetime.timedelta(hours=2))
+        ruled = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", "Does a release wait for an approval?", ["Ship on green", "Wait"], at, status=producer_store.CHECKING)
+        store.settle(ruled, "Ship on green (answered by Artemis)", "Beam docs/DECISIONS.md:5", at)
+        standard = producer_store.ask_for_session(store, "s1", "Beam: #5 Releases", "Which version?", ["1.4.1", "1.5.0"], at, status=producer_store.CHECKING)
+        store.settle(standard, "1.4.1 (answered by Artemis)", "Semantic Versioning 2.0.0, item 6", at)
+        store.set_overturned(standard, "make it 1.5.0")
+        studio = self.section(self.build(), "Studio")
+        self.assertIn(f"- **Answered by Artemis:** 2 of the sessions' questions and requests, none of which reached JP: question {ruled} from Beam docs/DECISIONS.md:5; question {standard} from Semantic Versioning 2.0.0, item 6, overturned by JP: make it 1.5.0 (questions table, source).", studio)
+        # The control: Artemis's answers are not counted as JP's answers waiting for a decision log row.
+        self.assertNotIn("**Rulings:**", studio)
+
     def test_each_build_is_journaled(self):
         # T8: every action Artemis takes is in its journal.
         self.build()
