@@ -34,10 +34,28 @@ def problems(plans):
     return found
 
 
-def lines(plans, today):
-    # The report lines of the plans on the day: slipped, waiting for JP and undated, each with the plan and the step's own record.
+# The days the rate of a product's work is measured over.
+RATE_DAYS = 28
+
+
+def estimate(rate, today):
+    # The date the open issues of a product close at the measured rate, with the words that say how it was measured, or None and why not.
+    if not rate:
+        return None, "its issues could not be read"
+    weekly = rate["closed"] * 7 / RATE_DAYS
+    said = f"{rate['open']} open issues closing at {weekly:.1f} a week, the {rate['closed']} closed in the {RATE_DAYS} days to {today.isoformat()}"
+    if not rate["closed"]:
+        return None, f"no issue closed in the {RATE_DAYS} days to {today.isoformat()}, so no rate is measured"
+    return today + datetime.timedelta(days=round(rate["open"] * RATE_DAYS / rate["closed"])), said
+
+
+def lines(plans, today, rates=None):
+    # The report lines of the plans on the day: slipped, waiting for JP, and the steps with no date, as an estimate from the measured rate of the
+    # product's work or as date not set (docs/DECISIONS.md:43), each with the plan and the step's own record.
     out = []
+    rates = rates or {}
     for product in plans.get("products") or []:
+        how = (product.get("dates") or {}).get("how")
         for step in product.get("steps") or []:
             if step.get("done"):
                 continue
@@ -47,9 +65,39 @@ def lines(plans, today):
                 out.append(f"- **Slipped:** {product['product']}: {step['step']}, due {due}, not done ({where}).")
             if step.get("public") and not step.get("approved"):
                 out.append(f"- **Waits for JP:** {product['product']}: {step['step']} is public and waits for his approval ({where}).")
-            if not due:
-                out.append(f"- **Undated:** {product['product']}: {step['step']} has no date yet ({where}).")
+            if due:
+                continue
+            if how == "measured":
+                when, said = estimate(rates.get(product["repository"]), today)
+                rule = product["dates"]["record"]
+                if when:
+                    out.append(f"- **Estimate:** {product['product']}: {step['step']}, {when.isoformat()} at the earliest, an estimate from {said} ({where}; {rule}).")
+                else:
+                    out.append(f"- **Undated:** {product['product']}: {step['step']} has no estimate: {said} ({where}; {rule}).")
+            else:
+                out.append(f"- **Undated:** {product['product']}: {step['step']}, date not set; its dates go to JP as 1 question ({where}).")
     return out or ["- **Slipped:** nothing (distribution/plans.json)."]
+
+
+def unset(plans):
+    # The products whose dates are not set and that still have a step with no date: their dates go to JP as 1 question each (docs/DECISIONS.md:43).
+    return [product for product in plans.get("products") or [] if (product.get("dates") or {}).get("how") != "measured" and any(not step.get("due") and not step.get("done") for step in product.get("steps") or [])]
+
+
+def ask_dates(plans):
+    # Puts to JP, once per product, the 1 question of its dates, keyed in the marketing and distribution domain, and journals it; returns the ids asked.
+    from artemis import domains, producer, producer_store
+    store, asked = producer.store(), []
+    for product in unset(plans):
+        key = domains.keyed("marketing and distribution", f"distribution.dates.{producer_store.norm_key(product['product'])}")
+        if store.rows("select id from questions where fact_key = ?", (key,)):
+            continue
+        steps = "; ".join(step["step"] for step in product["steps"] if not step.get("due") and not step.get("done"))
+        question = f"{product['product']}'s distribution plan has no dates, and no record sets them (docs/DECISIONS.md:43). What date does each step have: {steps}?"
+        one = store.ask({"fact_key": key, "question": question, "choices": [], "why": "The dates of a distribution plan (issue 92)", "decisions": [f"distribution/plans.json, {product['product']}"], "score": producer_store.SESSION_SCORE, "status": "open"}, producer.stamp())
+        producer.journal([{"at": producer.stamp(), "kind": "question", "id": one, "product": product["product"], "question": question, "choices": []}])
+        asked.append(one)
+    return asked
 
 
 def read(text):

@@ -320,19 +320,39 @@ def evaluation_lines(moment, repos):
     return [f"- **Evaluation:** the graded run of {record.get('when')}: {record.get('passed')} of {len(record.get('cases') or [])} cases passed, {verdict} (Artemis gate/evaluation.json)."]
 
 
-def distribution_lines(moment, repos):
-    # The marketing and distribution domain's state: each product's slipped steps, public steps waiting for JP and steps with no date, from the
-    # distribution plans on working (issue 92).
+def plans_on_working(repos):
+    # The distribution plans as Artemis's checkout holds them on working, or None when they cannot be read (issue 92).
     from artemis import distribution
     home = next((repo for repo in repos if producer.project_of(repo).lower() == "artemis"), None)
     text = show_file(home, distribution.PLANS) if home else None
     try:
-        plans = distribution.read(text) if text else None
+        return distribution.read(text) if text else None
     except ValueError:
-        plans = None
+        return None
+
+
+def work_rate(slug, today):
+    # The measured rate of a product's work: its open issues and the issues closed in the days the rate is measured over, or None when GitHub
+    # could not be read (Beam ROADMAP.md:21; docs/DECISIONS.md:43).
+    from artemis import distribution
+    since = (today - datetime.timedelta(days=distribution.RATE_DAYS)).isoformat()
+    most = str(SPEC["github_limit"])
+    opened = gh("issue", "list", "--repo", slug, "--state", "open", "--limit", most, "--json", "number")
+    closed = gh("issue", "list", "--repo", slug, "--state", "closed", "--search", f"closed:>={since}", "--limit", most, "--json", "number")
+    return {"open": len(opened), "closed": len(closed)} if opened is not None and closed is not None else None
+
+
+def distribution_lines(moment, repos, rate=None):
+    # The marketing and distribution domain's state: each product's slipped steps, public steps waiting for JP and steps with no date, an
+    # estimate from the measured rate of its work or date not set, from the distribution plans on working (issue 92; docs/DECISIONS.md:43).
+    from artemis import distribution
+    plans = plans_on_working(repos)
     if not plans:
         return [f"- **Plans:** no distribution plan on working (Artemis {distribution.PLANS})."]
-    return distribution.lines(plans, moment.date())
+    today = moment.date()
+    rate = rate or work_rate
+    rates = {product["repository"]: rate(product["repository"], today) for product in plans["products"] if (product.get("dates") or {}).get("how") == "measured"}
+    return distribution.lines(plans, today, rates)
 
 
 # The lines of a domain's own state beside its register lines, by domain (issues 76, 77 and 92).
@@ -398,6 +418,12 @@ def make(**given):
     # Builds the report, writes it to report.md in the data folder and returns it.
     text = build(**given)
     producer.write_atomic(path(), text)
+    # The dates no record sets go to JP as 1 question per product, once (issue 92; docs/DECISIONS.md:43).
+    from artemis import distribution
+    from studio_jobs import jobs
+    plans = plans_on_working(given["repos"] if given.get("repos") is not None else jobs.routine_repositories())
+    if plans:
+        distribution.ask_dates(plans)
     return text
 
 

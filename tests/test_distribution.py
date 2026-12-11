@@ -44,7 +44,7 @@ class Plans(unittest.TestCase):
         self.assertTrue(lines[1].startswith("- **Waits for JP:** Beam: The store page is public"), lines)
 
     def test_a_step_with_no_date_is_named_and_a_done_one_is_not(self):
-        self.assertIn("- **Undated:** Beam: The store page has no date yet (distribution/plans.json, p-1; Beam ROADMAP.md:21).", distribution.lines(plan(), DAY))
+        self.assertIn("- **Undated:** Beam: The store page, date not set; its dates go to JP as 1 question (distribution/plans.json, p-1; Beam ROADMAP.md:21).", distribution.lines(plan(), DAY))
         done = plan(done="Beam pull request 9", approved="Artemis docs/DECISIONS.md:50", due="2026-12-01")
         self.assertEqual(distribution.lines(done, DAY), ["- **Slipped:** nothing (distribution/plans.json)."])
 
@@ -52,6 +52,42 @@ class Plans(unittest.TestCase):
         for product in PLANS["products"]:
             for step in product["steps"]:
                 self.assertRegex(step["record"], r"^\S+ \S+:\d+$")
+
+
+class Dates(unittest.TestCase):
+    def test_a_measured_product_gets_an_estimate_with_its_rate_and_period(self):
+        measured = plan(public=False)
+        measured["products"][0]["dates"] = {"how": "measured", "record": "Beam ROADMAP.md:21"}
+        lines = distribution.lines(measured, DAY, {"orrerium-studios/Beam": {"open": 20, "closed": 14}})
+        self.assertEqual(lines, ["- **Estimate:** Beam: The store page, 2027-01-20 at the earliest, an estimate from 20 open issues closing at 3.5 a week, the 14 closed in the 28 days to 2026-12-11 (distribution/plans.json, p-1; Beam ROADMAP.md:21; Beam ROADMAP.md:21)."])
+        idle = distribution.lines(measured, DAY, {"orrerium-studios/Beam": {"open": 20, "closed": 0}})
+        self.assertIn("no rate is measured", idle[0])
+        self.assertIn("could not be read", distribution.lines(measured, DAY, {})[0])
+
+    def test_a_product_whose_dates_are_not_set_reads_date_not_set_and_is_asked_once(self):
+        import shutil
+        import tempfile
+        from artemis import domains, producer, producer_store
+        unset = plan(public=False)
+        unset["products"][0]["dates"] = {"how": "not set", "record": "Artemis docs/DECISIONS.md:43"}
+        self.assertIn("date not set; its dates go to JP as 1 question", distribution.lines(unset, DAY)[0])
+        data = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, data, ignore_errors=True)
+        old = producer.DATA, producer.POLL
+        producer.DATA, producer.POLL = data, os.path.join(data, "poll.json")
+        self.addCleanup(setattr, producer, "DATA", old[0])
+        self.addCleanup(setattr, producer, "POLL", old[1])
+        asked = distribution.ask_dates(unset)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(distribution.ask_dates(unset), [])
+        question = producer_store.asked(producer.store(), asked[0])
+        self.assertEqual(domains.domain_of_key(question["fact_key"]), "marketing and distribution")
+        self.assertIn("The store page", question["question"])
+        self.assertEqual([entry["kind"] for entry in producer.journal_tail(1)], ["question"])
+
+    def test_the_plans_date_beam_by_its_rate_and_leave_protozoa_to_jp(self):
+        self.assertEqual({product["product"]: product["dates"]["how"] for product in PLANS["products"]}, {"ProtoZoa": "not set", "Beam": "measured"})
+        self.assertEqual([product["product"] for product in distribution.unset(PLANS)], ["ProtoZoa"])
 
 
 if __name__ == "__main__":
