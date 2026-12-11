@@ -21,6 +21,9 @@ LOOK = 0.1
 KEPT_STEPS = 200
 # The variable each session's programs see, which names the session Artemis runs, so StudioPolicy's guard leaves its questions to Artemis.
 MARK = "ARTEMIS_SESSION"
+# The bytes 1 message of a session's program may hold before the SDK's reader fails the session: 64 MiB, 64 times the SDK's own 1,048,576, which a
+# session's message passed twice on 2026-12-10 (issue 174). The reader holds a message this size only while it reads one.
+BUFFER = 64 * 1024 * 1024
 # The folder where the session program keeps 1 record per process it runs: the process id, the time Windows created the process, the session id it
 # runs and its status, "busy" or "idle". None means the sessions folder in the user's settings folder; a test names a folder of its own (issue 172).
 RECORDS = None
@@ -265,7 +268,7 @@ class Session:
         told = {"type": "preset", "preset": producer.assistant() + "_code", "append": producer.SEARCH}
         return getattr(kit, producer.assistant().capitalize() + "AgentOptions")(
             cwd=self.folder, can_use_tool=self.permission, hooks=hold, setting_sources=["user", "project", "local"],
-            env={MARK: self.id}, extra_args=named, system_prompt=told, **more,
+            env={MARK: self.id}, extra_args=named, system_prompt=told, max_buffer_size=BUFFER, **more,
         )
 
     async def keep_open(self, data, tool_use_id, context):
