@@ -11,7 +11,7 @@ import re
 import threading
 import uuid
 
-from artemis import producer, producer_store
+from artemis import producer, producer_store, screen
 
 # The seconds between 2 looks at the broker for JP's answer: well inside the second issue 69 measures.
 LOOK = 0.1
@@ -63,9 +63,9 @@ class Session:
                 return found["answer"] if found["status"] == "answered" else None
             await asyncio.sleep(LOOK)
 
-    def put(self, question, choices):
+    def put(self, question, choices, status="open"):
         # Puts 1 question into the broker, ahead of Artemis's own, naming this session, and returns its id.
-        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp())
+        one = producer_store.ask_for_session(producer.store(), self.id, self.name, question, choices, producer.stamp(), status=status)
         self.asked.append(one)
         producer.journal([{"at": producer.stamp(), "kind": "session question", "id": one, "session": self.id, "title": self.name, "question": question, "choices": choices}])
         return one
@@ -90,14 +90,13 @@ class Session:
                 for q in questions:
                     text = q.get("question") or ""
                     choices = [o.get("label") for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]
-                    # A question a ruling or a studio rule answers is answered from it, quoted and named, and never reaches JP (T4; issue 71).
-                    ruled = await self.from_rulings(text, choices)
-                    if ruled:
-                        answers[text] = f"{ruled['answer']} (answered by Artemis from {ruled['ref']}: \"{ruled['quote']}\")"
-                        self.step("ruling", f"{text} -> {ruled['answer']}", ref=ruled["ref"])
-                        producer.journal([{"at": producer.stamp(), "kind": "answered from ruling", "session": self.id, "title": self.name, "question": text, **ruled}])
+                    # A question a ruling, a studio rule or an industry standard decides is answered from it, named, and never reaches JP (T4; issues 71 and 153).
+                    one, settled = await self.screened(text, choices)
+                    if settled:
+                        answers[text] = screen.told(settled)
+                        self.step("settled", f"{text} -> {settled['answer']}", by=settled["kind"], source=settled["source"])
                     else:
-                        waiting.append((text, self.put(text, choices)))
+                        waiting.append((text, one))
                 if waiting:
                     self.step("question", " | ".join(text for text, _ in waiting), ids=[one for _, one in waiting])
                 for text, one in waiting:
@@ -106,7 +105,16 @@ class Session:
                 self.step("answer", json.dumps(answers, ensure_ascii=False))
                 return types.PermissionResultAllow(updated_input={**data, "answers": answers})
             asking = getattr(context, "title", None) or f"use {tool}"
-            one = self.put(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
+            one, settled = await self.screened(f"{self.name} asks to {asking}:\n{detail(tool, data)}", producer_store.PERMISSION)
+            if settled:
+                # A request a ruling or a standard decides is allowed or denied by Artemis, naming it (issue 153).
+                if settled["answer"] == "Allow":
+                    self.step("allowed", screen.told(settled), by="Artemis")
+                    self.decided(tool, data, True, "Artemis", screen.told(settled))
+                    return types.PermissionResultAllow(updated_input=data)
+                self.step("denied", screen.told(settled), by="Artemis")
+                self.decided(tool, data, False, "Artemis", screen.told(settled))
+                return types.PermissionResultDeny(message=f"Artemis denied this: {screen.told(settled)}")
             self.step("permission", f"{tool}: {detail(tool, data)}", id=one)
             words = await self.wait(one)
             if words is not None and allowed(words):
@@ -120,14 +128,16 @@ class Session:
         finally:
             self.state = before if before != "waiting on JP" else "working"
 
-    async def from_rulings(self, question, choices):
-        # The answer the knowledge index's rulings give, or None when none does, the index is missing or the check fails or runs out of time.
-        from artemis import knowledge
+    async def screened(self, question, choices):
+        # Puts the question in the broker as being checked and checks it against the rulings and the standards (issue 153): returns its id and
+        # Artemis's answer when 1 decides it, else its id and None once it is open to JP. A check that fails or runs out of time opens it to JP.
+        one = self.put(question, choices, status=producer_store.CHECKING)
         try:
-            return await asyncio.wait_for(asyncio.to_thread(knowledge.answer_from_rulings, question, choices), knowledge.SPEC["answer_seconds"] + 5)
-        except Exception as error:  # A failed check sends the question to JP.
-            producer.journal([{"at": producer.stamp(), "kind": "ruling_check_failed", "session": self.id, "error": f"{type(error).__name__}: {error}"[:300]}])
-            return None
+            result = await asyncio.wait_for(asyncio.to_thread(screen.settle, question, choices), screen.SPEC["check_seconds"])
+        except Exception as error:  # A failed check never answers the session: the question goes to JP with the reason.
+            producer.journal([{"at": producer.stamp(), "kind": "screen_failed", "id": one, "session": self.id, "error": f"{type(error).__name__}: {error}"[:300]}])
+            result = screen.unsettled(f"the check failed ({type(error).__name__})")
+        return one, await asyncio.to_thread(screen.finish, one, result, self.id, self.name, question)
 
     async def seen(self, message):
         # Records each message of the SDK as a step: the model's text, each tool call, each result and the end of a turn.

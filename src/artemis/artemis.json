@@ -225,5 +225,12 @@
     "git_seconds": 120,
     "prompt_candidates": 8,
     "prompt_chars": 800
+ },
+ "screen": {
+  "note": "Issue 153: the screen of every question and permission request a session puts to JP. branch_overlap and branch_candidates: the fewest words a decision log row on another branch must share with the question to be shown to the check, and how many such rows are shown. check_seconds: the longest a check may take before the question goes to JP. look_seconds: how often the service looks for questions waiting to be checked.",
+  "branch_overlap": 2,
+  "branch_candidates": 4,
+  "check_seconds": 65,
+  "look_seconds": 0.5
  }
 }

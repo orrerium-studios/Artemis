@@ -53,6 +53,18 @@ class ProducerCase(unittest.TestCase):
             setattr(owner, name, value)
         if mark:
             self.addCleanup(os.environ.__setitem__, producer.RUN_MARK, mark)
+        # The screen of a session's question (issue 153) runs no model and reads no real repository here: nothing decides a question, so each
+        # opens to JP once the screen takes it; tests/test_screen.py tests the screen itself.
+        from artemis import screen
+        self.addCleanup(setattr, screen, "settle", screen.settle)
+        screen.settle = lambda question, choices, repos=None, run=None: screen.unsettled("JP's own choice, which no standard makes", ["ITIL 4"])
+
+    def ask_jp(self, *args):
+        # A session's question put as StudioPolicy's guard puts it, then taken by the screen as the service takes it.
+        from artemis import screen
+        one, answer = producer.ask_jp(*args, wait=False)
+        screen.sweep()
+        return one, answer
 
     def windowless(self, fixed):
         # Runs a write to stdout and stderr in pythonw.exe, started by Windows PowerShell's Start-Process so it has no standard handles, as the
@@ -553,10 +565,12 @@ class ProducerCase(unittest.TestCase):
 
     def test_a_sessions_question_reaches_the_broker_naming_the_session(self):
         # Issue 51: a working session's question goes to JP's window with its choices and the session that asked it.
-        one, answer = producer.ask_jp("abc-123", "StudioPolicy: #9 A thing", "Retire main?", ["Yes", "No"], wait=False)
+        one, answer = self.ask_jp("abc-123", "StudioPolicy: #9 A thing", "Retire main?", ["Yes", "No"])
         self.assertIsNone(answer)
         first = producer_store.next_question(producer.store())
-        self.assertEqual((first["id"], first["question"], first["choices"], first["why"]), (one, "Retire main?", ["Yes", "No"], "From the session StudioPolicy: #9 A thing"))
+        self.assertEqual((first["id"], first["question"], first["choices"], first["why"].splitlines()[0]), (one, "Retire main?", ["Yes", "No"], "From the session StudioPolicy: #9 A thing"))
+        # A question that reaches JP states the standards checked and why none decides it (issue 153).
+        self.assertIn("Standards checked: ITIL 4. None decides it: JP's own choice, which no standard makes.", first["why"])
         key = first["fact_key"]
         self.assertTrue(key.startswith("session.abc_123."))
         self.assertEqual([entry["kind"] for entry in producer.journal_tail(5)].count("session question"), 1)
@@ -564,8 +578,8 @@ class ProducerCase(unittest.TestCase):
     def test_known_bad_a_terminal_sessions_question_nothing_waits_on_is_withdrawn(self):
         # Known bad: on 2026-12-10 a question whose session no longer waited stayed open and hid the ones behind it (issue 84).
         moment = producer.now()
-        quiet, _ = producer.ask_jp("s1", "StudioPolicy: #254 Layout", "Stop process 12220?", ["Yes"], wait=False)
-        heard, _ = producer.ask_jp("s2", "Beam: #4 Work", "Ship it?", ["Yes"], wait=False)
+        quiet, _ = self.ask_jp("s1", "StudioPolicy: #254 Layout", "Stop process 12220?", ["Yes"])
+        heard, _ = self.ask_jp("s2", "Beam: #4 Work", "Ship it?", ["Yes"])
         producer.store().put(f"waiting.{heard}", producer.stamp(moment + datetime.timedelta(seconds=200)))
         wake = producer.store().ask({"fact_key": "beam.played", "question": "What have you played?", "choices": [], "why": "", "decisions": [], "score": 1}, producer.stamp(moment))
         later = moment + datetime.timedelta(seconds=producer.CONFIG["question_wait_seconds"] + 100)
@@ -577,11 +591,13 @@ class ProducerCase(unittest.TestCase):
 
     def test_ask_jp_waits_and_returns_jps_words_from_the_window(self):
         # Issue 51: the command a session runs in the background ends with JP's words once he answers in the window.
+        from artemis import screen
         result = {}
         thread = threading.Thread(target=lambda: result.update(zip(("id", "answer"), producer.ask_jp("s9", "Artemis: #51 Routing", "Ship it?", ["Yes"], poll=0.05))))
         thread.start()
         deadline = time.time() + 5
         while not producer.store().questions("open") and time.time() < deadline:
+            screen.sweep()
             time.sleep(0.05)
         [waiting] = producer.store().questions("open")
         self.assertEqual(producer.take_answer(waiting["id"], " Yes, ship it "), waiting["fact_key"])
@@ -591,6 +607,7 @@ class ProducerCase(unittest.TestCase):
         later = threading.Thread(target=lambda: skipped.update(zip(("id", "answer"), producer.ask_jp("s9", "", "Rename it?", [], poll=0.05))))
         later.start()
         while not producer.store().questions("open") and time.time() < deadline + 5:
+            screen.sweep()
             time.sleep(0.05)
         producer.take_answer(producer.store().questions("open")[0]["id"], "", skip=True)
         later.join(5)
@@ -603,11 +620,15 @@ class ProducerCase(unittest.TestCase):
         put = io.StringIO()
         with contextlib.redirect_stdout(put):
             producer.main(["ask-jp", "--session", "s9", "--title", "Artemis: #55 Alert", "--no-wait", "Ship it?"])
+        from artemis import screen
+        self.assertEqual(producer.store().questions("open"), [])
+        screen.sweep()
         [waiting] = producer.store().questions("open")
         self.assertIn(f"question {waiting['id']} ", put.getvalue())
         base, server = self.served(Runner())
         shown = json.loads(urllib.request.urlopen(base + "/question", timeout=10).read().decode("utf-8"))
-        self.assertEqual(shown, {"id": waiting["id"], "question": "Ship it?", "why": "From the session Artemis: #55 Alert"})
+        self.assertEqual(shown, {"id": waiting["id"], "question": "Ship it?", "why": waiting["why"]})
+        self.assertTrue(shown["why"].startswith("From the session Artemis: #55 Alert\nArtemis checked the decision logs of every repository on every branch"))
         heard = io.StringIO()
         def wait():
             with contextlib.redirect_stdout(heard):
@@ -628,6 +649,8 @@ class ProducerCase(unittest.TestCase):
         import io
         with contextlib.redirect_stdout(io.StringIO()):
             producer.main(["ask-jp", "--session", "s9", "--title", "Artemis: #104 Withdrawn", "--no-wait", "Which search?"])
+        from artemis import screen
+        screen.sweep()
         [waiting] = producer.store().questions("open")
         self.assertTrue(producer_store.withdraw(producer.store(), waiting["id"], "nothing waits on it any more", producer.stamp()))
         heard = io.StringIO()
@@ -638,8 +661,8 @@ class ProducerCase(unittest.TestCase):
             producer.wait_jp(waiting["id"])
 
     def test_an_answer_closes_its_question_once_and_a_skip_closes_it_with_no_words(self):
-        one, _ = producer.ask_jp("s1", "Beam: #4 Place", "Which place holds the game?", ["lane-i"], wait=False)
-        other, _ = producer.ask_jp("s1", "Beam: #4 Place", "What have you played?", [], wait=False)
+        one, _ = self.ask_jp("s1", "Beam: #4 Place", "Which place holds the game?", ["lane-i"])
+        other, _ = self.ask_jp("s1", "Beam: #4 Place", "What have you played?", [])
         key = producer_store.asked(producer.store(), one)["fact_key"]
         self.assertEqual(producer.take_answer(one, " lane-i "), key)
         self.assertIsNone(producer.take_answer(one, "again"))
@@ -653,7 +676,7 @@ class ProducerCase(unittest.TestCase):
         self.assertEqual([entry["kind"] for entry in producer.journal_tail(2)], ["answer", "answer"])
 
     def test_the_page_hands_jp_the_brokers_question_and_takes_his_answer(self):
-        one, _ = producer.ask_jp("s1", "Beam: #4 Place", "Which place holds the game?", ["lane-i", "lane-k"], wait=False)
+        one, _ = self.ask_jp("s1", "Beam: #4 Place", "Which place holds the game?", ["lane-i", "lane-k"])
         key = producer_store.asked(producer.store(), one)["fact_key"]
         base, _ = self.served(Runner())
         asked = self.state(base)["question"]
@@ -779,7 +802,7 @@ class ProducerCase(unittest.TestCase):
         # The install check prints it from the installed package (DEFINITION_OF_DONE.md, step 4 Install).
         self.assertEqual(producer.status(), "Last pass: none. Open questions: 0. Today: 0 runs, 0 US dollars.")
         producer.write_atomic(producer.POLL, json.dumps({"polled": "2026-12-10T09:00:00-08:00"}) + "\n")
-        producer.ask_jp("s1", "", "Ship it?", [], wait=False)
+        self.ask_jp("s1", "", "Ship it?", [])
         producer.ask("Where is it?", Runner(cost=0.25))
         self.assertEqual(producer.status(), "Last pass: 2026-12-10T09:00:00-08:00. Open questions: 1. Today: 1 runs, 0.25 US dollars.")
 
