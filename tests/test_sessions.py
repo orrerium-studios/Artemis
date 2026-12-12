@@ -93,6 +93,10 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, sessions, "signoff", sessions.signoff)
         sessions.signoff = lambda: self.mode
         self.mode = "prompt"
+        # No case asks GitHub whether a repository is archived: none is (issue 251).
+        from artemis import coordinator
+        self.addCleanup(setattr, coordinator, "archived", coordinator.archived)
+        coordinator.archived = lambda slug: False
         # No case asks GitHub whether an issue is closed: each issue is open unless a case closes it.
         self.addCleanup(setattr, sessions, "issue_closed", sessions.issue_closed)
         sessions.issue_closed = lambda slug, number: False
