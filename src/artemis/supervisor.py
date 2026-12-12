@@ -449,6 +449,10 @@ def resumed(entry, running, why, held=None, lister=None, words=None, **more):
     still = running.held(entry["session_id"])
     if still:
         return {"repo": entry["repo"], "session": entry["session_id"], "did": "passed over", "why": f"it is not resumed: {still}"}
+    # A session of a repository GitHub reports as archived is archived, never resumed: GitHub refuses every write there, so it could only end
+    # blocked again (issue 251).
+    if coordinator.archived(entry["repo"]):
+        return retire(entry, running, coordinator.archived_why(entry["repo"]))
     # A session whose issues another session of Artemis's works now is archived, never resumed beside it (issue 212: 2 sessions for #116, blocked
     # on 1 issue, were both resumed in 1 pass when it closed, and worked 1 worktree at once).
     other = twin(entry, held, running)
@@ -589,6 +593,13 @@ def holds(entry, running):
 
 def same_repo(entry, slug):
     return (entry.get("repo") or "").lower() == slug.lower()
+
+
+def retire_archived(held, running, gone):
+    # Archives each session of Artemis's that runs or is blocked in a repository GitHub reports as archived, so follow-through neither resumes
+    # it nor tells it to carry on (issue 251). `gone` answers whether a repository is archived. Returns what it did.
+    return [retire(entry, running, coordinator.archived_why(entry["repo"])) for entry in held["started"]
+            if entry.get("sdk") and entry.get("state", "running") in ("running", "blocked") and entry.get("repo") and gone(entry["repo"])]
 
 
 def set_aside(entry, running, why):
@@ -921,6 +932,18 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
     done, elsewhere = [], started_elsewhere(now() - datetime.timedelta(minutes=SPEC["handoff_grace_minutes"]))
     repos = ordered(jobs.routine_repositories() if repos is None else repos)
     slugs = {repo: jobs.github_slug(repo) for repo in repos}
+    # A repository GitHub reports as archived is left out of the pass, read once in it: no Ready group, group in progress or handed-off issue
+    # of it gets a session, and a session Artemis holds for it is archived before any step resumes it (issue 251).
+    read_archived = {}
+
+    def shut(slug):
+        if slug.lower() not in read_archived:
+            read_archived[slug.lower()] = bool(coordinator.archived(slug))
+        return read_archived[slug.lower()]
+    for repo in [repo for repo in repos if slugs[repo] and shut(slugs[repo])]:
+        repos.remove(repo)
+        done.append({"repo": slugs[repo], "did": "passed over", "why": coordinator.archived_why(slugs[repo])})
+    done += retire_archived(held, running, shut)
 
     # The plan's usage limit or the PC running short halves the limit; a usage limit also holds every start until its reset.
     hit, reset = running.limit_hit()
@@ -1066,7 +1089,7 @@ def one_pass(repos=None, running=None, lister=None, ready=None, starter=None, me
     record = ({key for key in kept if is_parked(key[0], parked)} | {(slug.lower(), number) for _, slug, number, _ in waiting if (slug.lower(), number) in kept}) - began
     for owner in sorted({slug.split("/")[0] for slug in covered if "/" in slug}):
         for slug, number, name, tags in searcher(owner):
-            if not slug or slug.lower() in covered or PROGRESS in tags or (slug.lower(), number) in elsewhere:
+            if not slug or slug.lower() in covered or PROGRESS in tags or (slug.lower(), number) in elsewhere or shut(slug):
                 continue
             if is_parked(slug, parked):
                 record.add((slug.lower(), number))

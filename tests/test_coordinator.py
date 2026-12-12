@@ -19,6 +19,9 @@ from artemis import coordinator, producer, sessions, supervisor
 from studio_jobs import jobs
 from test_producer import Runner
 
+# The real read of a repository's archived state, which every case replaces with a stand-in (issue 251).
+ARCHIVED = coordinator.archived
+
 GOOD = "I would fix it now under ITIL 4 Problem management, as StudioPolicy DECISIONS.md:180 sets."
 
 
@@ -37,6 +40,9 @@ class Case(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "records"))
         self.patch(sessions, "RECORDS", os.path.join(self.root, "records"))
         self.patch(sessions, "RUNNING", None)
+        # No test asks GitHub whether a repository is archived: none is unless a case says so (issue 251).
+        self.archived = set()
+        self.patch(coordinator, "archived", lambda slug: slug.lower() in self.archived)
 
     def patch(self, owner, name, value):
         self.addCleanup(setattr, owner, name, getattr(owner, name))
@@ -309,6 +315,26 @@ class StartExistingCase(StartCase):
         entry = self.begin(181)
         self.assertEqual([one["kind"] for one in producer.journal_tail(10)], ["cleanup", "start"])
         self.assertEqual(producer.journal_tail(1)[0]["session_id"], entry["session_id"])
+
+    def test_known_bad_a_start_for_an_archived_repository_is_refused_before_anything_is_made(self):
+        # Known bad: Artemis started a session for FrappeStack, which GitHub had archived and refuses every write to (issue 251).
+        self.archived = {"orrerium-studios/studiooperations"}
+        with self.assertRaisesRegex(RuntimeError, "is archived on GitHub"):
+            self.begin(181)
+        with self.assertRaisesRegex(RuntimeError, "is archived on GitHub"):
+            coordinator.start("C:/code/StudioOperations", "orrerium-studios/StudioOperations", [(181, "Work")])
+        with self.assertRaisesRegex(RuntimeError, "is archived on GitHub"):
+            coordinator.start_claimed("C:/code/StudioOperations", "orrerium-studios/StudioOperations", [(181, "Work")])
+        with self.assertRaisesRegex(RuntimeError, "is archived on GitHub"):
+            coordinator.new_issue_allowed("orrerium-studios/studiooperations", "New work", "Its body")
+        self.assertEqual((self.made, self.opened, coordinator.read_ledger()["started"]), ([], [], []))
+        self.assertEqual({one["kind"] for one in producer.journal_tail(10)}, {"start refused"})
+
+    def test_the_archived_state_is_read_from_github_and_an_unread_one_decides_nothing(self):
+        answers = iter([{"isArchived": True}, {"isArchived": False}, []])
+        self.patch(coordinator, "archived", ARCHIVED)
+        self.patch(producer, "gh_json", lambda *words: next(answers))
+        self.assertEqual([coordinator.archived("orrerium-studios/FrappeStack") for _ in range(3)], [True, False, None])
 
     def test_an_issue_not_decided_do_closed_or_missing_starts_nothing(self):
         self.issues[182] = {"state": "OPEN", "title": "Undecided", "labels": []}

@@ -75,6 +75,9 @@ class Case(unittest.TestCase):
         # The parked repositories' names, which StudioOperations' studio_audit.json lists as routine.parked (issue 194).
         self.parked = set()
         self.patch(supervisor, "parked_names", lambda: self.parked)
+        # The repositories GitHub reports as archived, which no test asks GitHub about (issue 251).
+        self.archived = set()
+        self.patch(coordinator, "archived", lambda slug: slug.lower() in self.archived)
         # The open handed-off issues of the organization as GitHub's search gives them, as (slug, number, title, labels) (issue 181).
         self.search = []
         # No test pass builds a real knowledge index, which reads GitHub.
@@ -242,6 +245,37 @@ class StartCase(Case):
         self.assertIn({"repo": "orrerium-studios/SlowLight", "did": "asked JP", "issues": [4], "why": "its repository is not one the routine covers"}, first)
         self.assertNotIn("asked JP", [one["did"] for one in second])
         self.assertEqual([one["did"] for one in second if one["repo"].endswith("Beam")], ["start failed"])
+
+    def test_known_bad_an_archived_repository_gets_no_session_and_no_question(self):
+        # Known bad: on 2026-12-11 Artemis started a session for group #1 of FrappeStack, which GitHub had archived, so it could only end blocked (issue 251).
+        self.archived = {"orrerium-studios/studiopolicy", "orrerium-studios/frappestack"}
+        self.issues["orrerium-studios/StudioPolicy"] = [issue(1, "in progress"), issue(19, "handed off", "found", "do")]
+        self.ready["orrerium-studios/StudioPolicy"] = [(20, "Work")]
+        self.ready["orrerium-studios/Beam"] = [(7, "Work")]
+        self.search = [("orrerium-studios/FrappeStack", 19, "No ship.yml", {"handed off", "found", "do"})]
+        coordinator.write_ledger({"limit": {"value": 3}})
+        done = self.supervise()
+        self.assertEqual((self.started, self.adopted), ([("orrerium-studios/Beam", [7])], []))
+        self.assertEqual(producer.store().questions("open"), [])
+        self.assertIn({"repo": "orrerium-studios/StudioPolicy", "did": "passed over", "why": "orrerium-studios/StudioPolicy is archived on GitHub, which refuses every write to it, so Artemis starts no session for it (issue 251)"}, done)
+
+    def test_known_bad_a_session_of_an_archived_repository_is_archived_and_never_resumed(self):
+        # Known bad: the session for FrappeStack, blocked on orrerium-studios/artemis#251, would resume into the archived repository once that issue closed (issue 251).
+        self.archived = {"orrerium-studios/studiopolicy"}
+        self.issues["orrerium-studios/StudioPolicy"] = [issue(1, "in progress")]
+        coordinator.write_ledger({"started": [
+            {"session_id": "blocked", "repo": "orrerium-studios/StudioPolicy", "issues": [1], "title": "StudioPolicy: #1 Work", "sdk": True, "state": "blocked", "blocked": "BLOCKED", "blocked_on": [["orrerium-studios/Beam", 251]]},
+            {"session_id": "idle", "repo": "orrerium-studios/studiopolicy", "issues": [1], "title": "StudioPolicy: #1 Work", "sdk": True, "state": "running"},
+            {"session_id": "jp", "repo": "orrerium-studios/StudioPolicy", "issues": [1], "title": "StudioPolicy: #1 Work", "sdk": True, "state": "stopped"}]})
+        self.running.live["idle"] = Live("idle", "")
+        done = self.supervise()
+        self.assertEqual([one["state"] for one in coordinator.read_ledger()["started"]], ["archived", "archived", "stopped"])
+        self.assertEqual((self.running.resumed, self.running.sent, self.running.live["idle"].state), ([], [], "archived"))
+        self.assertEqual(sorted(one["session"] for one in done if one["did"] == "archived"), ["blocked", "idle"])
+        # A resume on JP's word of the session he stopped archives it too, as it could only end blocked.
+        entry = coordinator.read_ledger()["started"][2]
+        self.assertEqual(supervisor.resumed(entry, self.running, "JP asked for it")["did"], "archived")
+        self.assertEqual(self.running.resumed, [])
 
     def test_known_bad_a_parked_repositorys_handed_off_issue_waits_with_its_project_and_is_no_question(self):
         # Known bad: on 2026-12-11 00:25 Artemis put questions 56 to 59 to JP, 1 for each of Starscream #3 and #4 and SlowLight #4 and #5, as their

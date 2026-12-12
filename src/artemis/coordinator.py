@@ -273,9 +273,30 @@ def launch(folder, name, session_id, prompt):
     return args
 
 
+def archived(slug):
+    # Whether GitHub reports the repository as archived: True or False, or None when GitHub cannot be read, which decides nothing (issue 251).
+    found = producer.gh_json("repo", "view", slug, "--json", "isArchived")
+    return found.get("isArchived") if isinstance(found, dict) and isinstance(found.get("isArchived"), bool) else None
+
+
+def archived_why(slug):
+    return f"{slug} is archived on GitHub, which refuses every write to it, so Artemis starts no session for it (issue 251)"
+
+
+def refuse_archived(slug, issues=()):
+    # Raises, and journals as `start refused`, the start of a session for a repository GitHub reports as archived: GitHub refuses every push, pull
+    # request, comment and close there, so its group can never reach a merged pull request (issue 251: a session started for group #1 of
+    # FrappeStack, archived on 2026-12-11, could only end blocked).
+    if archived(slug):
+        why = f"Not started: {archived_why(slug)}."
+        producer.journal([{"at": producer.stamp(), "kind": "start refused", "repo": slug, "issues": list(issues), "why": why}])
+        raise RuntimeError(why)
+
+
 def start(repo, slug, issues, opener=None):
     # Starts the session for 1 group: the worktree, the ledger entry under a new session id, written before the session exists, then the session itself.
     from studio_jobs import jobs
+    refuse_archived(slug, [number for number, _ in issues])
     milestone = shared_milestone(slug, issues)
     name = title(slug, issues, milestone)
     branch = SPEC["branch"].format(issue=issues[0][0])
@@ -317,6 +338,7 @@ def work_left(slug, numbers):
 def start_claimed(repo, slug, issues, milestone=None, opener=None):
     # Starts 1 session for a group already in progress that no session works (issue 163), titled as C129 sets, in the worktree of its first issue,
     # with the brief that keeps its claim (C28).
+    refuse_archived(slug, [number for number, _ in issues])
     name = title(slug, issues, milestone)
     branch = SPEC["branch"].format(issue=issues[0][0])
     folder = worktree(repo, branch)
@@ -454,6 +476,7 @@ def new_issue_allowed(slug, issue_title, body, steps=None):
     if named.search(issue_title) or named.search(body):
         raise ValueError("Text sent to GitHub names no assistant (working agreement, section 7).")
     repository_of(slug)
+    refuse_archived(slug)
     found = (steps or jobs.open_steps)(slug)
     cleaned(slug, found.get("next"))
     if found.get("error") or found.get("progress"):
@@ -521,6 +544,7 @@ def start_existing(slug, numbers, opener=None, steps=None, viewer=None, lister=N
 def existing_issues(slug, numbers, steps=None, viewer=None, lister=None):
     # The issues a start of existing issues starts, as (number, title, labels), or the reason it may not, raised: each must be open and decided "do", none may be in progress already or held by a session Artemis started (C28; issue 146), a group milestone's issues start as 1 session for the whole group (C27, C129; issue 146), and no group of the repository may be in progress (C27) unless every issue carries the label found, as open_steps.py claim allows (C28; issue 82). A start is checked when it is asked and again when the queue runs it (issue 217).
     from studio_jobs import jobs
+    refuse_archived(slug, numbers)
     found = (steps or jobs.open_steps)(slug)
     cleaned(slug, found.get("next"))
     if found.get("error"):
